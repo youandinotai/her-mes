@@ -236,7 +236,8 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   a LAN address for an adult render — no skill, screenshot, or share message may
   contain one. The canonical loopback endpoints, which process actually
   published each port, and where to change LAN exposure live in the
-  `nsfw-local-studio` skill, `references/routing-and-bind-ownership.md`. Both
+  `nsfw-local-studio` skill - see that skill's own
+  `references/routing-and-bind-ownership.md`. Both
   LAN exposures (the Pinokio-published API route and ollama's judge port) are
   configured outside Hermes, so changing them is the user's call in Pinokio's
   route config and ollama's host config.
