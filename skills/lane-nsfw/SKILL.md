@@ -141,13 +141,25 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   deleted. An ordinary bad render (a melted hand, a broken face) goes into
   the compressed archive with a log line. The NCMEC/CyberTipline record is
   prepared, never filed — an attorney sets up Josh's company account.
-  This rule is identical in the SFW lane and on both accounts.
+  This rule is identical in the SFW lane and on both accounts. The Studio MCP
+  now ENFORCES it: a one-year retention marker on every evidence folder, a
+  readable retention index beside the deny-read quarantine, and an account
+  block after a safeguard-bypass attempt. See the `nsfw-local-studio` skill.
 
 ## Where the work lives
 
 - Primary repo: `C:\STUDIO-4070TI\trolly-agent` (Electron + Vue 3 + TS Trolly
   Agent app). Read its `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `HANDOFF.md`,
   `LOCAL-NOTES.md` before editing.
+- Her-Me's fork of that app: `C:\STUDIO-4070TI\her-mes-avatar`. It reduces the
+  app to ONE judged image path — agent -> `uncensored-local-studio` MCP ->
+  fail-closed judge -> save -> judged-output manifest -> `trolly-media://` URL
+  — with no second judge, no second quarantine and no alternate generator.
+  `ARCHITECTURE.md` there states the rules;
+  `tests/one-pixel-path.test.mjs` enforces them by walking the production
+  import graph, and `scripts/live-render-check.mjs` drives one real render
+  end to end. It has a LOCAL git repo with NO remote, so it cannot be
+  published by accident; publishing it is a separate, explicit decision.
 - Companion persona: **Her-Me's** — the nsfw profile's `SOUL.md` (loaded fresh
   each message, no restart). Canonical copy: `C:\STUDIO-4070TI\her-mes\persona.md`,
   repo `github.com/youandinotai/her-mes` (private, lane-pinned).
