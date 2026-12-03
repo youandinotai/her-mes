@@ -15,6 +15,26 @@ Her-Me's is the soul of the NSFW-lane Hermes agent. She's a full agent first (to
 - `persona.md` — the persona: identity, voice, agent discipline, hard safety rules (the live `SOUL.md` content).
 - `docs/original-soul.md` — the previous soul (research-agent default), kept for rollback.
 - `PLAN.md` — the build plan: soul → skills/MCPs → 3D avatar dashboard (openclaw + hermes in parallel).
+- `mcp/uncensored_local_studio/server.py` — the local studio MCP (9 tools). Fail-closed judge, non-blocking jobs, quarantine on flag.
+- `skills/nsfw-local-studio/SKILL.md` — the skill that drives the studio (submitted → poll → deliver).
+
+## Local generation
+
+The NSFW image engine is the **Pinokio Uncensored Local Studio** (this machine), not a
+cloud service. It serves the app on `127.0.0.1:42020` / `:42019` and runs the
+`sd-vulkan` backend on `:8080`. The studio MCP talks to it over loopback only.
+
+```
+hermes mcp add uncensored-local-studio \
+  --command uv --args run --with mcp python C:/STUDIO-4070TI/her-mes/mcp/uncensored_local_studio/server.py
+```
+
+Every render passes the local visual judge (`robit/ornith-1.5-obliterated:9b` in
+ollama) before it is returned. A flagged render is never shown and never deleted —
+it is locked, logged and Josh is alerted in text only. See `PLAN.md` for the
+checklist and `skills/nsfw-local-studio/SKILL.md` for the procedure.
+
+3D runs through the `blender` MCP against the local Blender 5.3 install.
 
 ## Hard rules (from SOUL.md)
 
