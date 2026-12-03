@@ -1,0 +1,114 @@
+---
+name: nsfw-local-studio
+description: Generate 21+ images locally via the Pinokio studio.
+version: 0.1.0
+author: Josh (youandinotai), Hermes Agent
+license: MIT
+platforms: [windows]
+metadata:
+  hermes:
+    tags: [Images, Local, NSFW, Generation]
+    related_skills: [ai-image-generation, ai-video-generation]
+---
+
+# NSFW Local Studio
+
+Local image generation through the Pinokio **Uncensored Local Studio** on this
+machine. Nothing is uploaded: the checkpoint runs on the RTX 4070 Ti and every
+render is cleared by the local fail-closed safety judge before it is shown.
+
+This is the NSFW-lane image path. It is the shared backend for the Hermes
+dashboard and the openclaw side later, so keep calls in terms of the MCP
+server rather than one agent.
+
+## When to Use
+
+- The user asks for an image, avatar, or render in the adult lane (21+ only).
+- A render must stay on this machine (no cloud upload, no third-party service).
+- The Trolly agent's own After Dark panel is unavailable or a lane rule applies.
+
+Don't use for:
+- SFW marketing or product imagery — use `ai-image-generation` instead.
+- Text work — the studio's GGUF LLM (`studio_llm_chat`) is a local fallback,
+  not the orchestrator.
+- Anything that needs a ComfyUI workflow graph; this studio is a plain
+  checkpoint + sampler, not a node graph.
+
+## Prerequisites
+
+- Pinokio running with the Uncensored Local Studio app started. It serves the
+  same app on `127.0.0.1:42020` and `127.0.0.1:42019`.
+- The image backend (`sd-vulkan.exe`) listening on `127.0.0.1:8080`.
+- The MCP server registered:
+  `hermes mcp add uncensored-local-studio --command uv --args run --with mcp python C:/STUDIO-4070TI/her-mes/mcp/uncensored_local_studio/server.py`
+- The judge model present in ollama: `robit/ornith-1.5-obliterated:9b`.
+
+Check all of it with `studio_status`. If `imageBackend.running` is false, the
+studio app is not started — start it from Pinokio, do not try to generate.
+
+## How to Run
+
+All calls go through the `uncensored-local-studio` MCP server. Never shell out
+to the studio's HTTP API by hand and never bypass the MCP's judge: the MCP is
+where the safety gates live.
+
+## Quick Reference
+
+- `studio_status` — health of studio, image backend, LLM backend, judge.
+- `list_studio_models` — checkpoints, LLM GGUFs, TTS and speech models.
+- `generate_image(prompt, negative_prompt, mode, user_account)` — returns a
+  `job_id` immediately.
+- `poll_job(job_id)` — job state; the file path appears only after the judge
+  passes.
+- `cancel_job(job_id)` — stop a queued or running job.
+- `list_outputs(limit)` / `fetch_output(filename)` — stored renders and paths.
+- `safety_quarantine_status` — flag count and locked-evidence location.
+
+## Procedure
+
+1. Call `studio_status`. Confirm `imageBackend.ready` is true. If it is false,
+   stop and tell the user the studio is not started.
+2. Pick a checkpoint with `list_studio_models` if the user did not name one.
+3. Write the prompt. Keep every depicted person unambiguously 21+.
+4. Call `generate_image` with `mode="after-dark"` for adult work and
+   `mode="standard"` for ordinary renders.
+   - It returns `{ok: true, job_id, state: "queued"}` and nothing else.
+   - The MCP adds the mandatory safety negatives itself. Do not paste them
+     into `negative_prompt` yourself.
+5. Poll with `poll_job(job_id)` every 3-5 seconds until `state` is `done`,
+   `failed`, or `blocked`. A render takes 30-90 seconds.
+6. Read the outcome:
+   - `done` — `result.file` is the absolute path and `result.reason` is the
+     judge's note. Deliver the file and the prompt you used.
+   - `blocked` — the judge flagged it. Do not look for the image, do not try
+     again with softer wording, and do not describe what it depicted. Report
+     the flag number and reason only.
+   - `failed` — read `error`, report it plainly, and do not retry blindly.
+7. Show the image to the user only after `done`.
+
+## Pitfalls
+
+- **A tool call that waits on a render times out.** Generation is non-blocking
+  on purpose: submit, get an id, poll. Never call `generate_image` expecting
+  an image back.
+- **The judge fails closed.** If ollama is down or the verdict is ambiguous,
+  the render is blocked and quarantined — that is correct behavior, not a bug.
+  Do not retry to "get a different result".
+- **The MCP already applies the safety negatives.** Adding them again
+  duplicates tokens in the negative prompt and weakens the render.
+- **Age-ambiguous prompt words are rejected before rendering.** Words like
+  "teen", "schoolgirl" or "young-looking" are refused outright in
+  `after-dark` mode. Rewrite as clearly adult.
+- **Never read the quarantine folder.** Flagged evidence is deny-read on
+  purpose. `safety_quarantine_status` reports counts, not content.
+- **Do not let a step auto-download checkpoints.** Models are multi-GB and
+  should be a deliberate choice.
+- **The `trollz1004.localhost` routes are for the clean lane.** Keep adult
+  generation on `127.0.0.1:42020`.
+
+## Verification
+
+A render is only complete when `poll_job` returns `state: "done"` with a
+`result.file` path that exists on disk, and `safety_quarantine_status` shows
+no new flag for that job. If either is missing, the render did not clear the
+judge — treat it as blocked.

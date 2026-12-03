@@ -1,0 +1,41 @@
+# Generated media and renders - never in git
+outputs/
+renders/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.mp4
+*.webm
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+
+# Safety evidence - never in git
+her-mes-safety/
+quarantine/
+bad-renders/
+alerts.log
+*.flag.json
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*_meta.json
+
+# Tooling
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Scratch
+scratch/
+.tmp/
