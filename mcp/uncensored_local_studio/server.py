@@ -383,14 +383,27 @@ def _reap_jobs() -> None:
             JOBS.pop(job_id, None)
 
 
-def _save_output(image_b64: str, metadata: dict) -> dict:
+def _data_url(image_bytes: bytes) -> str:
+    """The studio's save endpoint wants a data URL, not raw base64."""
+    if image_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        mime = "image/png"
+    elif image_bytes[:2] == b"\xff\xd8":
+        mime = "image/jpeg"
+    elif image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        mime = "image/webp"
+    else:
+        mime = "image/png"
+    return f"data:{mime};base64,{base64.b64encode(image_bytes).decode('ascii')}"
+
+
+def _save_output(image_bytes: bytes, metadata: dict) -> dict:
     base = _studio_base()
     if not base:
         raise RuntimeError("Studio is not running; cannot save the output.")
     status, body, _ = _http(
         f"{base}/api/save-output",
         method="POST",
-        body={"image": image_b64, "metadata": metadata},
+        body={"image": _data_url(image_bytes), "metadata": metadata},
         timeout=120,
     )
     if status != 200:
@@ -445,9 +458,18 @@ def _run_job(job: Job) -> None:
             log(f"job {job.job_id} blocked by the safety judge: {reason}")
             return
 
-        saved = _save_output(b64, {"prompt": job.prompt, "source": "hermes-studio-mcp"})
-        filename = (saved.get("output") or {}).get("image")
-        path = str(_outputs_dir() / filename) if filename else None
+        try:
+            saved = _save_output(image_bytes, {"prompt": job.prompt, "source": "hermes-studio-mcp"})
+            filename = (saved.get("output") or {}).get("image")
+            path = str(_outputs_dir() / filename) if filename else None
+        except Exception as exc:
+            # Never lose a render the judge already cleared to a storage hiccup.
+            log(f"studio save-output failed ({exc}); writing the file directly")
+            out_dir = _outputs_dir()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            filename = f"hermes-{int(time.time() * 1000)}.png"
+            (out_dir / filename).write_bytes(image_bytes)
+            path = str(out_dir / filename)
 
         with JOBS_LOCK:
             job.state = "done"
