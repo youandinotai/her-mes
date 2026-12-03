@@ -219,6 +219,12 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   do not run it. If a watch is unavoidable, match terminal verdicts only:
   `Authentication failed`, `expired`, `Authenticated`, `token saved`, `denied` -
   so it fires once, carrying the real outcome.
+  The patterns actually observed causing false interrupts in this lane are
+  `http`, `open http` and `Code:` - `Code:` reads like a verdict but it is the
+  line that PRINTS the device code, so it is the banner again. A device code is
+  never a verdict: it says a window opened, not that anything was approved.
+  If a flow's output must be logged, filter or mask the code out of the log
+  first.
 - **Pin every profile-scoped query.** `HERMES_HOME` points at the NSFW profile,
   so bare `hermes` resolves to THIS profile — `hermes` and `hermes -p nsfw`
   read the same `profiles/nsfw/config.yaml`. The global
