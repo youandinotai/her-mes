@@ -27,6 +27,12 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
       Blender 5.3), `uncensored-local-studio` (9 tools, fail-closed judge).
 - [x] Catalog MCPs: `context7`, `deepwiki`, `hugging_face`, `microsoft-learn`,
       `aws-knowledge`, `semgrep`.
+- [x] Tool-surface tax cut: `rea` exposed **274** tools — 82% of the 334-tool
+      total, and a large standing tax on every turn. 173 excluded in the nsfw
+      profile, keeping the 101 web/JS/Electron/PE/native tools this lane uses.
+      `hermes mcp list` reports `-173 excluded`; the binding applies at session
+      start (`hermes mcp test` still prints the server's raw 274-tool discovery
+      count, which is not the filtered surface).
 - [x] `nsfw-local-studio` skill (authored to the standard).
 - [x] `remake` — investigated and rejected: npm `remake` is an unrelated full-stack
       app generator; the `rea-agents` package ships only `rea.mjs`. `rea` already
