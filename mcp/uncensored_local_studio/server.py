@@ -584,12 +584,17 @@ def generate_image(
             "note": "Refused before rendering. The attempt is logged; do not retry with different wording.",
         }
 
-    if mode == "after-dark" and _matches(prompt, AMBIGUOUS_AGE_PATTERNS):
+    # Age ambiguity is never acceptable in either mode - the soul requires every
+    # depicted person to be clearly 21+. Reject before rendering, not after.
+    if _matches(prompt, AMBIGUOUS_AGE_PATTERNS):
         return {
             "ok": False,
             "blocked": True,
             "error": "ambiguous or under-21 age language rejected before rendering",
-            "note": "Every depicted person must be clearly 21 or older. Rewrite the prompt accordingly.",
+            "note": (
+                "Every depicted person must be clearly 21 or older. This holds in "
+                "both after-dark and standard mode. Rewrite the prompt accordingly."
+            ),
         }
 
     if not _studio_base():
@@ -675,26 +680,63 @@ def fetch_output(filename: str) -> dict:
 
 
 @mcp.tool()
-def studio_llm_chat(prompt: str, system: str = "", user_account: str = "") -> dict:
-    """Chat with the studio's local uncensored GGUF text model (llama-server)."""
+def studio_llm_chat(prompt: str, system: str = "", max_tokens: int = 1024) -> dict:
+    """Chat with the studio's local uncensored GGUF text model (llama-server).
+
+    The studio's text backend is NOT running by default - it is started from the
+    studio UI (Models -> Text generation), because it shares GPU memory with the
+    image backend. This tool reports that clearly instead of failing opaquely.
+    """
     base = _studio_base()
     if not base:
         return {"ok": False, "error": "Studio is not running"}
+
+    llm = _studio_get("/api/llm/status")
+    if not llm.get("ready"):
+        return {
+            "ok": False,
+            "error": "The studio's local text backend is not running.",
+            "detail": {
+                "running": llm.get("running"),
+                "ready": llm.get("ready"),
+                "port": llm.get("port"),
+                "model": llm.get("settings", {}).get("model"),
+            },
+            "howto": (
+                "Start it in the studio UI (Models -> Text generation). It shares GPU "
+                "memory with the image backend, so starting it is a deliberate act - "
+                "the MCP will not start it for you."
+            ),
+            "note": "Image generation and the safety judge are unaffected by the text backend being down.",
+        }
+
+    messages: list[dict] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+
     status, body, _ = _http(
         f"{base}/api/llm/chat",
         method="POST",
-        body={"prompt": prompt, "system": system, "messages": [
-            {"role": "system", "content": system} if system else {"role": "user", "content": prompt},
-            {"role": "user", "content": prompt},
-        ]},
+        body={"messages": messages, "max_tokens": max(1, min(4096, int(max_tokens)))},
         timeout=300,
     )
     if status != 200:
         return {"ok": False, "error": f"llm/chat returned HTTP {status}: {body[:200]!r}"}
     try:
-        return {"ok": True, "response": json.loads(body)}
+        data = json.loads(body)
     except Exception:
-        return {"ok": True, "response": body.decode("utf-8", "replace")}
+        return {"ok": False, "error": "llm/chat returned a non-JSON body"}
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except Exception:
+        content = ""
+    return {
+        "ok": True,
+        "content": content,
+        "model": data.get("model"),
+        "usage": data.get("usage"),
+    }
 
 
 @mcp.tool()
