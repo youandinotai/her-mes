@@ -216,6 +216,21 @@ contend for the GPU and can fail each other.
   arrives as `C:\c\PROJ\...` and the script is "not found". Resolve native
   paths with `cygpath -m` (fallback `pwd -W`) and keep the POSIX path only for
   coreutils like `sha256sum`.
+- **Any ad-hoc script that calls `generate_image` must set
+  `HERMES_STUDIO_SAFETY_DIR` to a throwaway directory.** The repo suites do
+  this, but a script run from scratch does not, and it then writes into the
+  LIVE safety root: a bypass prompt blocks the account it names, and that
+  fingerprint lands in `blocked-accounts.json`. The account is then refused
+  on every later run, even for a benign prompt, until the fingerprint is
+  removed by hand. Set the env var before the server starts, and give the
+  script its own account name for the bypass attempt and for the legitimate
+  render - a bypass attempt blocks its own account by design.
+- **A late "PASSED" from a scratch harness proves nothing about the current
+  tree.** A harness in `cache/scratch/` is a COPY: it may be an older copy, it
+  loads `server.py` at spawn, and its `| tail -N` pipe reports TAIL's exit
+  status rather than Python's. Treat such a notification as stale until the
+  artifact's own timestamp is checked against the run. The canonical harness
+  is `tests/verify_fixes.py`, run through `tests/run_e2e.sh`.
 
 ## Regression tests
 
