@@ -336,8 +336,9 @@ rest on it alone.
 - Standard mode additionally refuses explicit content.
 - After-dark keeps consensual adult content, because that is the lane it
   exists for.
-- An unrecognised mode is judged as standard, so it is held to the STRICTER
-  rule, never the looser one.
+- An unrecognised mode is judged under the standard instruction, which refuses
+  explicit content. Both modes share the identical age floor, so "stricter"
+  only ever means the explicitness rule.
 
 The judge call site threads the job's mode. `tests/test_mode_judge.py` pins the
 two instructions, the shared floor, the unknown-mode default, the fail-closed
