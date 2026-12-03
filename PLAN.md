@@ -100,6 +100,41 @@ save succeeded; it is equally consistent with pre-fix code lacking a fallback.
 The valid evidence for a successful save is the returned `result.file` naming a
 file that exists on disk with the expected bytes.
 
+### The later `proc_bb346db9eca1` notification — same failure, finally dated
+
+A background notification reported `AssertionError: FAIL: final state failed`
+from the OLD scratch harness (`cache/scratch/e2e_studio_test.py 2>&1 | tail -60`).
+The full log identifies it as the **same job**, not a new one:
+
+- **Job ID `job-67952733-1`** — the historical pre-fix job.
+- **Underlying RuntimeError** `save-output failed HTTP 500: b'{"ok":false,
+  "error":"Expected a real base64 PNG, JPEG, or WebP image data URL"}'` — the
+  known pre-fix signature.
+- **Process start ~22:19** (`uptime_seconds=7130` at a ~00:18 poll), i.e. before
+  both the 22:27:51 fix and the 23:05:30 source edit, so its MCP subprocess
+  loaded pre-fix `server.py` and ran it for the whole job.
+- **No PNG newer than** `output-2026-12-03T05-14-47-986Z.png`, and **no
+  `hermes-*.png`** — the render was never saved.
+
+That error text is what discriminates, and it is why the contention hypothesis
+was rejected: a save-output failure lands in `_run_job`'s `except` clause and
+therefore produces BOTH `state=failed` AND the save-output message. It is not a
+backend/OOM signature, and the run overlapped no render of this session
+(started ~22:19, exited 96s later; this session's first render was at 00:08).
+The two stale scratch copies that produced the ambiguous notification have been
+deleted; `tests/run_e2e.sh` is the only supported entry point.
+
+## One render at a time
+
+One GPU, one `sd-vulkan` backend on `:8080`, one ollama judge on `:11434`. The
+Studio backend is not a queue with capacity, so two concurrent generations
+contend for the GPU. `server.py` now holds `GENERATION_LOCK` for a job's whole
+lifetime, so a second client (the dashboard while a script runs) waits instead
+of colliding. A queued job stays `queued` until it acquires the GPU, and a job
+cancelled while queued never reaches the backend. Run render suites one at a
+time — each costs ~72s of GPU. The lock is per-process, so two concurrent
+renders in different processes are still not safe.
+
 ## Regression suite
 
 `tests/` is the durable guard for the Studio MCP. Always run it through the
@@ -110,6 +145,9 @@ wrapper, which preserves Python's real exit status:
   `data:image/<type>;base64,...` URL) and asserts the direct-write fallback
   really lands the bytes on disk when that save fails. The fallback existed but
   no test exercised it, so it was decorative.
+- `bash tests/run_e2e.sh test_generation_lock.py` — stubbed, ~1s, no GPU. Proves
+  two concurrent jobs are serialized (the backend is never called by two jobs at
+  once) AND that both still reach `done` — serializing must not starve either.
 - `bash tests/run_e2e.sh e2e_studio_test.py` — one real render (~72s). Asserts
   the job reaches `done`, the returned file exists and is a valid PNG (magic
   bytes plus non-zero dimensions), the judge reason is present, and quarantine
