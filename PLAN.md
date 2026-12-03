@@ -160,6 +160,13 @@ Never cite a notification's exit status when the command pipes through
 `tail -N` — that is *tail's* status and Python's is masked. `tests/run_e2e.sh`
 exists precisely so this cannot happen.
 
+5. **Check the watch pattern itself before believing a match.** A pattern of
+   `Error` is a substring trap: it fires on the agent's own echoed
+   `-ErrorAction SilentlyContinue` while the run succeeds. Match outcomes
+   instead — `ALL .* CHECKS PASSED`, `REAL_EXIT_CODE=`, `Traceback`, `FAIL:` —
+   and capture the real status outside the pipe (`rc=$?` before any `tail`,
+   then `exit $rc`).
+
 ## One render at a time
 
 One GPU, one `sd-vulkan` backend on `:8080`, one ollama judge on `:11434`. The
