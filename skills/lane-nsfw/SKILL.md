@@ -153,7 +153,14 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   `SOUL.md` (even in a plain git repo) are approval-gated. Use `patch` for edits,
   and keep canonical copies under a non-protected name (e.g. `persona.md`).
 - `config.yaml` is also agent-protected: `patch`/`write_file` are refused. Use
-  `hermes config set <dotted.key> <value>` for scalars; lists can't be set via CLI.
+  `hermes config set <dotted.key> <value>` for scalars. **Lists DO work** — pass
+  them as a JSON array, e.g.
+  `hermes config set mcp_servers.rea.tools.exclude '["tool_a","tool_b"]'`.
+  This is the only supported way to narrow an MCP server's tool surface; the
+  exclusion list is the server's own tool names, and `hermes mcp list` then
+  reports `-N excluded`. The binding applies at session start — `hermes mcp test`
+  still prints the server's raw discovery count, which is not the filtered
+  surface.
 - `HANDOFF.md` and `LOCAL-NOTES.md` describe the **old** node's `D:\Trolly`
   layout. This machine is C:-only. Verify a service exists before relying on it.
 - 3D generation: Hyper3D MCP (`hyper3d`), 13 Rodin tools.
