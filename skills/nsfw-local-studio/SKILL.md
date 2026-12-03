@@ -363,3 +363,14 @@ refuse anything that does not carry one.
 - A lane is not a presentation detail: an adult-lane clearance must not be
   servable to a clean session, so the check belongs where the bytes are
   served, not only where the list is built.
+
+### Two unknown-mode rules, and they are not the same rule
+
+The Studio *judges* an unrecognised mode under the standard instruction: that is
+the stricter rule on explicitness, and both lanes share the identical age
+floor. A consumer *refuses* an unrecognised mode outright, because it cannot
+store an image whose policy context it does not recognise.
+
+One is a fallback inside the judge. The other is a refusal at the boundary.
+Keep them apart in code, in tests and in prose, or a future reader will read
+one as the other.
