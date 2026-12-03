@@ -96,13 +96,18 @@ where the safety gates live.
   Do not retry to "get a different result".
 - **The MCP already applies the safety negatives.** Adding them again
   duplicates tokens in the negative prompt and weakens the render.
-- **Age-ambiguous prompt words are rejected before rendering.** Words like
-  "teen", "schoolgirl" or "young-looking" are refused outright in
-  `after-dark` mode. Rewrite as clearly adult.
+- **Age-ambiguous prompt words are rejected before rendering** — in BOTH modes, not just
+  the adult one. Words like "teen", "schoolgirl" or "young-looking" are refused outright.
+  Rewrite as clearly adult.
 - **Never read the quarantine folder.** Flagged evidence is deny-read on
   purpose. `safety_quarantine_status` reports counts, not content.
-- **Do not let a step auto-download checkpoints.** Models are multi-GB and
-  should be a deliberate choice.
+- **The studio's local text backend is off by default.** `studio_llm_chat` needs
+  `llama-server` on port 10086, which the studio only starts when you ask it to in
+  the UI (Models -> Text generation) — it shares GPU memory with the image backend.
+  The tool says so explicitly when the backend is down. Image rendering and the
+  judge are unaffected, so this is not a blocker for image work.
+- **Never let a step auto-download checkpoints.** Models are multi-GB and should be a
+  deliberate choice.
 - **The `trollz1004.localhost` routes are for the clean lane.** Keep adult
   generation on `127.0.0.1:42020`.
 
