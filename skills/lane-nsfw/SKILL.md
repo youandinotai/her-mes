@@ -209,7 +209,7 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   port 127.0.0.1:27890 is left unbound after a failed attempt. Do not re-run
   the login: every attempt prints fresh authorize URLs, and with a broad watch
   pattern that hands the user another interrupt. It is also a cloud endpoint,
-  so treat it as  clean-lane-first like `hugging_face`.
+  so treat it as clean-lane-first like `hugging_face`.
 - **Never background an OAuth login behind a watch pattern.** Device and browser
   flows need a human at the terminal inside the code's lifetime, so a
   backgrounded attempt is guaranteed to expire unattended. Worse, a pattern
@@ -219,12 +219,13 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   do not run it. If a watch is unavoidable, match terminal verdicts only:
   `Authentication failed`, `expired`, `Authenticated`, `token saved`, `denied` -
   so it fires once, carrying the real outcome.
-  The patterns actually observed causing false interrupts in this lane are
-  `http`, `open http` and `Code:` - `Code:` reads like a verdict but it is the
-  line that PRINTS the device code, so it is the banner again. A device code is
-  never a verdict: it says a window opened, not that anything was approved.
-  If a flow's output must be logged, filter or mask the code out of the log
-  first.
+  The general rule: ANY OAuth banner fragment is not a verdict - a device
+  code, an authorize URL, or a PKCE `state`/`code_challenge` value. Each
+  fires on a window OPENING, never on approval. Do not enumerate patterns to
+  avoid them; match terminal verdicts only, so a watch fires once and carries
+  the real outcome. An authorize URL is worse than a device code because it
+  carries live PKCE values - never write one, or a device code, to a file, a
+  skill, a commit message, a log, or memory.
 - **Pin every profile-scoped query.** `HERMES_HOME` points at the NSFW profile,
   so bare `hermes` resolves to THIS profile — `hermes` and `hermes -p nsfw`
   read the same `profiles/nsfw/config.yaml`. The global
