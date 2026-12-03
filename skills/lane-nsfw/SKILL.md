@@ -196,7 +196,12 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   unattended and the harness browser is refused, so no token is persisted. HF
   OAuth is an enabler only - it must never trigger a model or LoRA download,
   because acquisition stays deliberate. Keep any device code or token out of
-  commits, logs, skills and memory.
+  commits, logs, skills and memory. Do not re-run the login to "try once more":
+  each attempt burns a device code, produces nothing, and - behind a broad
+  watch pattern - hands the user another interrupt about a window that closed
+  before the notification even arrived. There is no automated route here: the
+  harness browser is refused with 403, so the only viable path is a FOREGROUND
+  interactive login with Josh at the browser inside the code's lifetime.
 - `semgrep` OAuth is **externally blocked** here: Semgrep rejects Hermes' OAuth
   client registration with `invalid_target` (device-flow registration fails
   with HTTP 400), so no consent would make it succeed. No token is persisted -
@@ -204,7 +209,16 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   port 127.0.0.1:27890 is left unbound after a failed attempt. Do not re-run
   the login: every attempt prints fresh authorize URLs, and with a broad watch
   pattern that hands the user another interrupt. It is also a cloud endpoint,
-  so treat it as clean-lane-first like `hugging_face`.
+  so treat it as  clean-lane-first like `hugging_face`.
+- **Never background an OAuth login behind a watch pattern.** Device and browser
+  flows need a human at the terminal inside the code's lifetime, so a
+  backgrounded attempt is guaranteed to expire unattended. Worse, a pattern
+  like `http` or `open http` fires on the BANNER TEXT, so the user is
+  interrupted about a window that already closed, with no verdict in the
+  match. Run `hermes mcp login ...` in an interactive foreground terminal, or
+  do not run it. If a watch is unavoidable, match terminal verdicts only:
+  `Authentication failed`, `expired`, `Authenticated`, `token saved`, `denied` -
+  so it fires once, carrying the real outcome.
 - **Pin every profile-scoped query.** `HERMES_HOME` points at the NSFW profile,
   so bare `hermes` resolves to THIS profile — `hermes` and `hermes -p nsfw`
   read the same `profiles/nsfw/config.yaml`. The global
