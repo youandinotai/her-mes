@@ -68,7 +68,7 @@ def test_two_concurrent_jobs_are_serialized_and_both_succeed():
 
     mod._http = fake_http
     mod._backend_port = lambda: 8080
-    mod._judge = lambda image_bytes: (True, "stubbed safe verdict")
+    mod._judge = lambda image_bytes, mode="after-dark": (True, "stubbed safe verdict")
     mod._studio_base = lambda: "http://127.0.0.1:42020"
     mod._outputs_dir = lambda: out_dir
     mod._save_output = lambda image_bytes, metadata: {"output": {"image": "output-x.png"}}
