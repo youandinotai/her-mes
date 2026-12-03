@@ -231,6 +231,17 @@ contend for the GPU and can fail each other.
   status rather than Python's. Treat such a notification as stale until the
   artifact's own timestamp is checked against the run. The canonical harness
   is `tests/verify_fixes.py`, run through `tests/run_e2e.sh`.
+- **A background command watched on a generic pattern interrupts you for
+  nothing.** A watch pattern of `http` fires on the TEXT of a URL - every
+  banner, help line and OAuth prompt matches - so it reports on work that
+  already finished, and the matched line carries no verdict: no code, no
+  expiry, no success. Use outcome-shaped patterns only: `device code`,
+  `expired`, `denied`, `Authenticated`, `access token`, `token saved`,
+  `Traceback`, `FAIL:`. Treat every watch hit as a prompt to triage, never as
+  a result.
+- **A command piped through `head`/`tail` reports the PIPE's exit code.** The
+  tool's own status is masked, so `... | head -40` looks successful even when
+  the tool failed. Capture `rc=$?` before any pipe and exit with it.
 
 ## Regression tests
 

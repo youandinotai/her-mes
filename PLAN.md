@@ -166,6 +166,15 @@ exists precisely so this cannot happen.
    instead — `ALL .* CHECKS PASSED`, `REAL_EXIT_CODE=`, `Traceback`, `FAIL:` —
    and capture the real status outside the pipe (`rc=$?` before any `tail`,
    then `exit $rc`).
+6. **Never start a background command with a generic watch pattern.** A pattern
+   of `http` fires on the *text of a URL* — every banner, help line and OAuth
+   prompt matches, so it interrupts you about work that already finished, and
+   the match carries no verdict (no code, no expiry, no success). Use
+   outcome-shaped patterns instead: `device code`, `expired`, `denied`,
+   `Authenticated`, `access token`, `token saved`, `Traceback`, `FAIL:`. A
+   watch hit is a prompt to triage, never a result. And a command piped through
+   `head`/`tail` reports the *pipe's* status, so its exit code proves nothing
+   about the tool it wraps.
 
 ## One render at a time
 

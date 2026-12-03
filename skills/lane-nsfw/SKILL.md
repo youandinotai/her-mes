@@ -188,6 +188,15 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   (`mcp_servers.hyper3d.enabled = false`); the clean-lane profiles keep it
   enabled. For the adult lane keep 3D LOCAL: use the `blender` MCP. Do not
   send adult avatar geometry to hyper3d.
+- `hugging_face` is a CLOUD endpoint enabled in this profile. Unlike hyper3d it
+  does not ship adult geometry, but OAuth means adult-session search queries and
+  model names leave this machine, so it is the same category of egress - treat
+  it as clean-lane-first and raise it with Josh before leaning on it. HF
+  authentication is currently **externally blocked** here: device codes expire
+  unattended and the harness browser is refused, so no token is persisted. HF
+  OAuth is an enabler only - it must never trigger a model or LoRA download,
+  because acquisition stays deliberate. Keep any device code or token out of
+  commits, logs, skills and memory.
 - **Pin every profile-scoped query.** `HERMES_HOME` points at the NSFW profile,
   so bare `hermes` resolves to THIS profile — `hermes` and `hermes -p nsfw`
   read the same `profiles/nsfw/config.yaml`. The global
