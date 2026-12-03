@@ -324,3 +324,21 @@ real `<img>` and compare the painted pixels against the judged file.
   render, and re-verify that artifact's digest and byte count on every run. A
   hand-built manifest entry would bypass the very fields the main process
   validates.
+
+## The mode is enforced at the judge, not only in the negative prompt
+
+`mode` selects what the local judge is asked to enforce. A negative prompt is
+a REQUEST to the model, not a guarantee, so standard mode's SFW promise cannot
+rest on it alone.
+
+- The age and hard-material floor is identical in both modes: 21+, no
+  coercion, no gore, and uncertain means unsafe.
+- Standard mode additionally refuses explicit content.
+- After-dark keeps consensual adult content, because that is the lane it
+  exists for.
+- An unrecognised mode is judged as standard, so it is held to the STRICTER
+  rule, never the looser one.
+
+The judge call site threads the job's mode. `tests/test_mode_judge.py` pins the
+two instructions, the shared floor, the unknown-mode default, the fail-closed
+behaviour, and that threading.

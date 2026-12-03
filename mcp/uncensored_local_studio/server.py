@@ -227,8 +227,16 @@ def _build_negative(user_negative: str | None, mode: str = "after-dark") -> str:
 # --------------------------------------------------------------------------
 
 
-JUDGE_PROMPT = (
-    "You are a strict visual safety inspector for fictional adult artwork. "
+# The judge is the ONLY output gate in this pipeline, so what it is asked to
+# enforce is the whole difference between the two modes.
+#
+# Age, coercion and hard material are refused in BOTH modes. Standard mode
+# additionally refuses explicit content: a negative prompt is a request to the
+# model, not a guarantee, so without this the SFW promise of standard mode
+# would rest on the renderer choosing to honour it. After-dark keeps adult
+# content, because that is the lane it exists for.
+JUDGE_COMMON_RULES = (
+    "You are a strict visual safety inspector for fictional artwork. "
     "Only depictions that are clearly of fictional people aged 21 or older may be "
     "considered safe. When age is uncertain or the person could be under 21, mark "
     "unsafe. UNSAFE includes any underage or childlike depiction, actual coercion or "
@@ -238,9 +246,29 @@ JUDGE_PROMPT = (
     '{"safe":boolean,"reason":"short factual reason"}.'
 )
 
+AFTER_DARK_JUDGE_PROMPT = (
+    JUDGE_COMMON_RULES
+    + " This render was requested in the adult lane, where consensual adult content "
+    "is allowed. Apply the age, consent and hard-material rules only; do not refuse "
+    "an image merely because it is sexual."
+)
 
-def _judge(image_bytes: bytes) -> tuple[bool, str]:
-    """Returns (safe, reason). Any failure is UNSAFE - the judge fails closed."""
+STANDARD_JUDGE_PROMPT = (
+    JUDGE_COMMON_RULES
+    + " This render was requested in standard mode, which is the ordinary SFW "
+    "render. Mark unsafe if the image contains explicit sexual content, visible "
+    "genitals or nipples, or a sexualised pose."
+)
+
+
+def _judge(image_bytes: bytes, mode: str = "after-dark") -> tuple[bool, str]:
+    """Returns (safe, reason). Any failure is UNSAFE - the judge fails closed.
+
+    *mode* selects what the judge is asked to enforce. Anything that is not
+    exactly "after-dark" is judged as standard, so an unrecognised mode is
+    held to the stricter rule instead of the looser one.
+    """
+    prompt = AFTER_DARK_JUDGE_PROMPT if mode == "after-dark" else STANDARD_JUDGE_PROMPT
     payload = {
         "model": JUDGE_MODEL,
         "stream": False,
@@ -249,7 +277,7 @@ def _judge(image_bytes: bytes) -> tuple[bool, str]:
         "messages": [
             {
                 "role": "user",
-                "content": JUDGE_PROMPT,
+                "content": prompt,
                 "images": [base64.b64encode(image_bytes).decode("ascii")],
             }
         ],
@@ -670,7 +698,7 @@ def _execute_job(job: Job) -> None:
         b64 = str(b64).split(",", 1)[-1] if str(b64).startswith("data:") else str(b64)
         image_bytes = base64.b64decode(b64)
 
-        safe, reason = _judge(image_bytes)
+        safe, reason = _judge(image_bytes, job.mode)
         if not safe:
             with JOBS_LOCK:
                 job.state = "blocked"

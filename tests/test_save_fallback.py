@@ -107,7 +107,7 @@ def test_fallback_writes_bytes_when_the_studio_save_fails():
 
     mod._http = fake_http
     mod._backend_port = lambda: 8080
-    mod._judge = lambda image_bytes: (True, "stubbed safe verdict")
+    mod._judge = lambda image_bytes, mode="after-dark": (True, "stubbed safe verdict")
     mod._studio_base = lambda: "http://127.0.0.1:42020"
     mod._outputs_dir = lambda: out_dir
 
