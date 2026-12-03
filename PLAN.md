@@ -124,6 +124,31 @@ backend/OOM signature, and the run overlapped no render of this session
 The two stale scratch copies that produced the ambiguous notification have been
 deleted; `tests/run_e2e.sh` is the only supported entry point.
 
+### A late notification's sentinel does not identify which run it is
+
+A second notification later arrived from the same retired harness, this time
+carrying `ALL E2E CHECKS PASSED` — and it was **not** the run anyone assumed.
+Its job was `job-68429491-1` (22:27), the first direct-MCP E2E of the
+session, not the after-dark rerun; the artifact it named was written hours
+earlier. The harness's captured stream had also surfaced the 22:19 pre-fix
+failure, and the two reads of that one session's log did not agree.
+
+So triage a late notification by **its job ID and the artifact it names**, not
+by its sentinel string and not by the order notifications arrive:
+
+1. Invert the job ID (`epoch_ms % 1e8`) to date the run. Remember `1e8` ms is
+   27.8 hours, so a wrap between samples is invisible — use it to correlate,
+   never as sole proof.
+2. Confirm the named file exists, with the expected size, PNG magic bytes and
+   non-zero dimensions, and check its mtime agrees with the dated job.
+3. List artifacts newer than the run you care about. If only your own renders
+   appear, the signal produced nothing new.
+4. Re-confirm quarantine folders, bad-renders and stray `hermes-*.png` are zero.
+
+Never cite a notification's exit status when the command pipes through
+`tail -N` — that is *tail's* status and Python's is masked. `tests/run_e2e.sh`
+exists precisely so this cannot happen.
+
 ## One render at a time
 
 One GPU, one `sd-vulkan` backend on `:8080`, one ollama judge on `:11434`. The
