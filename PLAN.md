@@ -39,9 +39,26 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
   832x1216 PNG lands on disk; 0 flags, 0 alerts.
 - Agent-level run (oneshot, 69 msgs / 41 tool calls) drove the same path through
   Her-M's soul and the uncensored model, and produced a real render.
+- **Dashboard CHAT tab: full path confirmed.** An image request submitted from the
+  dashboard chat ran through Her-M's -> `uncensored-local-studio` -> judge and came
+  back with the judge's reason, `safety_quarantine_status` flagCount 0, and a new
+  PNG on disk (2,055,314 bytes). Session 27 msgs / 14 tool calls.
+- Fix verification after the save-URL and age-gate fixes: all checks passed,
+  including a fresh render on the corrected code.
 - Blender verified with a live scene op (cube created in Blender 5.3, then re-read).
 - Lane separation: `uncensored-local-studio` is in the nsfw profile only — absent
   from the global and SFW profiles.
+
+## Known pending
+
+- `hugging_face` and `semgrep` MCPs are installed and enabled but need one browser
+  consent each: `hermes mcp login hugging_face` (or `--flow device`, which prints a
+  code to enter at hf.co/oauth/device). Semgrep's device flow is rejected by their
+  server (HTTP 400 on client registration), so use the browser flow for that one.
+- The live profile's `SOUL.md` lacks the local-studio routing sentence: writes to
+  `SOUL.md` are approval-gated and the prompt kept timing out. The sentence is
+  already in `persona.md` here (the canonical copy) and the rule is carried by the
+  `nsfw-local-studio` and `lane-nsfw` skills meanwhile.
 
 ## Tool surface note
 
