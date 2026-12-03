@@ -290,3 +290,37 @@ with mtime and size, and the safety reason returned verbatim.
 A green lower layer does not substitute for the upper one. An HTTP 200 from the
 UI says only that the request was accepted: require the fresh downstream
 artifact and the policy reason returned verbatim before calling it done.
+
+## Delivering a render to an Electron renderer
+
+When a judge-cleared render reaches a window through a privileged custom
+scheme, the renderer's own Content-Security-Policy decides whether the image
+loads at all. The main process can serve the judged bytes perfectly and the
+window still shows nothing.
+
+- The scheme must appear in the renderer's `img-src`, because the app renders
+  the media with `<img>`. It does NOT belong in `connect-src`: a renderer
+  `fetch()` of a `standard:` custom scheme from a `file://` page is
+  cross-origin and must stay blocked, so the scheme is for image loads only.
+- Keep the permission in `img-src` alone when nothing plays it as video.
+  `media-src` governs `<video>`/`<audio>`/`<track>`, so allowing a privileged
+  local-file scheme there is surface nobody asked for.
+- A CSP that names the Studio backend or the judge origin in `connect-src` or
+  `img-src` hands the renderer a route around the main-process IPC boundary,
+  and with it a way to paint an unjudged local image — exactly what the
+  manifest exists to prevent. Prune them.
+- Allowing the scheme does not widen exposure on its own: the protocol handler
+  re-validates id → manifest → digest → outputs-root containment at serve
+  time. The CSP only decides whether a permitted request is attempted.
+
+Acceptance for this path needs a REAL renderer in a REAL window. A unit test
+cannot see a CSP, and a renderer `fetch()` is not the app's path — mount the
+real `<img>` and compare the painted pixels against the judged file.
+
+- Gate every negative assertion on the positive one. "The unjudged id did not
+  load" passes vacuously when EVERY load fails, which is precisely how a
+  blocked scheme hides behind a green run.
+- Seed such a test from a judge-cleared artifact rather than a hardcoded
+  render, and re-verify that artifact's digest and byte count on every run. A
+  hand-built manifest entry would bypass the very fields the main process
+  validates.
