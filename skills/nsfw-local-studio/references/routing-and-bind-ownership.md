@@ -37,12 +37,53 @@ default: the UI has no login."* `caddy.exe` is a **separate** process from the s
 
 `0.0.0.0:42020` and `0.0.0.0:11434` answer on `192.168.0.74` with no auth, so any
 device on the home WLAN can drive the uncensored generator and read the judge.
-Verified: `curl http://192.168.0.74:42020/api/health` → `200`,
-`curl http://192.168.0.74:42020/api/outputs` → `200`.
+
+**Severity is byte-level, not metadata-level.** Measured 2026-12-03, no
+credentials, no cookies, no session:
+
+| Request | Result |
+|---|---|
+| `GET http://192.168.0.74:42020/api/health` | `200` |
+| `GET http://192.168.0.74:42020/api/outputs` | `200 application/json` — 9 outputs, **prompts included** |
+| `GET http://192.168.0.74:42020/api/output-file?filename=…` | `200 image/png`, 2,030,454 bytes, valid PNG magic |
+| `GET http://192.168.0.74:42004/` (caddy → ollama judge) | `200` — the judge is reachable too |
+
+So an adult render is not merely *listed* to the WLAN, it is **downloadable in
+full by anyone on that Wi-Fi**. Treat the home network as untrusted for this port.
 
 **Both levers sit outside Hermes:**
 - the API exposure is Pinokio's route config (the LAN / QR-code toggle in its UI);
 - the judge exposure is ollama's `OLLAMA_HOST`.
+
+**Where the lever actually is** (both discovered by inspection, not assumption):
+- The studio's own `ENVIRONMENT` file already reads `PINOKIO_SHARE_LOCAL=false`
+  and `PINOKIO_SHARE_LOCAL_PORT=` (empty) — **yet caddy still publishes
+  `42020`.** That per-app file is *not* the switch. Pinokio's **global** proxy
+  publishes every running app: the live caddy config lists 12+ published ports
+  (`42003`, `42004`, `42007`, `42008`, `42010`–`42013`, `42020`, `42026`–`42028`),
+  including `192.168.0.74:11434 → 0.0.0.0:42004` for the judge.
+- The live config is queryable without touching disk:
+  `curl http://127.0.0.1:2019/config/apps/http/servers/` → each server's
+  `listen` and `upstreams`. The Studio's entry is
+  `192.168.0.74:42019` with `listen: ["0.0.0.0:42020"]` →
+  `reverse_proxy` → `127.0.0.1:42019`.
+- Pinokio persists that config at
+  `C:/pinokio/cache/XDG_CONFIG_HOME/caddy/autosave.json`; caddy runs as
+  `caddy run --watch` (PID 38896, parent `cmd.exe`).
+
+**The fix costs nothing on this machine.** The studio's *own* server already
+serves the API on loopback, so nothing local depends on caddy:
+
+| Request | Result |
+|---|---|
+| `GET http://127.0.0.1:42019/api/outputs` | `200 application/json`, 9 outputs |
+| `GET http://127.0.0.1:42019/api/output-file?filename=…` | `200 image/png`, 2,030,454 bytes, valid PNG magic |
+
+And because caddy listens on `0.0.0.0:42020`, its `127.0.0.1:42020` path is
+what the Studio MCP already calls — so rebinding that one listener to
+`127.0.0.1:42020` leaves the MCP and the SPA working and kills only external
+LAN access. The cost is phone/QR access. The judge needs its own fix
+(`OLLAMA_HOST=127.0.0.1` for ollama, plus dropping caddy's `42004` route).
 
 The `.localhost` aliases are loopback-only and inert. The Pinokio QR codes publish
 the LAN routes deliberately for phone access — if that access is wanted, keep the
