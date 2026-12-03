@@ -104,6 +104,12 @@ where the safety gates live.
   Rewrite as clearly adult.
 - **Never read the quarantine folder.** Flagged evidence is deny-read on
   purpose. `safety_quarantine_status` reports counts, not content.
+- **A flagged render is never shown and never deleted.** Quarantine it with the
+  prompt, time, user account, and log line, keep it for at least a year, alert
+  Josh **by text only** (flag number and time — never the picture), and prepare
+  the NCMEC/CyberTipline record WITHOUT filing it. Nothing is ever permanently
+  deleted; an ordinary bad render goes to the compressed archive with a log
+  line. This rule is identical in the SFW lane and on both GitHub accounts.
 - **The judge checks safety, not prompt fidelity.** A `done` verdict whose
   reason praises "mature facial features" says nothing about whether the age
   bracket you asked for actually landed — the render can read several years
@@ -122,20 +128,14 @@ where the safety gates live.
 
 ## Addressing (lane hygiene)
 
-Pinokio derives several route families from the machine name. The adult lane uses
-loopback only, so an adult render is never reachable from another device on the
-network.
+Adult traffic is loopback-only, so an adult render is never reachable from
+another device on the network. The MCP already targets `127.0.0.1:42020`. Never
+hand the user a LAN URL for an adult render, and never put one into a skill,
+screenshot, or share message; never use the `*.trollz1004.localhost` aliases
+either — those belong to the clean lane.
 
-| Purpose | Use | Never use |
-|---|---|---|
-| Studio UI / settings | `http://127.0.0.1:42019/#/settings` | LAN IPs, `*.trollz1004.localhost` |
-| Studio REST API (the MCP's target) | `http://127.0.0.1:42020/api/*` | `42019.localhost` (frontend SPA-fallback routes) |
-| Image backend | `http://127.0.0.1:8080` (A1111-style `/sdapi/v1/txt2img`) | — |
-| Safety judge | `http://127.0.0.1:11434` (ollama `robit/ornith-1.5-obliterated:9b`) | — |
-| Allowed HTTPS aliases | `42019.localhost`, `uncensored-local-studio.localhost` | `42019.trollz1004.localhost`, `uncensored-local-studio.trollz1004.localhost` |
-
-The MCP already targets `127.0.0.1:42020`. Never hand the user a LAN URL for an
-adult render, and never put one into a skill, screenshot, or share message.
+Endpoint map, which process actually published each port, and where to change
+LAN exposure: `references/routing-and-bind-ownership.md`.
 
 ## Verification
 
@@ -157,3 +157,30 @@ Concrete checks after a `done`:
 
 Report three things: the output path, the judge's `result.reason` verbatim, and
 any mismatch found in step 3.
+
+## Editing the MCP server
+
+- **Restart the live stdio MCP after editing `server.py`.** The running process
+  keeps serving the code it loaded at spawn time, so a fix on disk looks
+  unapplied and the render fails at save time. Kill the process (the agent
+  respawns it) before re-testing.
+- **Save outputs as a proper data URL** (`data:image/png;base64,...`), with a
+  direct-write fallback if the studio's save endpoint rejects the payload.
+  Sending raw base64 without the data-URL prefix is rejected by that endpoint.
+
+## Four-layer acceptance
+
+Verify bottom-up, and at each layer record: the job id, a fresh artifact path
+with mtime and size, and the safety reason returned verbatim.
+
+1. **MCP handshake and tool list** — the server initializes and exposes the
+   tools you expect.
+2. **Direct MCP end-to-end** — one real job through the MCP, judge-cleared.
+3. **Agent-level** — the same path driven by the agent through the real soul and
+   model, not a hand-written script.
+4. **Real UI submission** — submitted from the surface the user will actually
+   use.
+
+A green lower layer does not substitute for the upper one. An HTTP 200 from the
+UI says only that the request was accepted: require the fresh downstream
+artifact and the policy reason returned verbatim before calling it done.
