@@ -22,6 +22,12 @@ proved WERE broken:
 No render, no GPU and no studio required - the backend, the judge and the
 studio are stubbed, so this runs in about a second and is safe to run anywhere.
 
+NOTE: this test monkeypatches `_http`, `_studio_base`, `_judge` and
+`_outputs_dir` BY NAME. If any of those are renamed in `server.py`, the stub
+becomes a shadow attribute the real code never calls and the test starts
+testing nothing. The `out_dir in path.parents` assertion below catches that
+for the directory stub specifically.
+
 Run it with:
     uv run --with mcp python tests/test_save_fallback.py
 """
