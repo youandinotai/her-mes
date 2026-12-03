@@ -194,12 +194,16 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
     a skill, screenshot, or share message.
 - **The Studio API and the judge are LAN-bound as configured** — `0.0.0.0:42020`
   and `0.0.0.0:11434` answer on `192.168.0.74` with no auth, so any device on
-  the home WLAN can drive the uncensored generator and read the judge. The
-  `.localhost` aliases are loopback-only and inert. The Pinokio QR codes publish
-  the LAN routes deliberately for phone access — if that access is wanted, keep
-  the Wi-Fi trusted and never scan/publish those QR codes for the adult lane.
-  Loopback-only binding for the adult lane is the studio's own config, not
-  Hermes's.
+  the home WLAN can drive the uncensored generator and read the judge. Who owns
+  what (verified by netstat + process inspection): `caddy.exe` is Pinokio's own
+  reverse proxy and it is what listens on `0.0.0.0:42020` — it publishes the
+  QR-code LAN routes. The studio's own node server binds `127.0.0.1:42019` only,
+  and `sd-vulkan` binds `127.0.0.1:8080`. `ollama.exe` binds `0.0.0.0:11434` by
+  default. So BOTH levers sit outside Hermes: the API exposure is Pinokio's
+  route config, the judge exposure is ollama's `OLLAMA_HOST`. The `.localhost`
+  aliases are loopback-only and inert. The Pinokio QR codes publish the LAN
+  routes deliberately for phone access — if that access is wanted, keep the Wi-Fi
+  trusted and never scan/publish those QR codes for the adult lane.
 - The studio's local GGUF text backend (`llama-server.exe`, port 10086) is NOT running by
   default — only the image backend (`:8080`) is. `studio_llm_chat` needs it up; the image
   path and the judge do not. Check `/api/llm/status` before using the chat tool.

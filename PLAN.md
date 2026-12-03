@@ -60,9 +60,15 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
 ## Known pending
 
 - `hugging_face` and `semgrep` MCPs are installed and enabled but need one browser
-  consent each: `hermes mcp login hugging_face` (or `--flow device`, which prints a
-  code to enter at hf.co/oauth/device). Semgrep's device flow is rejected by their
-  server (HTTP 400 on client registration), so use the browser flow for that one.
+  consent each. Hugging Face's device flow works and prints a code to enter at
+  `https://hf.co/oauth/device` (short-lived — a new flow invalidates the old one).
+  Semgrep's device flow is rejected by their server (HTTP 400 on client
+  registration), and its browser flow fails at the token exchange with
+  `invalid_target` — Semgrep's authorization server rejects the RFC 8707
+  resource indicator Hermes sends, so that flow cannot complete from here. Both
+  degrade gracefully: the dashboard runs 9 of 11 servers live without them, and
+  `hermes mcp test` reports `Connection failed` for exactly those two.
+  Nothing else in this lane depends on either server.
 - The live profile's `SOUL.md` lacks the local-studio routing sentence: writes to
   `SOUL.md` are approval-gated and the prompt kept timing out. The sentence is
   already in `persona.md` here (the canonical copy) and the rule is carried by the
