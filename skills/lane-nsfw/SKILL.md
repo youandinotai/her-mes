@@ -197,6 +197,14 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   OAuth is an enabler only - it must never trigger a model or LoRA download,
   because acquisition stays deliberate. Keep any device code or token out of
   commits, logs, skills and memory.
+- `semgrep` OAuth is **externally blocked** here: Semgrep rejects Hermes' OAuth
+  client registration with `invalid_target` (device-flow registration fails
+  with HTTP 400), so no consent would make it succeed. No token is persisted -
+  `hermes -p nsfw mcp test semgrep` reports no cached tokens - and the callback
+  port 127.0.0.1:27890 is left unbound after a failed attempt. Do not re-run
+  the login: every attempt prints fresh authorize URLs, and with a broad watch
+  pattern that hands the user another interrupt. It is also a cloud endpoint,
+  so treat it as clean-lane-first like `hugging_face`.
 - **Pin every profile-scoped query.** `HERMES_HOME` points at the NSFW profile,
   so bare `hermes` resolves to THIS profile — `hermes` and `hermes -p nsfw`
   read the same `profiles/nsfw/config.yaml`. The global
