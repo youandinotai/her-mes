@@ -372,6 +372,13 @@ class Job:
 JOBS: dict[str, Job] = {}
 JOBS_LOCK = threading.Lock()
 
+# Generation is serialized. One GPU, one sd-vulkan backend on :8080 and one
+# ollama judge on :11434 serve every job, and the Studio backend is not a
+# queue with capacity: two concurrent generations contend for the GPU and can
+# fail each other. A job holds this lock for its whole lifetime, so a second
+# client (the dashboard while a script runs) waits instead of colliding.
+GENERATION_LOCK = threading.Lock()
+
 
 def _reap_jobs() -> None:
     now = time.time()
@@ -418,9 +425,28 @@ def _outputs_dir() -> Path:
 
 
 def _run_job(job: Job) -> None:
-    with JOBS_LOCK:
-        job.state = "running"
-        job.started_at = time.time()
+    """Serialize generation, then execute the job.
+
+    One GPU, one sd-vulkan backend on :8080 and one ollama judge on :11434
+    serve every job, and the Studio backend is not a queue with capacity: two
+    concurrent generations contend for the GPU and can fail each other. The
+    dashboard and a script can submit at the same time, so a job waits here
+    instead of colliding.
+
+    The cancel check and the transition to "running" share ONE JOBS_LOCK
+    acquisition, so a job cancelled while it was queued never reaches the
+    backend.
+    """
+    with GENERATION_LOCK:
+        with JOBS_LOCK:
+            if job.state == "cancelled":
+                return
+            job.state = "running"
+            job.started_at = time.time()
+        _execute_job(job)
+
+
+def _execute_job(job: Job) -> None:
     try:
         port = _backend_port()
         endpoint = f"http://127.0.0.1:{port}/sdapi/v1/txt2img"

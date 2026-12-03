@@ -72,12 +72,18 @@ run can't silently test pre-fix code.
 
 ```
 bash tests/run_e2e.sh test_save_fallback.py   # ~1s, no GPU - save contract + fallback
+bash tests/run_e2e.sh test_generation_lock.py  # ~1s, no GPU - concurrent jobs serialize
 bash tests/run_e2e.sh e2e_studio_test.py       # ~72s - one real render, end to end
 bash tests/run_e2e.sh verify_fixes.py         # ~72s - age/bypass gates + LLM-down contract
 ```
 
-The stubbed save-path test is the one that guards the regression; the two
-render suites are one-time proofs, not a loop — each render costs ~72s of GPU.
+The stubbed tests are the ones that guard the regressions; the two render suites
+are one-time proofs, not a loop — each render costs ~72s of GPU.
+
+**Run the render suites one at a time.** There is one GPU and one `sd-vulkan`
+backend on `:8080`, and it is not a queue with capacity. The MCP now holds a
+generation lock so two *jobs* serialize, but the lock is per-process — two
+concurrent renders from different processes can still contend.
 
 ## Files
 

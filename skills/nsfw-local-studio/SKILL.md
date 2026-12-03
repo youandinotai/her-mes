@@ -170,6 +170,21 @@ any mismatch found in step 3.
   The Studio reads the image under the `image` key, not `dataUrl` — see
   `references/render-verification.md` for the exact contract.
 
+## One render at a time
+
+One GPU, one `sd-vulkan` backend on `:8080`, one ollama judge on `:11434`. The
+Studio backend is not a queue with capacity, so two concurrent generations
+contend for the GPU and can fail each other.
+
+- `server.py` holds `GENERATION_LOCK` for a job's whole lifetime, so a second
+  client (the dashboard while a script runs) WAITS instead of colliding. A
+  queued job stays `queued` until it acquires the GPU, and a job cancelled
+  while queued never reaches the backend.
+- Never run two render suites concurrently. Each render costs about 72s of
+  GPU. Run them one at a time and treat the render as a lock.
+- Two concurrent jobs are fine, they serialize. Two concurrent renders in
+  different PROCESSES are not: the lock is per-process.
+
 ## Three traps that cost real time
 
 - **A spawned harness loads `server.py` AT SPAWN.** A test harness that starts
@@ -195,6 +210,10 @@ wrapper, which preserves the real exit status:
   Studio's save contract and proves the direct-write fallback really lands the
   bytes on disk when the Studio's save endpoint rejects them. The fallback
   existed but no test exercised it, so it was decorative.
+- `bash tests/run_e2e.sh test_generation_lock.py` — stubbed, ~1s, no GPU. Proves
+  two concurrent jobs are serialized (the backend is never called by two jobs
+  at once) AND that both still reach `done` — serializing must not starve
+  either one.
 - `bash tests/run_e2e.sh e2e_studio_test.py` — one real render (~72s). Asserts
   the job reaches `done`, the file exists and is a valid PNG, the judge reason
   is present, and quarantine stays at zero.

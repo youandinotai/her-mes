@@ -44,7 +44,7 @@ if [ -f "$SRC_POSIX" ]; then
 fi
 
 case "$SCRIPT" in
-  *test_save_fallback*) RUNNER=(uv run --with mcp python) ;;
+  *test_save_fallback*|*test_generation_lock*) RUNNER=(uv run --with mcp python) ;;
   *)                    RUNNER=(python) ;;
 esac
 echo "=== runner: ${RUNNER[*]} ==="
