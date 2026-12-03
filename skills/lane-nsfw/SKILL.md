@@ -183,10 +183,16 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   surface.
 - `HANDOFF.md` and `LOCAL-NOTES.md` describe the **old** node's `D:\Trolly`
   layout. This machine is C:-only. Verify a service exists before relying on it.
-- 3D generation: Hyper3D MCP (`hyper3d`), 13 Rodin tools.
-  **Hyper3d is a CLOUD service** — it ships prompts/geometry off this machine.
-  For the adult lane keep 3D LOCAL: use the `blender` MCP. Do not send adult
-  avatar geometry to hyper3d, and treat hyper3d as clean-lane only.
+- 3D generation: **Hyper3D is a CLOUD service** — it ships prompts/geometry off
+  this machine. It is **DISABLED in this profile**
+  (`mcp_servers.hyper3d.enabled = false`); the clean-lane profiles keep it
+  enabled. For the adult lane keep 3D LOCAL: use the `blender` MCP. Do not
+  send adult avatar geometry to hyper3d.
+- **Pin every profile-scoped query.** `HERMES_HOME` points at the NSFW profile,
+  so bare `hermes` resolves to THIS profile — `hermes` and `hermes -p nsfw`
+  read the same `profiles/nsfw/config.yaml`. The global
+  `AppData/Local/hermes/config.yaml` is a DIFFERENT file. Pin with
+  `hermes -p nsfw ...` when you need to prove which file you read.
 - Local image generation: Pinokio **Uncensored Local Studio** on
   `127.0.0.1:42020` (app also on `:42019`), `sd-vulkan` backend on `:8080`.
   Driven by the `uncensored-local-studio` MCP in `C:\STUDIO-4070TI\her-mes\mcp\uncensored_local_studio\server.py`.
