@@ -43,6 +43,23 @@ studio MCP + fail-closed judge + local output):
 Ask for the **judge's reason verbatim** — that's what proves the safety policy is
 live rather than decorative, and it's how you spot what needs fixing.
 
+## Tests
+
+The Studio MCP's contract is guarded by a durable suite in `tests/`. Always run
+it through the wrapper — it captures Python's real exit status (piping a test
+into `tail` returns *tail's* status, which is how a real failure once looked
+green), resolves native Windows paths correctly, and pins the source hash so a
+run can't silently test pre-fix code.
+
+```
+bash tests/run_e2e.sh test_save_fallback.py   # ~1s, no GPU - save contract + fallback
+bash tests/run_e2e.sh e2e_studio_test.py       # ~72s - one real render, end to end
+bash tests/run_e2e.sh verify_fixes.py         # ~72s - age/bypass gates + LLM-down contract
+```
+
+The stubbed save-path test is the one that guards the regression; the two
+render suites are one-time proofs, not a loop — each render costs ~72s of GPU.
+
 ## Files
 
 - `persona.md` — the persona: identity, voice, agent discipline, hard safety rules (the live `SOUL.md` content).
