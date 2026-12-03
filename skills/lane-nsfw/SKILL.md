@@ -234,6 +234,27 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   mechanism exists (both cron DBs empty, no scheduled task) — so the rule is
   holding. The residual exposure is the server staying ENABLED in the adult
   profile, which is Josh's call, not the agent's.
+- **A NEW process id does NOT mean a fresh flow, and the MCP OAuth manager
+  does NOT mint device codes.** Both facts are verified, and both are the
+  opposite of the obvious reading — so read them before concluding anything.
+  - Read `started_at` first. A watch notification can surface hours after its
+    process exited, so a session id you have not seen before may still belong
+    to a drained batch. `proc_cdfe443192e0` looked like a fresh flow (an id
+    not in the drained list) but started `2026-12-02T23:30:43`, over three
+    hours before the rule existed.
+  - The manager's own attempts fail closed and mint nothing: 44 logged
+    attempts on `hugging_face`, every one `failed initial authentication,
+    parking`, with ZERO `Code:` banners in the profile log. Device codes come
+    only from an explicit `hermes mcp login` run. So an enabled oauth server
+    is NOT self-minting codes, and the "never background a login" rule fully
+    covers the manager's behaviour. It is the server's continued presence in
+    the profile that keeps every attempt coming.
+  - Poll a process's output REDACTED. A device flow's output carries the
+    code itself, so a raw `poll`/`list` writes it into Hermes' tool-output
+    cache on disk. Print the status and `started_at`, never the banner.
+    Expired, unapproved codes grant nothing, but they are still credential
+    material on disk and must not be reproduced in a reply, a commit, a log,
+    a skill, or memory.
 - `semgrep` OAuth is **externally blocked** here: Semgrep rejects Hermes' OAuth
   client registration with `invalid_target` (device-flow registration fails
   with HTTP 400), so no consent would make it succeed. No token is persisted -
