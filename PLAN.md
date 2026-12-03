@@ -71,6 +71,63 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
 - Lane separation: `uncensored-local-studio` is in the nsfw profile only — absent
   from the global and SFW profiles.
 
+## Root cause of the historical save failure
+
+The failing job `job-67952733-1` was a **pre-fix run**. It was not a stale live
+MCP and not an after-dark regression.
+
+- **The error string is the decisive evidence.** `Expected a real base64 PNG,
+  JPEG, or WebP image data URL` can only be produced by the studio's own regex
+  `/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/` failing against
+  `body.image`. The studio reads `body.image`
+  (`saveGeneratedOutput(body.image, body.metadata || {})`), while the pre-fix
+  MCP posted `{"dataUrl": ...}` — so `body.image` was undefined. This is
+  timing-independent and needs no clock reasoning.
+- **The live MCP was never stale.** That process started at 23:13:20, after
+  both the 22:27:51 fix and the 23:05:30 source edit.
+- **The after-dark lane was never implicated.** `_run_job` has no mode branch
+  around `_save_output`, and the after-dark rerun passes.
+- **Corroborating only:** job IDs encode `epoch_ms % 1e8`, so they order by
+  wall clock; the failing job maps to roughly 22:20, about eight minutes
+  before the fix. This is supporting evidence, not proof — `1e8` ms is 27.8
+  hours, so a wrap between samples would be invisible.
+- **No `hermes-*.png` artifact exists for that job**, consistent with pre-fix
+  code that had no fallback at all. That means a judge-cleared render was lost
+  to a storage hiccup — the gap the fallback test now closes.
+
+The absence of a fallback artifact is **not** evidence that the studio's HTTP
+save succeeded; it is equally consistent with pre-fix code lacking a fallback.
+The valid evidence for a successful save is the returned `result.file` naming a
+file that exists on disk with the expected bytes.
+
+## Regression suite
+
+`tests/` is the durable guard for the Studio MCP. Always run it through the
+wrapper, which preserves Python's real exit status:
+
+- `bash tests/run_e2e.sh test_save_fallback.py` — stubbed, ~1s, no GPU. Pins the
+  studio's save contract (image under the `image` key, as a
+  `data:image/<type>;base64,...` URL) and asserts the direct-write fallback
+  really lands the bytes on disk when that save fails. The fallback existed but
+  no test exercised it, so it was decorative.
+- `bash tests/run_e2e.sh e2e_studio_test.py` — one real render (~72s). Asserts
+  the job reaches `done`, the returned file exists and is a valid PNG (magic
+  bytes plus non-zero dimensions), the judge reason is present, and quarantine
+  stays at zero.
+- `bash tests/run_e2e.sh verify_fixes.py` — age-ambiguous and safeguard-bypass
+  prompts rejected in **both** modes, `studio_llm_chat` failing usefully with
+  the text backend down, plus one real render.
+
+Two traps the wrapper exists to close:
+
+- `python e2e.py 2>&1 | tail -60` returns *tail's* exit status, so a failed
+  test reports "exit code 0" and looks green. The wrapper captures `rc=$?`
+  before any tail and exits with it.
+- The harness spawns its own MCP subprocess, which loads `server.py` into memory
+  AT SPAWN. A run started before a fix keeps testing the OLD code for its whole
+  life even after the file changes on disk. The harness pins the source SHA-256
+  before and after the run and fails if it moved underneath.
+
 ## Known pending
 
 - `hugging_face` and `semgrep` MCPs are installed and enabled but need one browser
@@ -98,7 +155,11 @@ capabilities that would 404.
 
 - Two separate builds: openclaw's avatar dashboard + hermes's avatar dashboard.
 - Both based off the Trolly agent Electron app (`C:\STUDIO-4070TI\trolly-agent`).
-- Her-Me's is the hermes side's agent; her soul is this repo's `SOUL.md`.
+- Her-Me's is the hermes side's agent; her soul is this repo's `persona.md` (the
+  canonical copy a rebuild installs). `docs/original-soul.md` is the backup of
+  the stock soul that was replaced. The live profile's `SOUL.md` is the
+  runtime copy and still lacks only the local-studio routing sentence, because
+  writes to it are approval-gated and that prompt timed out — not consent.
 
 ## Lane
 

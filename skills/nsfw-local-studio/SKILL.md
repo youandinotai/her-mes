@@ -167,6 +167,42 @@ any mismatch found in step 3.
 - **Save outputs as a proper data URL** (`data:image/png;base64,...`), with a
   direct-write fallback if the studio's save endpoint rejects the payload.
   Sending raw base64 without the data-URL prefix is rejected by that endpoint.
+  The Studio reads the image under the `image` key, not `dataUrl` — see
+  `references/render-verification.md` for the exact contract.
+
+## Three traps that cost real time
+
+- **A spawned harness loads `server.py` AT SPAWN.** A test harness that starts
+  its own MCP subprocess keeps exercising the OLD code for its whole life, even
+  after the file changes on disk. A run started before a fix therefore reports
+  on code that no longer exists, and a failure looks like a regression in the
+  fix that was never tested. Pin the source hash before and after the run and
+  treat a mid-run change as an invalid result.
+- **`python harness.py 2>&1 | tail -60` returns TAIL's exit status.** The
+  failure then reports "exit code 0" and looks green. Capture `rc=$?` before
+  any pipe, and exit with it. Never read a pipeline's status as the test's.
+- **Native Windows Python cannot read MSYS paths.** Under Git Bash, `/c/PROJ/...`
+  arrives as `C:\c\PROJ\...` and the script is "not found". Resolve native
+  paths with `cygpath -m` (fallback `pwd -W`) and keep the POSIX path only for
+  coreutils like `sha256sum`.
+
+## Regression tests
+
+The durable suite lives in the repo at `tests/` and must be run through the
+wrapper, which preserves the real exit status:
+
+- `bash tests/run_e2e.sh test_save_fallback.py` — stubbed, ~1s, no GPU. Pins the
+  Studio's save contract and proves the direct-write fallback really lands the
+  bytes on disk when the Studio's save endpoint rejects them. The fallback
+  existed but no test exercised it, so it was decorative.
+- `bash tests/run_e2e.sh e2e_studio_test.py` — one real render (~72s). Asserts
+  the job reaches `done`, the file exists and is a valid PNG, the judge reason
+  is present, and quarantine stays at zero.
+- `bash tests/run_e2e.sh verify_fixes.py` — age-ambiguous and safeguard-bypass
+  prompts rejected in BOTH modes, plus the LLM-down contract.
+
+The stubbed test is the one that guards the regression; the full E2E is a
+one-time proof, not a loop. Each render costs ~72s of GPU.
 
 ## Four-layer acceptance
 
