@@ -860,3 +860,24 @@ disk, and the registration is what lets a grant reappear and rotate.
 - Quarantine whatever reappears and log it. Never delete it.
 - Until that process is restarted, the on-disk state can regress. Say so
   plainly rather than reporting the lane as clean.
+
+### A verification that cannot fail is a hollow pass
+
+A scrub whose UPDATE binds its `WHERE` values before its `SET` values matches
+zero rows. It reports success, and a verify written with the same logic
+counts the same zero and calls it clean. Two hollow passes in a row look
+exactly like a fix.
+
+- Assert that the statement changes rows: check `cursor.rowcount`, and count
+  the rows before and after. A scrub that rewrote nothing is a failure, not a
+  pass.
+- Verify with logic independent of the mutation's logic. Same regex, same
+  counter, same window - and the same bug passes.
+- Count by the shape you intend to remove, in a context tight enough that
+  ordinary text cannot match. A 90-character window around the words "token",
+  "auth" or "code" sweeps up every MAC-address-shaped token and turns a clean
+  store into a permanent red herring.
+- When a verification disagrees with the previous one, suspect the
+  verification before the world. Re-read the numbers: the counts fell, rose
+  and fell again, which is the signature of the check contaminating the thing
+  it checks.
