@@ -6,9 +6,11 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
 
 - [x] Persona written (`persona.md`): Her-Me's voice — spicy but tolerable, competent-first.
 - [x] Applied to the live nsfw profile (approval-gated write; backup in `docs/original-soul.md`).
-- [ ] Soul routing line ("prefer the local studio + Blender over cloud generators") — the
-      write is approval-gated and the prompt timed out three times. The rule is fully
-      carried by the `nsfw-local-studio` skill and the `lane-nsfw` skill meanwhile.
+- [x] Soul routing line ("prefer the local studio + Blender over cloud generators") — live in
+      the canonical `persona.md` (commit `703ed35`). The live profile's `SOUL.md` copy still
+      lacks that one sentence: `SOUL.md` writes are approval-gated and the prompt timed out.
+      Not retried by design — the rule is carried by the `nsfw-local-studio` and `lane-nsfw`
+      skills, and the canonical copy is what a rebuild installs.
 
 ## Phase 2 — Skills & MCPs
 

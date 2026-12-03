@@ -75,11 +75,14 @@ where the safety gates live.
    - It returns `{ok: true, job_id, state: "queued"}` and nothing else.
    - The MCP adds the mandatory safety negatives itself. Do not paste them
      into `negative_prompt` yourself.
-5. Poll with `poll_job(job_id)` every 3-5 seconds until `state` is `done`,
-   `failed`, or `blocked`. A render takes 30-90 seconds.
+5. Poll with `poll_job(job_id)` until `state` is `done`, `failed`, or
+   `blocked`. A render takes 30-90 seconds. Sleep 15-30s between polls —
+   each poll is a round-trip, and sub-5s polling burns calls without
+   changing the outcome.
 6. Read the outcome:
-   - `done` — `result.file` is the absolute path and `result.reason` is the
-     judge's note. Deliver the file and the prompt you used.
+   - `done` — `result.file` is the absolute path, `result.filename` the leaf
+     name, `result.outputsUrl` the loopback URL, and `result.reason` is the
+     judge's note. Deliver the path and the prompt you used.
    - `blocked` — the judge flagged it. Do not look for the image, do not try
      again with softer wording, and do not describe what it depicted. Report
      the flag number and reason only.
@@ -101,6 +104,12 @@ where the safety gates live.
   Rewrite as clearly adult.
 - **Never read the quarantine folder.** Flagged evidence is deny-read on
   purpose. `safety_quarantine_status` reports counts, not content.
+- **The judge checks safety, not prompt fidelity.** A `done` verdict whose
+  reason praises "mature facial features" says nothing about whether the age
+  bracket you asked for actually landed — the render can read several years
+  younger than the prompt. Verify the render with `vision_analyze` and state
+  any divergence; never repeat the judge's reason as if it confirmed the
+  brief.
 - **The studio's local text backend is off by default.** `studio_llm_chat` needs
   `llama-server` on port 10086, which the studio only starts when you ask it to in
   the UI (Models -> Text generation) — it shares GPU memory with the image backend.
@@ -109,11 +118,42 @@ where the safety gates live.
 - **Never let a step auto-download checkpoints.** Models are multi-GB and should be a
   deliberate choice.
 - **The `trollz1004.localhost` routes are for the clean lane.** Keep adult
-  generation on `127.0.0.1:42020`.
+  generation on `127.0.0.1:42020`. See the addressing table below.
+
+## Addressing (lane hygiene)
+
+Pinokio derives several route families from the machine name. The adult lane uses
+loopback only, so an adult render is never reachable from another device on the
+network.
+
+| Purpose | Use | Never use |
+|---|---|---|
+| Studio UI / settings | `http://127.0.0.1:42019/#/settings` | LAN IPs, `*.trollz1004.localhost` |
+| Studio REST API (the MCP's target) | `http://127.0.0.1:42020/api/*` | `42019.localhost` (frontend SPA-fallback routes) |
+| Image backend | `http://127.0.0.1:8080` (A1111-style `/sdapi/v1/txt2img`) | — |
+| Safety judge | `http://127.0.0.1:11434` (ollama `robit/ornith-1.5-obliterated:9b`) | — |
+| Allowed HTTPS aliases | `42019.localhost`, `uncensored-local-studio.localhost` | `42019.trollz1004.localhost`, `uncensored-local-studio.trollz1004.localhost` |
+
+The MCP already targets `127.0.0.1:42020`. Never hand the user a LAN URL for an
+adult render, and never put one into a skill, screenshot, or share message.
 
 ## Verification
 
-A render is only complete when `poll_job` returns `state: "done"` with a
-`result.file` path that exists on disk, and `safety_quarantine_status` shows
-no new flag for that job. If either is missing, the render did not clear the
-judge — treat it as blocked.
+A render is only complete when `poll_job` returns `state: "done"`, its
+`result.file` path exists on disk, and `safety_quarantine_status` shows no new
+flag for that job. If either is missing, the render did not clear the judge —
+treat it as blocked.
+
+Concrete checks after a `done`:
+
+1. Confirm the file — `ls -l "C:/pinokio/api/uncensored-local-studio/app/app/outputs/<result.filename>"`.
+   Use the native forward-slash path: MSYS path translation is off, so a
+   `/c/...` argument fails for native tools.
+2. Confirm no new flag — call `safety_quarantine_status` again and compare
+   `flagCount` against the value captured before submitting.
+3. Confirm prompt fidelity — open the render with `vision_analyze` and check it
+   against what the user asked for: subject, framing, lighting, background, and
+   any specified attribute. Details in `references/render-verification.md`.
+
+Report three things: the output path, the judge's `result.reason` verbatim, and
+any mismatch found in step 3.

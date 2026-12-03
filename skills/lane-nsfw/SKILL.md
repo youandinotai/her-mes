@@ -1,0 +1,230 @@
+---
+name: lane-nsfw
+description: "Use when working in the adult lane on this node."
+version: 1.1.0
+author: Hermes Agent
+license: MIT
+created_by: agent
+metadata:
+  hermes:
+    tags: [lane, nsfw, git-identity, trollly, youandinotai]
+---
+
+# NSFW lane rules (STUDIO-4070TI)
+
+## When to Use
+
+Load this when the task runs in the `nsfw` profile on this node: anything that
+pushes to `youandinotai/*`, touches `C:\STUDIO-4070TI\trolly-agent`, or
+produces adult-themed output. If the task belongs to the kids mission or any
+Trollz1004 repo, this is the wrong lane — use `lane-sfw` instead.
+
+This profile is the **adult lane**. The sibling profile `sfw` is the clean lane.
+Both profiles are fully capable; this one owns adult content.
+
+## GitHub identity
+
+- Push as **`youandinotai`** only. Never as Trollz1004.
+- Repo: `C:\STUDIO-4070TI\trolly-agent` -> `github.com/youandinotai/trolly-agent`.
+- Repo-local git config pins (the empty entry is load-bearing — it clears the
+  inherited helper list so the lane helper is the only one consulted):
+  - `credential.helper = ""` (reset)
+  - `credential.helper = C:/git-helpers/gh-lane.sh youandinotai`
+  - `credential.https://github.com.username = youandinotai`
+  - `user.name = youandinotai`
+- `C:\git-helpers\gh-lane.sh` is the per-repo credential helper. It reads the
+  lane token from gh's keyring at call time (`gh auth token --user <account>`),
+  so no token is stored on disk. The repo-local config must list an EMPTY
+  `credential.helper` entry BEFORE the lane helper, because that empty entry
+  resets the inherited helper list. Without it a globally-configured helper
+  answers first and the lane identity is lost.
+- `C:\git-helpers\hook-pre-push-lane.sh` is the pre-push boundary hook. It
+  reads `lane.identity` from the repo-local config and refuses a push whose
+  TARGET remote is owned by the other lane. git calls the hook with the
+  remote name as $1 and the remote URL as $2, so the check is against the
+  remote actually being pushed to: a cross-lane remote left on the repo for
+  reference does NOT block a legitimate same-lane push.
+- `C:\git-helpers\lane-init.sh` pins a new or freshly cloned repo to a lane
+  (helper, username, user.name, user.email, lane.identity, and the hook).
+  Run it right after cloning, before the first push.
+- Both gh accounts (Trollz1004, youandinotai) are logged in on this node.
+  `gh auth switch --user <acct>` changes which one is active for plain `gh`
+  commands; the lane helper always asks for its own account explicitly, so
+  the active one does not affect lane pushes.
+- **Rebasing a Freebuff PR onto a moved base.** When the base branch advances,
+  `gh pr view` reports `mergeable=CONFLICTING` / `mergeStateStatus=DIRTY`. The
+  PR head branch usually lives on the **Trollz1004** repo even when the PR
+  targets the youandinotai repo, so the push must come from the SFW lane clone
+  or the lane hook refuses it.
+  1. Fetch the PR head as a ref: `git fetch origin "+refs/heads/<branch>:refs/remotes/origin/<branch>"`.
+  2. Create a worktree, check out the branch, `git rebase <new base sha>`.
+  3. Resolve conflicts by UNION where both sides added capability (imports,
+     harness lists, doc sections), and by taking the NEWER side where they
+     genuinely disagree (port numbers, allowlists).
+  4. `git merge-file -p --diff3 ours base theirs` is more reliable than
+     hand-merging for large files.
+  5. Verify with `npm run typecheck` AND `npm test` before pushing — a bad
+     union can compile but silently drop a whole file's tail.
+  6. Push with `--force-with-lease` from the SFW lane clone, using the explicit
+     commit SHA (not `FETCH_HEAD`, which a later fetch overwrites).
+  7. Wait ~30-60s and re-check `mergeable`; GitHub recomputes asynchronously and
+     may report `UNKNOWN` right after the push.
+- **Browser account switching is the fast path for GitHub logins.** The Edge
+  profile has both GitHub accounts signed in. Click the avatar at the top right,
+  then the **"Account switcher"** button in the dropdown, and pick the account.
+  Same for Gmail: click the Google account icon top right and swap accounts.
+  This matters because each GitHub account's sudo-mode verification code goes
+  to a DIFFERENT inbox: `youandinotai` -> `youandinotai@gmail.com`,
+  `Trollz1004` -> `joshlcoleman@gmail.com`. Check the matching inbox before
+  hunting for a code that will never arrive.
+- `gh auth login --web` device codes EXPIRE in about 15 minutes. If a code is
+  rejected as `expired_token`, start a fresh `gh auth login` rather than
+  retrying the same code.
+- Verify identity from inside the repo, never from a bare shell:
+  `cd <repo> && printf 'protocol=https\nhost=github.com\n\n' | git credential fill`
+  A bare `git credential fill` can pop Git for Windows' modal helper-selector
+  dialog on the user's desktop.
+- `.git/hooks/pre-push` enforces the boundary: it parses the remote owner and
+  refuses a push to a Trollz1004 repo. Verified live: even with the credential
+  overridden to Trollz1004 (an account that CAN push there), the hook refuses
+  and no branch lands.
+- **The hook is per-repo, so it blocks by the REMOTE you name, not by the
+  content.** Pushing a branch that lives on a Trollz1004 remote from this
+  lane is refused even when the content is SFW-clean and the PR is the SFW
+  lane's own work. That refusal is correct: to move a branch that belongs to
+  the Trollz1004 repo, push it FROM that repo's checkout (the SFW lane
+  working tree), not from here.
+- **A PR's head branch may live in the OTHER lane's repo.** Open PRs against
+  `youandinotai/trolly-agent` from the SFW side keep their head branch on
+  `Trollz1004/trolly-agent`. Check `gh pr view N --json
+  headRepositoryOwner,headRefName` before pushing a rebased branch, and
+  fetch that repo as a remote rather than assuming `origin` holds it.
+
+### NEW or FRESHLY CLONED REPOS
+
+A repo without lane-local config falls back to the global Git Credential
+Manager, which authenticates as **Trollz1004** - wrong for this lane. Pin every
+lane repo immediately after cloning it, before the first push:
+
+```bash
+sh C:/git-helpers/lane-init.sh nsfw /path/to/repo
+```
+
+It sets the credential helper (including the load-bearing empty reset entry),
+`credential.https://github.com.username`, `user.name`, `user.email`,
+`lane.identity`, and installs the boundary hook if absent.
+
+## Hard lane boundary
+
+**Never push to, create, fork, comment on, or open a PR against any Trollz1004
+repo.** Reading a Trollz1004 repo for reference is fine. Writing back is not.
+
+Trollz1004 owns the kids mission (`#UntilNoKidInNeed`,
+`domains/untilnokidinneed.com` in ANTIGRAVITY) and the clean lane. Adult
+material must never reach that surface.
+
+If a task seems to require touching a Trollz1004 repo, stop and say so.
+
+## Content rules
+
+- Adult work is permitted here. Always legal, always consensual.
+- Every depicted person is **21+**. No minors, ever, in any form.
+- No gore, no extreme violence.
+- Negative prompts for underage and illegal content stay in place. They are
+  mandatory, not decoration.
+- If an accidental negative or illegal image is produced, **never delete it**.
+  Move it into the locked evidence folder, log the prompt, time, account and
+  log line, keep it for at least a year, and alert Josh **by text only**
+  (flag number and time, never the picture). Nothing is ever permanently
+  deleted. An ordinary bad render (a melted hand, a broken face) goes into
+  the compressed archive with a log line. The NCMEC/CyberTipline record is
+  prepared, never filed — an attorney sets up Josh's company account.
+  This rule is identical in the SFW lane and on both accounts.
+
+## Where the work lives
+
+- Primary repo: `C:\STUDIO-4070TI\trolly-agent` (Electron + Vue 3 + TS Trolly
+  Agent app). Read its `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `HANDOFF.md`,
+  `LOCAL-NOTES.md` before editing.
+- Companion persona: **Her-Me's** — the nsfw profile's `SOUL.md` (loaded fresh
+  each message, no restart). Canonical copy: `C:\STUDIO-4070TI\her-mes\persona.md`,
+  repo `github.com/youandinotai/her-mes` (private, lane-pinned).
+- `SOUL.md` is a protected filename: write_file/terminal writes to ANY file named
+  `SOUL.md` (even in a plain git repo) are approval-gated. Use `patch` for edits,
+  and keep canonical copies under a non-protected name (e.g. `persona.md`).
+- `config.yaml` is also agent-protected: `patch`/`write_file` are refused. Use
+  `hermes config set <dotted.key> <value>` for scalars; lists can't be set via CLI.
+- `HANDOFF.md` and `LOCAL-NOTES.md` describe the **old** node's `D:\Trolly`
+  layout. This machine is C:-only. Verify a service exists before relying on it.
+- 3D generation: Hyper3D MCP (`hyper3d`), 13 Rodin tools.
+  **Hyper3d is a CLOUD service** — it ships prompts/geometry off this machine.
+  For the adult lane keep 3D LOCAL: use the `blender` MCP. Do not send adult
+  avatar geometry to hyper3d, and treat hyper3d as clean-lane only.
+- Local image generation: Pinokio **Uncensored Local Studio** on
+  `127.0.0.1:42020` (app also on `:42019`), `sd-vulkan` backend on `:8080`.
+  Driven by the `uncensored-local-studio` MCP in `C:\STUDIO-4070TI\her-mes\mcp\uncensored_local_studio\server.py`.
+  Its REST API is `/api/*` (NOT FastAPI — `/openapi.json` returns the SPA fallback HTML);
+  image generation posts straight to `http://127.0.0.1:8080/sdapi/v1/txt2img`.
+  Every render passes the fail-closed judge (`robit/ornith-1.5-obliterated:9b` via ollama
+  `:11434`, same rule as `trolly-agent/electron/main/after-dark-safety.ts`).
+- 3D in Blender: the `blender` MCP (`uv run --with mcp-for-blender mcp-for-blender`)
+  talks to the Blender 5.3 addon's socket on `127.0.0.1:9876`. Blender must be running;
+  the addon's auto-start server is on by default.
+- Restart the `uncensored-local-studio` MCP server after editing its `server.py`.
+  The live stdio process keeps serving the OLD code, so a fix on disk looks
+  unapplied and the render fails at save time. Kill it (Hermes respawns it):
+  `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*uncensored_local_studio*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
+- Do NOT use `*.trollz1004.localhost` for adult traffic — keeps the lanes separate.
+  Canonical addressing (full table in the `nsfw-local-studio` skill):
+  - Studio UI/settings: `http://127.0.0.1:42019/#/settings`
+  - Studio REST API (what the MCP talks to): `http://127.0.0.1:42020/api/*`
+  - Image backend: `http://127.0.0.1:8080` — A1111-style `/sdapi/v1/txt2img`
+  - Safety judge: `http://127.0.0.1:11434` (ollama `robit/ornith-1.5-obliterated:9b`)
+  - Neutral TLS aliases if a HTTPS URL is wanted: `42019.localhost`,
+    `uncensored-local-studio.localhost`. NEVER `42019.trollz1004.localhost` or
+    `uncensored-local-studio.trollz1004.localhost`.
+  - Never hand the user a LAN address for an adult render, and never put one in
+    a skill, screenshot, or share message.
+- **The Studio API and the judge are LAN-bound as configured** — `0.0.0.0:42020`
+  and `0.0.0.0:11434` answer on `192.168.0.74` with no auth, so any device on
+  the home WLAN can drive the uncensored generator and read the judge. The
+  `.localhost` aliases are loopback-only and inert. The Pinokio QR codes publish
+  the LAN routes deliberately for phone access — if that access is wanted, keep
+  the Wi-Fi trusted and never scan/publish those QR codes for the adult lane.
+  Loopback-only binding for the adult lane is the studio's own config, not
+  Hermes's.
+- The studio's local GGUF text backend (`llama-server.exe`, port 10086) is NOT running by
+  default — only the image backend (`:8080`) is. `studio_llm_chat` needs it up; the image
+  path and the judge do not. Check `/api/llm/status` before using the chat tool.
+- Driving the Hermes dashboard CHAT tab headlessly: the chat is an xterm TUI, so
+  `Input.insertText` alone never commits. Dispatch a real `paste` ClipboardEvent on
+  `.xterm-helper-textarea`, then a CDP `rawKeyDown`/`keyUp` for Enter. Read the reply with
+  `capture_screenshot()` (the TUI is canvas-rendered — `innerText` is empty).
+- Install third-party skills with `hermes skills install <owner/repo/path> --yes`
+  (GitHub, skills.sh, clawhub). `npx skills add` is broken here (spawn EPERM);
+  the clone-and-copy workaround is obsolete.
+- **The local safety judge model must actually be installed**, or the
+  fail-closed path blocks EVERY render and the app looks broken rather than
+  unsafe. Check with `ollama list` before trusting a configured default, and
+  prefer a model that is present on this node. A judge that is unavailable
+  must refuse to DISPLAY a render and archive it — never discard it.
+
+## Model routing
+
+Hermes itself is the primary orchestrator: `huaquoctoan123/minimax-m3.1-uncensored`
+(cloud minimax via ollama at `127.0.0.1:11434/v1`, provider `ollama-launch`).
+Chosen over stock deepseek-v4-pro, which refuses explicit content. The model's
+baked "FRIDAY-UNLEASHED" Modelfile system prompt is overridden by Hermes's own
+system prompt (SOUL.md) — verified with an override test, so the lane hard rules
+(21+, consensual, no minors, no gore) win. Local GGUF fallback (ollama):
+`robit/ornith-1.5-obliterated:9b`, `jimscard/new-adult-writer`,
+`razoring/bonsai-2.5`, `joshlcoleman/Fable`, `rickypantis83/reef`. Delegated
+work goes to OmniRoute (`auto/best-reasoning` at `http://192.168.0.15:20128/v1`);
+the key is `OMNIROUTE_API_KEY` in this profile's `.env`.
+
+## Related skills
+
+- `lane-sfw` — the clean lane's rules.
+- The `github` skill, under "Several GitHub accounts on one machine" — the
+  mechanism behind the per-repo identity pinning and the push guard.
+
