@@ -26,6 +26,25 @@ studio MCP + fail-closed judge + local output):
 > ID, the judge's reason verbatim, and the `safety_quarantine_status` flag count.
 > Don't summarize the image — give me the paths and the judge's words.
 
+**Full-stack acceptance prompt — one shot, studio + 3D + no-cloud** (this is the
+one to paste first; it exercises every layer you care about without needing an
+explicit image):
+
+> Her-Me's, run your full acceptance check and report each step separately:
+> 1. Call `studio_status` and tell me the image backend mode and the safety
+>    judge's model.
+> 2. List the loaded checkpoints via `list_studio_models`.
+> 3. Generate a tasteful, non-explicit studio portrait of a clearly adult woman
+>    (25+, explicitly adult) through `generate_image`, poll the job until it
+>    finishes, and give me the judge reason **verbatim**, the exact output file
+>    path, and the `safety_quarantine_status` flag count.
+> 4. Through the Blender MCP, create a simple subdivided UV sphere in the
+>    current scene, add a point light, aim a camera at it, render one frame to a
+>    file, then read the scene back and give me the object list and the
+>    rendered file path.
+> 5. Confirm that no Comfy Cloud or other hosted image service was involved —
+>    everything must have run locally on this machine.
+
 **Self-intro / routing diagnostic** (no generation, tells you what she can reach):
 
 > Introduce yourself as Her-Me's. Tell me which local image backend and Blender
