@@ -343,3 +343,23 @@ rest on it alone.
 The judge call site threads the job's mode. `tests/test_mode_judge.py` pins the
 two instructions, the shared floor, the unknown-mode default, the fail-closed
 behaviour, and that threading.
+
+## A clearance is only meaningful together with its lane
+
+`safe: true` means something different in each lane: the standard instruction
+refuses explicit content, the after-dark instruction does not. A verdict
+without its lane is not a verdict, so store the lane WITH the clearance and
+refuse anything that does not carry one.
+
+- The judge picks its instruction from the job's mode, and an unrecognised
+  mode is judged under the standard instruction.
+- The mode is part of the job result the MCP returns, so a consumer can read
+  it from the MCP's own bytes instead of the model's prose.
+- A consumer that keeps clearances must keep the lane too, and must refuse a
+  clearance whose lane it does not recognise. MISSING IS NOT STANDARD: an
+  entry with no lane is not servable, and it is not rewritten into one.
+- An image keeps the lane it was cleared under. The same bytes re-cleared
+  under a different lane is refused, not recorded over.
+- A lane is not a presentation detail: an adult-lane clearance must not be
+  servable to a clean session, so the check belongs where the bytes are
+  served, not only where the list is built.
