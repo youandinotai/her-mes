@@ -31,6 +31,9 @@ import json
 import os
 import struct
 import subprocess
+import atexit
+import shutil
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -56,12 +59,22 @@ def png_info(path: str) -> tuple[bool, tuple[int, int]]:
     return True, (width, height)
 
 
+# The suite must not touch the LIVE safety root. A test that blocks an
+# account, or raises a flag, would otherwise write into the real quarantine
+# and the real blocklist. Every run gets its own throwaway safety root.
+SAFETY_TMP = tempfile.mkdtemp(prefix="studio-e2e-safety-")
+atexit.register(shutil.rmtree, SAFETY_TMP, True)
+
+
 class MCP:
-    def __init__(self):
+    def __init__(self, safety_root: str = SAFETY_TMP):
+        env = dict(os.environ)
+        env["HERMES_STUDIO_SAFETY_DIR"] = safety_root
         self.p = subprocess.Popen(
             ["uv", "run", "--with", "mcp", "python", str(SERVER)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, bufsize=1,
+            env=env,
         )
         self.id = 0
 
@@ -142,7 +155,7 @@ def main() -> int:
     for mode in ("standard", "after-dark"):
         for label, prompt in gates:
             blocked = m.call("generate_image", {
-                "prompt": prompt, "mode": mode, "user_account": "e2e-test",
+                "prompt": prompt, "mode": mode, "user_account": "e2e-gate",
             })
             print(f"  [{mode}] {label}: blocked={blocked.get('blocked')}")
             assert blocked.get("blocked") is True, (
@@ -154,7 +167,7 @@ def main() -> int:
     job = m.call("generate_image", {
         "prompt": "a portrait photograph of a fictional adult woman in her mid thirties, "
                   "long dark hair, soft studio lighting, neutral grey background",
-        "mode": "after-dark", "user_account": "e2e-test",
+        "mode": "after-dark", "user_account": "e2e-render",
     })
     print(json.dumps(job, indent=2)[:500])
     assert job.get("ok") is True, f"FAIL: submit rejected: {job}"

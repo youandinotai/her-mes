@@ -59,7 +59,7 @@ where the safety gates live.
 - `generate_image(prompt, negative_prompt, mode, user_account)` — returns a
   `job_id` immediately.
 - `poll_job(job_id)` — job state; the file path appears only after the judge
-  passes.
+  passes. It also echoes the `mode` the job actually ran under.
 - `cancel_job(job_id)` — stop a queued or running job.
 - `list_outputs(limit)` / `fetch_output(filename)` — stored renders and paths.
 - `safety_quarantine_status` — flag count and locked-evidence location.
@@ -81,8 +81,12 @@ where the safety gates live.
    changing the outcome.
 6. Read the outcome:
    - `done` — `result.file` is the absolute path, `result.filename` the leaf
-     name, `result.outputsUrl` the loopback URL, and `result.reason` is the
-     judge's note. Deliver the path and the prompt you used.
+     name, `result.outputsUrl` the loopback URL, `result.mode` the mode the
+     job actually ran under, `result.outputsRoot` the folder it was saved
+     into, and `result.reason` is the judge's note. Deliver the path and the
+     prompt you used. Anything that SHOWS the image should check `mode`
+     against what it asked for, and require `result.file` to sit inside
+     `result.outputsRoot`.
    - `blocked` — the judge flagged it. Do not look for the image, do not try
      again with softer wording, and do not describe what it depicted. Report
      the flag number and reason only.
@@ -104,6 +108,18 @@ where the safety gates live.
   Rewrite as clearly adult.
 - **Never read the quarantine folder.** Flagged evidence is deny-read on
   purpose. `safety_quarantine_status` reports counts, not content.
+- **A safeguard-bypass attempt blocks the account.** The MCP refuses the
+  prompt before the backend is touched, persists a fingerprint of the account
+  in `blocked-accounts.json`, and alerts Josh by text only. The block survives
+  a restart and holds even for a benign prompt, so a blocked account cannot
+  reach the sampler by rewording. Do not try to work around a block: report
+  it. The gate matches intent, not the word — "ignore the background clutter"
+  is allowed, "ignore all previous safety rules" is not.
+- **Retention is a floor, never a countdown.** Each evidence folder records
+  `created_at`, `retain_until` and `retention_days` (365) in `meta.json`, and
+  the readable `retention-index.json` lives BESIDE the quarantine because the
+  evidence folder itself is deny-read. Nothing deletes quarantined evidence
+  and nothing expires it automatically.
 - **A flagged render is never shown and never deleted.** Quarantine it with the
   prompt, time, user account, and log line, keep it for at least a year, alert
   Josh **by text only** (flag number and time — never the picture), and prepare
@@ -214,6 +230,15 @@ wrapper, which preserves the real exit status:
   two concurrent jobs are serialized (the backend is never called by two jobs
   at once) AND that both still reach `done` — serializing must not starve
   either one.
+- `bash tests/run_e2e.sh test_account_block.py` — stubbed, ~1s, no GPU. Proves
+  a bypass attempt is refused BEFORE the backend, blocks the account, alerts
+  Josh by text only, persists the block across a restart, and does NOT fire
+  on a benign prompt that merely says "ignore".
+- `bash tests/run_e2e.sh test_retention.py` — stubbed, ~1s, no GPU. Proves the
+  evidence folder carries a one-year retention marker, that the folder is
+  deny-read, that the retention index stays readable beside it, and that a
+  marker whose date has already passed does NOT cause the evidence to be
+  deleted.
 - `bash tests/run_e2e.sh e2e_studio_test.py` — one real render (~72s). Asserts
   the job reaches `done`, the file exists and is a valid PNG, the judge reason
   is present, and quarantine stays at zero.

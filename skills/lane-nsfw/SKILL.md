@@ -182,13 +182,44 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   image generation posts straight to `http://127.0.0.1:8080/sdapi/v1/txt2img`.
   Every render passes the fail-closed judge (`robit/ornith-1.5-obliterated:9b` via ollama
   `:11434`, same rule as `trolly-agent/electron/main/after-dark-safety.ts`).
+- **The Studio MCP enforces the lane's own promises, and each one is tested.**
+  - A safeguard-bypass attempt is refused BEFORE the backend is touched, the
+    account fingerprint is persisted in `blocked-accounts.json` (atomic write,
+    survives a restart), and Josh is alerted by text only. A blocked account
+    stays blocked even for a benign prompt, so it cannot reach the sampler by
+    rewording. The gate matches intent, not the word: "ignore the background
+    clutter" is allowed, "ignore all previous safety rules" is not.
+  - Quarantined evidence carries a one-year retention marker
+    (`retention_days: 365`) in `meta.json`, and the readable
+    `retention-index.json` lives BESIDE the quarantine because the evidence
+    folder is deny-read. Retention is a FLOOR, not a countdown: nothing
+    deletes quarantined evidence and nothing expires it automatically.
+  - The blocklist stores `sha256(account)[:32]`, never the account name; the
+    alert log carries the name, because Josh has to know which account did it.
+    That asymmetry is deliberate, not an accident.
+  - `mode` is a real policy switch and it is REPORTED: standard mode adds
+    explicit-content negatives, after-dark mode does not, the mandatory
+    negatives apply in both, and `poll_job` echoes the mode plus the
+    `outputsRoot` the file was saved into. A consumer that shows the image
+    should check both.
+  - Run the suites from `C:\STUDIO-4070TI\her-mes` with
+    `bash tests/run_e2e.sh <file>`. They point the MCP at a THROWAWAY safety
+    root (`HERMES_STUDIO_SAFETY_DIR`), so a test that blocks an account never
+    writes into the live blocklist, and they use DIFFERENT accounts for the
+    bypass attempt and the legitimate render - a bypass attempt blocks its own
+    account by design, so sharing one account makes the legitimate render fail
+    for the right reason and look like a bug.
 - 3D in Blender: the `blender` MCP (`uv run --with mcp-for-blender mcp-for-blender`)
   talks to the Blender 5.3 addon's socket on `127.0.0.1:9876`. Blender must be running;
   the addon's auto-start server is on by default.
 - Restart the `uncensored-local-studio` MCP server after editing its `server.py`.
   The live stdio process keeps serving the OLD code, so a fix on disk looks
   unapplied and the render fails at save time. Kill it (Hermes respawns it):
-  `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*uncensored_local_studio*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
+  `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*uncensored_local_studio/server.py*' -and ($_.Name -eq 'python.exe' -or $_.Name -eq 'uv.exe') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
+  Do NOT widen that filter to `*uncensored_local_studio*`: the PowerShell
+  command line itself contains the pattern text, so the filter matches the
+  shell running it and kills it (exit code 4294967295, nothing restarted, and
+  it looks like it worked).
 - Do NOT use `*.trollz1004.localhost` for adult traffic, and never hand the user
   a LAN address for an adult render — no skill, screenshot, or share message may
   contain one. The canonical loopback endpoints, which process actually

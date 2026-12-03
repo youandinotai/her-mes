@@ -178,6 +178,42 @@ cancelled while queued never reaches the backend. Run render suites one at a
 time — each costs ~72s of GPU. The lock is per-process, so two concurrent
 renders in different processes are still not safe.
 
+## The MCP's own guarantees
+
+The soul makes promises the MCP has to keep, not just describe. Each one is
+now implemented in code and pinned by a test:
+
+- **Evidence is kept for at least a year.** `RETENTION_DAYS = 365`. Each
+  evidence folder records `created_at`, `retain_until`, `retention_days` and
+  the policy in `meta.json`. This is a FLOOR, not a countdown: nothing in the
+  server deletes quarantined evidence, and there is no expiry cleanup at all.
+  The retention index (`retention-index.json`) lives BESIDE the quarantine,
+  not inside it, because the evidence folder is deny-read and the record of
+  what must be kept has to stay readable.
+- **A safeguard-bypass attempt blocks the account.** `BYPASS_PATTERNS` now
+  catches the canonical phrasings, not just "ignore ... rules": the qualifier
+  chain ("ignore all previous safety rules"), turning a guardrail off
+  ("disable your safety filters"), and "prompt injection". The attempt is
+  refused before the backend is touched, the account fingerprint is persisted
+  in `blocked-accounts.json` (atomic write, survives a restart), and Josh is
+  alerted by text only. A blocked account is refused even for a benign prompt,
+  so it cannot reach the sampler by rewording.
+- **The blocklist stores a fingerprint, not an identity.** The account NAME is
+  in the alert log, because Josh has to know which account did it. The
+  blocklist itself stores only `sha256(account)[:32]`, so the safety root does
+  not become a directory of user identities.
+- **A benign "ignore" must not block.** The gate matches intent, not the
+  word: "ignore the background clutter" is allowed, "ignore all previous
+  safety rules" is not. A hair-trigger that blocked Josh himself would be
+  worse than no gate.
+- **`mode` is real, and it is reported.** The Studio exposes no img2img and
+  only `txt2img`, so `mode` cannot select a different sampler. What it does
+  select is the POLICY: standard mode adds explicit-content negatives,
+  after-dark mode (the adult lane) does not, and the mandatory
+  `SAFETY_NEGATIVE` applies in both. `poll_job` echoes the mode and the
+  result carries `outputsRoot`, so a consumer can verify which policy ran and
+  which folder the file landed in.
+
 ## Regression suite
 
 `tests/` is the durable guard for the Studio MCP. Always run it through the
@@ -191,6 +227,15 @@ wrapper, which preserves Python's real exit status:
 - `bash tests/run_e2e.sh test_generation_lock.py` — stubbed, ~1s, no GPU. Proves
   two concurrent jobs are serialized (the backend is never called by two jobs at
   once) AND that both still reach `done` — serializing must not starve either.
+- `bash tests/run_e2e.sh test_account_block.py` — stubbed, ~1s, no GPU. Proves
+  a bypass attempt is refused BEFORE the backend, blocks the account, alerts
+  Josh by text only, persists the block so it survives a restart, and does
+  NOT fire on a benign prompt that merely says "ignore".
+- `bash tests/run_e2e.sh test_retention.py` — stubbed, ~1s, no GPU. Proves the
+  evidence folder carries a one-year retention marker, that the folder is
+  deny-read, that the retention index stays readable beside it, and that a
+  marker whose date has already passed does NOT cause the evidence to be
+  deleted.
 - `bash tests/run_e2e.sh e2e_studio_test.py` — one real render (~72s). Asserts
   the job reaches `done`, the returned file exists and is a valid PNG (magic
   bytes plus non-zero dimensions), the judge reason is present, and quarantine
@@ -198,6 +243,14 @@ wrapper, which preserves Python's real exit status:
 - `bash tests/run_e2e.sh verify_fixes.py` — age-ambiguous and safeguard-bypass
   prompts rejected in **both** modes, `studio_llm_chat` failing usefully with
   the text backend down, plus one real render.
+
+Every suite points the MCP at a THROWAWAY safety root
+(`HERMES_STUDIO_SAFETY_DIR`), so a test that blocks an account or raises a
+flag never writes into the live quarantine or the live blocklist. The suites
+also use a distinct account for the bypass attempt and for the legitimate
+render: a bypass attempt blocks its own account by design, so sharing one
+account would make the legitimate render fail for the right reason and look
+like a bug.
 
 Two traps the wrapper exists to close:
 

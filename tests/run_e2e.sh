@@ -7,6 +7,9 @@
 #
 # Usage:  bash tests/run_e2e.sh                     # e2e_studio_test.py
 #         bash tests/run_e2e.sh test_save_fallback.py
+#         bash tests/run_e2e.sh test_generation_lock.py
+#         bash tests/run_e2e.sh test_account_block.py
+#         bash tests/run_e2e.sh test_retention.py
 #         bash tests/run_e2e.sh verify_fixes.py
 #
 # MSYS PATH TRANSLATION. `python` here is a NATIVE Windows binary and does NOT
@@ -44,7 +47,8 @@ if [ -f "$SRC_POSIX" ]; then
 fi
 
 case "$SCRIPT" in
-  *test_save_fallback*|*test_generation_lock*) RUNNER=(uv run --with mcp python) ;;
+  *test_save_fallback*|*test_generation_lock*|*test_account_block*|*test_retention*)
+    RUNNER=(uv run --with mcp python) ;;
   *)                    RUNNER=(python) ;;
 esac
 echo "=== runner: ${RUNNER[*]} ==="

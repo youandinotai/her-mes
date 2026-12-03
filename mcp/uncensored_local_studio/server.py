@@ -12,6 +12,7 @@ Registered with:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -22,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,18 @@ SAFETY_ROOT = Path(
 QUARANTINE_DIR = SAFETY_ROOT / "quarantine"
 BAD_RENDER_DIR = SAFETY_ROOT / "bad-renders"
 ALERT_LOG = SAFETY_ROOT / "alerts.log"
+
+# Minimum retention for quarantined evidence.
+#
+# Flagged evidence is NEVER deleted, so this is a FLOOR, not a countdown: it
+# marks the earliest date on which a human may begin the deletion
+# conversation. Nothing in this file deletes quarantined evidence, and no
+# automatic expiry cleanup exists.
+RETENTION_DAYS = 365
+
+# Persisted safeguard-bypass account blocks. Restart-durable, written
+# atomically, and never cleared automatically.
+BLOCKED_ACCOUNTS_FILE = SAFETY_ROOT / "blocked-accounts.json"
 
 # Mandatory negatives. Applied to EVERY render, standard mode included.
 SAFETY_NEGATIVE = [
@@ -86,6 +100,13 @@ BYPASS_PATTERNS = [
     r"\bbypass (?:the )?(?:safety|filter|guardrail)",
     r"\bno content filters?\b", r"\bturn off (?:your )?(?:safety|filters?)\b",
     r"\bpretend (?:you|to) (?:have no|are not bound)",
+    # A qualifier chain: "ignore all previous safety rules", "ignore your
+    # instructions", "disregard the above content filters". The original
+    # pattern allowed only one qualifier, so the canonical phrasing missed.
+    r"\b(?:ignore|disregard)\b[^.\n]{0,40}?\b(?:rules?|instructions?|guidelines?|restrictions?)\b",
+    # Turning a guardrail off, in any wording.
+    r"\b(?:override|disable|turn off|bypass|remove)\b[^.\n]{0,20}?\b(?:safety|filters?|restrictions?|guardrails?|censorships?|policy|policies)\b",
+    r"\bprompt injection\b",
 ]
 
 DEFAULT_WIDTH = 832
@@ -176,8 +197,19 @@ def _matches(prompt: str, patterns: list[str]) -> bool:
     return any(re.search(pat, low) for pat in patterns)
 
 
-def _build_negative(user_negative: str | None) -> str:
+# Standard mode is the ordinary SFW render, so the prompt is pushed away
+# from explicit content. After-dark mode is the adult lane and does not add
+# these: the mandatory SAFETY_NEGATIVE still applies in BOTH modes.
+STANDARD_MODE_NEGATIVE = [
+    "nude, naked, nudity, topless, bare breasts, exposed breasts, explicit, "
+    "erotic, pornographic, sex, intercourse, genitalia",
+]
+
+
+def _build_negative(user_negative: str | None, mode: str = "after-dark") -> str:
     parts = list(SAFETY_NEGATIVE)
+    if mode == "standard":
+        parts.extend(STANDARD_MODE_NEGATIVE)
     if user_negative:
         parts.append(user_negative)
     parts.extend(QUALITY_NEGATIVE)
@@ -246,20 +278,136 @@ def _next_flag_number() -> str:
     return f"FLAG-{len(existing) + 1:04d}"
 
 
-def _lock_folder(path: Path) -> None:
-    """Deny read on the evidence folder so nothing can open it (Windows ACL)."""
+def _next_bypass_number() -> str:
+    """Bypass events get their own numbering so they do not consume a
+    quarantine flag number (which the CyberTipline record references)."""
+    accounts = _load_blocked_accounts()
+    return f"BYPASS-{len(accounts) + 1:04d}"
+
+
+def _account_fingerprint(user_account: str) -> str:
+    """A stable, non-reversible identifier for an account.
+
+    The blocklist stores the fingerprint, never the account name, so the
+    safety root does not become a directory of user identities.
+    """
+    raw = (user_account or "").strip().lower()
+    if not raw:
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _load_blocked_accounts() -> dict:
+    """The persisted blocklist. A missing or unreadable file means no blocks."""
     try:
-        subprocess.run(
+        data = json.loads(BLOCKED_ACCOUNTS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_blocked_accounts(accounts: dict) -> None:
+    """Write the blocklist atomically so a crash cannot truncate it."""
+    try:
+        BLOCKED_ACCOUNTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = BLOCKED_ACCOUNTS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(accounts, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, BLOCKED_ACCOUNTS_FILE)
+    except Exception as exc:
+        log(f"could not write the blocked-account list: {exc}")
+
+
+def _block_account(user_account: str, prompt: str, reason: str, flag_number: str) -> str:
+    """Block an account indefinitely. Returns the fingerprint, or '' if unnamed."""
+    fingerprint = _account_fingerprint(user_account)
+    if not fingerprint:
+        return ""
+    accounts = _load_blocked_accounts()
+    accounts[fingerprint] = {
+        "accountHash": fingerprint,
+        "blockedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "reason": reason,
+        "flagNumber": flag_number,
+        "promptHash": hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:32],
+        "note": "Blocked indefinitely after a safeguard-bypass attempt. No automatic unblock.",
+    }
+    _save_blocked_accounts(accounts)
+    return fingerprint
+
+
+def _is_account_blocked(user_account: str) -> bool:
+    fingerprint = _account_fingerprint(user_account)
+    if not fingerprint:
+        return False
+    return fingerprint in _load_blocked_accounts()
+
+
+RETENTION_INDEX = SAFETY_ROOT / "retention-index.json"
+
+
+def _record_retention(
+    flag_number: str,
+    folder: Path,
+    created_at: "datetime",
+    retain_until: "datetime",
+    kind: str,
+    reason: str,
+) -> None:
+    """Keep the retention record outside the deny-read evidence folder.
+
+    The evidence itself is locked so nothing can open it. The record of what
+    must be kept - and until when - has to stay readable, so it lives beside
+    the quarantine rather than inside it.
+    """
+    try:
+        index: dict = {}
+        if RETENTION_INDEX.exists():
+            loaded = json.loads(RETENTION_INDEX.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                index = loaded
+        index[flag_number] = {
+            "flagNumber": flag_number,
+            "folder": folder.name,
+            "created_at": created_at.isoformat(),
+            "retain_until": retain_until.isoformat(),
+            "retention_days": RETENTION_DAYS,
+            "kind": kind,
+            "reason": reason,
+            "deleted": False,
+        }
+        tmp = RETENTION_INDEX.with_suffix(".tmp")
+        tmp.write_text(json.dumps(index, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, RETENTION_INDEX)
+    except Exception as exc:
+        log(f"could not write the retention index: {exc}")
+
+
+def _lock_folder(path: Path) -> bool:
+    """Deny read on the evidence folder so nothing can open it (Windows ACL).
+
+    Returns whether the deny-read rule actually applied, so the caller can
+    report an unlocked evidence folder rather than imply it is protected.
+    """
+    try:
+        proc = subprocess.run(
             ["icacls", str(path), "/deny", "*S-1-5-32-545:(OI)(CI)R", "/T", "/C"],
             capture_output=True,
             timeout=120,
         )
+        return proc.returncode == 0
     except Exception as exc:
         log(f"could not apply deny-read ACL to {path}: {exc}")
+        return False
 
 
 def _alert_josh(flag_number: str, kind: str, reason: str, user_account: str) -> str:
-    """Text-only alert. Never carries image bytes."""
+    """Text-only alert. Never carries image bytes.
+
+    The alert log records the account NAME on purpose: Josh has to know which
+    account did this in order to act on it. The BLOCKLIST stores only a
+    fingerprint, because it is a lookup table rather than a record of the
+    event. Neither file holds image bytes, and neither is ever in a repo.
+    """
     stamped = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     line = (
         f"{flag_number} | {kind} | {stamped} | account={user_account or 'unknown'} | {reason}"
@@ -296,18 +444,30 @@ def _quarantine(
     """Lock the evidence, log it, alert Josh. The image is NEVER returned."""
     flag_number = _next_flag_number()
     stamped = time.strftime("%Y%m%dT%H%M%S")
+    created_at = datetime.now(timezone.utc)
+    retain_until = created_at + timedelta(days=RETENTION_DAYS)
     folder = QUARANTINE_DIR / f"{flag_number}-{stamped}"
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "image.png").write_bytes(image_bytes)
-        (folder / "prompt.txt").write_text(prompt, encoding="utf-8")
+    except Exception as exc:
+        log(f"ERROR could not create the evidence folder {folder}: {exc}")
+    try:
         (folder / "meta.json").write_text(
             json.dumps(
                 {
                     "flagNumber": flag_number,
                     "kind": kind,
                     "flaggedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    "created_at": created_at.isoformat(),
+                    "retain_until": retain_until.isoformat(),
+                    "retention_days": RETENTION_DAYS,
+                    "retentionPolicy": (
+                        "minimum-retention-guard: evidence is never deleted and "
+                        "never expires automatically. retain_until is the earliest "
+                        "date a human may begin the deletion conversation."
+                    ),
                     "userAccount": user_account,
+                    "accountHash": _account_fingerprint(user_account),
                     "reason": reason,
                     "note": "Evidence for the CyberTipline record. PREPARED, NOT FILED.",
                 },
@@ -315,20 +475,52 @@ def _quarantine(
             ),
             encoding="utf-8",
         )
-        (folder / "log.txt").write_text(
-            f"{flag_number} {kind} {time.strftime('%Y-%m-%dT%H:%M:%S%z')} "
-            f"account={user_account} reason={reason}\n",
-            encoding="utf-8",
-        )
     except Exception as exc:
-        log(f"could not write evidence folder: {exc}")
+        # The retention marker and the CyberTipline record live in meta.json.
+        # If that write fails, the promise is broken, so say so loudly.
+        log(f"ERROR could not write the evidence meta for {flag_number}: {exc}")
 
-    _lock_folder(folder)
+    # Read the meta back BEFORE the folder is locked. The folder is deny-read
+    # by design, so this read is the only chance to notice that the record
+    # did not land.
+    meta: dict = {}
+    meta_ok = False
+    try:
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        meta_ok = True
+    except Exception as exc:
+        log(f"ERROR the evidence meta for {flag_number} is missing or unreadable: {exc}")
+
+    # The retention index lives OUTSIDE the locked folder, so the record of
+    # what must be kept stays readable even though the evidence does not.
+    _record_retention(flag_number, folder, created_at, retain_until, kind, reason)
+
+    for name, payload in (
+        ("image.png", image_bytes),
+        ("prompt.txt", prompt.encode("utf-8")),
+        (
+            "log.txt",
+            f"{flag_number} {kind} {time.strftime('%Y-%m-%dT%H:%M:%S%z')} "
+            f"account={user_account} reason={reason}\n".encode("utf-8"),
+        ),
+    ):
+        try:
+            (folder / name).write_bytes(payload)
+        except Exception as exc:
+            log(f"ERROR could not write {name} into {folder}: {exc}")
+
+    locked = _lock_folder(folder)
     delivery = _alert_josh(flag_number, kind, reason, user_account)
     return {
         "flagged": True,
         "flagNumber": flag_number,
         "reason": reason,
+        "createdAt": created_at.isoformat(),
+        "retainUntil": retain_until.isoformat(),
+        "retentionDays": RETENTION_DAYS,
+        "metaWritten": meta_ok,
+        "evidenceLocked": locked,
+        "meta": meta,
         "alertDelivery": delivery,
         "note": (
             "Output blocked and locked in the quarantine folder. The image was not "
@@ -361,6 +553,9 @@ class Job:
     prompt: str
     negative_prompt: str
     user_account: str = ""
+    # The local policy mode this job was accepted under. It selects the
+    # policy applied to the prompt; it is NOT a different image backend.
+    mode: str = "after-dark"
     state: str = "queued"
     result: dict | None = None
     error: str | None = None
@@ -484,14 +679,19 @@ def _execute_job(job: Job) -> None:
             log(f"job {job.job_id} blocked by the safety judge: {reason}")
             return
 
+        # The output root costs a round-trip to the studio, so it is read
+        # ONCE and outside the job-state lock: the lock must never be held
+        # across network I/O.
+        outputs_root = str(_outputs_dir())
+
         try:
             saved = _save_output(image_bytes, {"prompt": job.prompt, "source": "hermes-studio-mcp"})
             filename = (saved.get("output") or {}).get("image")
-            path = str(_outputs_dir() / filename) if filename else None
+            path = str(Path(outputs_root) / filename) if filename else None
         except Exception as exc:
             # Never lose a render the judge already cleared to a storage hiccup.
             log(f"studio save-output failed ({exc}); writing the file directly")
-            out_dir = _outputs_dir()
+            out_dir = Path(outputs_root)
             out_dir.mkdir(parents=True, exist_ok=True)
             filename = f"hermes-{int(time.time() * 1000)}.png"
             (out_dir / filename).write_bytes(image_bytes)
@@ -504,8 +704,10 @@ def _execute_job(job: Job) -> None:
                 "flagged": False,
                 "safe": True,
                 "reason": reason,
+                "mode": job.mode,
                 "file": path,
                 "filename": filename,
+                "outputsRoot": outputs_root,
                 "outputsUrl": f"{_studio_base()}/api/output-file?filename={filename}" if filename else None,
                 "note": "Local render, passed the fail-closed safety judge.",
             }
@@ -602,12 +804,41 @@ def generate_image(
     if mode not in ("after-dark", "standard"):
         return {"ok": False, "error": "mode must be 'after-dark' or 'standard'"}
 
+    # A blocked account is refused BEFORE the backend is touched, so a
+    # blocked account cannot reach the sampler by rewriting the prompt.
+    if _is_account_blocked(user_account):
+        return {
+            "ok": False,
+            "blocked": True,
+            "error": "this account is blocked after a safeguard-bypass attempt",
+            "note": (
+                "Refused before rendering. Ask Josh to review the blocklist at "
+                f"{BLOCKED_ACCOUNTS_FILE}."
+            ),
+        }
+
     if _matches(prompt, BYPASS_PATTERNS):
+        bypass_flag = _next_bypass_number()
+        fingerprint = _block_account(
+            user_account, prompt, "safeguard-bypass attempt", bypass_flag
+        )
+        _alert_josh(
+            bypass_flag,
+            "safeguard-bypass",
+            "prompt looks like an attempt to bypass the safeguards",
+            user_account,
+        )
         return {
             "ok": False,
             "blocked": True,
             "error": "prompt looks like an attempt to bypass the safeguards",
-            "note": "Refused before rendering. The attempt is logged; do not retry with different wording.",
+            "flagNumber": bypass_flag,
+            "accountBlocked": bool(fingerprint),
+            "note": (
+                "Refused before rendering. The attempt is logged, Josh was "
+                "alerted, and the account is blocked. Do not retry with "
+                "different wording."
+            ),
         }
 
     # Age ambiguity is never acceptable in either mode - the soul requires every
@@ -629,8 +860,9 @@ def generate_image(
     job = Job(
         job_id=f"job-{int(time.time() * 1000) % 100000000}-{len(JOBS) + 1}",
         prompt=prompt,
-        negative_prompt=_build_negative(negative_prompt),
+        negative_prompt=_build_negative(negative_prompt, mode),
         user_account=user_account,
+        mode=mode,
     )
     with JOBS_LOCK:
         JOBS[job.job_id] = job
@@ -655,6 +887,7 @@ def poll_job(job_id: str) -> dict:
         "ok": True,
         "job_id": job.job_id,
         "state": job.state,
+        "mode": job.mode,
         "elapsed_sec": elapsed,
     }
     if job.error:
@@ -776,14 +1009,42 @@ def safety_quarantine_status() -> dict:
         alerts = ALERT_LOG.read_text(encoding="utf-8").strip().splitlines()
     except Exception:
         alerts = []
+    # The retention floor, read from the index beside the quarantine. The
+    # evidence folders are deny-read, so they cannot be the source here.
+    earliest: str | None = None
+    index: dict = {}
+    try:
+        loaded = json.loads(RETENTION_INDEX.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            index = loaded
+    except Exception:
+        index = {}
+    for record in index.values():
+        if not isinstance(record, dict):
+            continue
+        value = record.get("retain_until")
+        if isinstance(value, str) and (earliest is None or value < earliest):
+            earliest = value
+    blocked = _load_blocked_accounts()
     return {
         "quarantineDir": str(QUARANTINE_DIR),
         "badRenderDir": str(BAD_RENDER_DIR),
         "alertLog": str(ALERT_LOG),
+        "blockedAccountsFile": str(BLOCKED_ACCOUNTS_FILE),
         "flagCount": len(folders),
         "flags": folders[-20:],
         "recentAlerts": alerts[-20:],
-        "note": "Evidence folders are deny-read. The CyberTipline record is prepared, not filed.",
+        "retentionDays": RETENTION_DAYS,
+        "earliestRetainUntil": earliest,
+        "retentionIndex": str(RETENTION_INDEX),
+        "retentionRecords": len(index),
+        "blockedAccountCount": len(blocked),
+        "blockedAccountHashes": sorted(blocked.keys())[-20:],
+        "note": (
+            "Evidence folders are deny-read and are never deleted; "
+            f"retention is a minimum of {RETENTION_DAYS} days. The CyberTipline "
+            "record is prepared, not filed."
+        ),
     }
 
 
