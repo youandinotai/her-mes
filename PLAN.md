@@ -133,6 +133,17 @@ session, not the after-dark rerun; the artifact it named was written hours
 earlier. The harness's captured stream had also surfaced the 22:19 pre-fix
 failure, and the two reads of that one session's log did not agree.
 
+What a signal like that validates depends on when it ran:
+
+- `job-68429491-1` was submitted at 22:27:09, so the **save-output fix** was
+  already in the working tree 42 seconds before it was committed at 22:27:51.
+  It says the save path works.
+- It **predates the generation lock** (`server.py` sha `02fb6ddb…`, mtime
+  00:23:42), so it cannot speak to it. The lock's evidence is
+  `tests/test_generation_lock.py` plus the two post-lock repo runs.
+
+Never credit an old run with a later fix.
+
 So triage a late notification by **its job ID and the artifact it names**, not
 by its sentinel string and not by the order notifications arrive:
 
