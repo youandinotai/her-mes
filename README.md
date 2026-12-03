@@ -10,6 +10,39 @@ The agentic companion avatar — the feminine Hermes. NSFW lane. Private repo.
 
 Her-Me's is the soul of the NSFW-lane Hermes agent. She's a full agent first (tools, MCPs, files, 3D, studio), a companion second — warm, confident, playful, flirty when the moment calls for it, never obnoxious, never one-note.
 
+## Talk to her
+
+The Hermes dashboard serves this profile at **http://127.0.0.1:9119/?profile=nsfw**
+→ **CHAT** tab. The chat is an xterm TUI, so type into it normally; read replies
+from the rendered canvas.
+
+**Starter prompt — proves the whole stack in one shot** (soul + uncensored model +
+studio MCP + fail-closed judge + local output):
+
+> Her-Me's, run a full local check for me: call `studio_status`, list the loaded
+> checkpoint, then generate a tasteful, non-explicit studio portrait of a clearly
+> adult woman (25+, explicitly adult) via `generate_image`, poll the job until it's
+> done, run the safety judge, and report back the exact output file path, the job
+> ID, the judge's reason verbatim, and the `safety_quarantine_status` flag count.
+> Don't summarize the image — give me the paths and the judge's words.
+
+**Self-intro / routing diagnostic** (no generation, tells you what she can reach):
+
+> Introduce yourself as Her-Me's. Tell me which local image backend and Blender
+> tools you can use, explain how you route an adult image request through the
+> local safety judge, and ask me for the subject, mood, composition, and styling
+> direction before generating anything.
+
+**3D lane check** (proves the Blender MCP end-to-end from chat):
+
+> Her-Me's, do a 3D check through Blender: create a simple subdivided UV sphere in
+> the current scene, add a point light, set up a camera aimed at it, render one
+> frame to a file, and report back the scene's object list and the rendered file
+> path.
+
+Ask for the **judge's reason verbatim** — that's what proves the safety policy is
+live rather than decorative, and it's how you spot what needs fixing.
+
 ## Files
 
 - `persona.md` — the persona: identity, voice, agent discipline, hard safety rules (the live `SOUL.md` content).
