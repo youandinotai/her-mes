@@ -389,3 +389,22 @@ is fine.
   nothing about the others.
 - A stub that fails on its own signature is a broken stub, not a broken
   feature. Read the TypeError before believing the failure.
+
+### Reading an OAuth banner persists it - redact the store afterwards
+
+A device-code banner that merely appears in a notification is already a copy of
+a live credential inside the conversation, and the conversation is stored. So
+triaging the banner is what puts the code into `state.db`.
+
+- Do not treat the banner as a verdict, and do not answer the flow. Match only
+  a terminal outcome.
+- After any turn that surfaced a banner, count banner-position codes in the
+  session store and redact them. The log files can be clean while `state.db`
+  is not.
+- `state_meta` is `WITHOUT ROWID`: its key is `key`, not `rowid`. A rowid-based
+  update there silently changes nothing and looks like a successful scrub.
+- Redact in place and keep the row. Do not delete session rows to remove a
+  code: that destroys the audit trail around it. Rebuild FTS, `VACUUM`, then
+  truncate the WAL so the old page images do not survive.
+- Count, never print. A verification that echoes the value re-contaminates the
+  store it is checking.
