@@ -341,6 +341,10 @@ rest on it alone.
   only ever means the explicitness rule.
 
 The judge call site threads the job's mode. `tests/test_mode_judge.py` pins the
+
+The same suite runs as `bash tests/run_e2e.sh test_mode_judge.py`, which captures
+the instruction the judge would have been sent: no GPU, no studio and no judge
+model needed.
 two instructions, the shared floor, the unknown-mode default, the fail-closed
 behaviour, and that threading.
 
@@ -408,3 +412,9 @@ triaging the banner is what puts the code into `state.db`.
   truncate the WAL so the old page images do not survive.
 - Count, never print. A verification that echoes the value re-contaminates the
   store it is checking.
+- Never redact a SQLite file or its sidecars with a text read/write. Use SQL.
+  A UTF-8 text round-trip over a binary database destroys its page structure:
+  the file then opens as "database disk image is malformed" and cannot be
+  recovered. Redact text logs and JSON caches as text; redact databases as
+  databases. Keep the broken file, renamed so the cause is visible - deleting
+  it destroys evidence too.
