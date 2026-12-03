@@ -374,3 +374,18 @@ store an image whose policy context it does not recognise.
 One is a fallback inside the judge. The other is a refusal at the boundary.
 Keep them apart in code, in tests and in prose, or a future reader will read
 one as the other.
+
+### A changed signature breaks its stubs in other suites
+
+The mode-aware judge changed `_judge(image_bytes)` into
+`_judge(image_bytes, mode)`. Two suites stubbed the old one-argument shape, and
+a stub that does not take the new argument fails with a TypeError from inside
+the code under test - so the suite reports a product failure when the product
+is fine.
+
+- When a helper's signature changes, grep every suite for a stub of it, not
+  just the suite that covers it.
+- Run ALL the suites against the changed source. One suite passing says
+  nothing about the others.
+- A stub that fails on its own signature is a broken stub, not a broken
+  feature. Read the TypeError before believing the failure.
