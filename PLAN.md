@@ -18,8 +18,22 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
       `ai-image-generation`, `remotion-best-practices`, `hyperframes-cli`,
       `remotion-to-hyperframes`, `sillytavern-cards-skill`, `erotic-writer`,
       `openclaw-tavern`, `design-taste-frontend` (taste-skill), `webcmd-browser`.
-      `taste-skill` installs from `leonxlnx/taste-skill/skills/taste-skill`; the
-      skills.sh index entry `high-end-visual-design` is stale.
+      `taste-skill` (upstream `leonxlnx/taste-skill`, frontmatter name
+      `design-taste-frontend`) is installed by **clone + copy** into
+      `skills/creative/design-taste-frontend` — NOT by `hermes skills install`.
+      BOTH CLI forms fail, verified:
+        - repo path — `hermes skills install leonxlnx/taste-skill/skills/taste-skill --yes`
+          → *"is listed in the skills-sh index, but its files no longer exist
+          upstream. Stale index entry."*
+        - index slug — `hermes skills install skills-sh/leonxlnx/taste-skill/high-end-visual-design --yes`
+          → *"Could not download"*. The slug DOES resolve in
+          `hermes skills search high-end-visual-design`, but it is a stale entry.
+      So clone + copy is the only working route for this repo. Verified
+      complete: 1631 files / 1631 unique full paths, `diff -rq` vs upstream
+      shows exactly 1 differing file (Hermes rewrites the frontmatter
+      description on install). The hub index cache lists exactly ONE skill for
+      that repo (`design-taste-frontend` at `skills/taste-skill`); its
+      assets/examples/tests listings are empty, so the clone missed nothing.
 - [x] `hermes-agent-skill-authoring` (official) installed — skill authoring standard.
 - [x] Note: `npx skills add` can't spawn git on this node (spawn EPERM). Use
       `hermes skills install <owner/repo/path> --yes` instead.

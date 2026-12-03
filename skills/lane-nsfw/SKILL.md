@@ -1,6 +1,6 @@
 ---
 name: lane-nsfw
-description: "Use when working in the adult lane on this node."
+description: "Always-on lane contract for the nsfw profile."
 version: 1.1.0
 author: Hermes Agent
 license: MIT
@@ -14,10 +14,12 @@ metadata:
 
 ## When to Use
 
-Load this when the task runs in the `nsfw` profile on this node: anything that
-pushes to `youandinotai/*`, touches `C:\STUDIO-4070TI\trolly-agent`, or
-produces adult-themed output. If the task belongs to the kids mission or any
-Trollz1004 repo, this is the wrong lane — use `lane-sfw` instead.
+This is the STANDING contract for every task that runs in the `nsfw` profile on
+this node — not a skill you load only when an adult request shows up. Read it
+before anything that pushes to `youandinotai/*`, touches
+`C:\STUDIO-4070TI\trolly-agent`, or produces adult-themed output. If the task
+belongs to the kids mission or any Trollz1004 repo, this is the wrong lane —
+use `lane-sfw` instead.
 
 This profile is the **adult lane**. The sibling profile `sfw` is the clean lane.
 Both profiles are fully capable; this one owns adult content.
@@ -152,6 +154,12 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
 - `SOUL.md` is a protected filename: write_file/terminal writes to ANY file named
   `SOUL.md` (even in a plain git repo) are approval-gated. Use `patch` for edits,
   and keep canonical copies under a non-protected name (e.g. `persona.md`).
+- **An approval timeout is not consent.** A protected-file write whose approval
+  prompt timed out has NOT been approved. Do not retry it through a shell, an
+  alternate writer, or a rename — that is the same edit by another route. Keep
+  the canonical copy under a non-protected filename, make sure an enabled skill
+  already carries the behavior, and tell the user explicitly that the approval
+  is still outstanding.
 - `config.yaml` is also agent-protected: `patch`/`write_file` are refused. Use
   `hermes config set <dotted.key> <value>` for scalars. **Lists DO work** — pass
   them as a JSON array, e.g.
@@ -181,29 +189,14 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   The live stdio process keeps serving the OLD code, so a fix on disk looks
   unapplied and the render fails at save time. Kill it (Hermes respawns it):
   `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*uncensored_local_studio*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
-- Do NOT use `*.trollz1004.localhost` for adult traffic — keeps the lanes separate.
-  Canonical addressing (full table in the `nsfw-local-studio` skill):
-  - Studio UI/settings: `http://127.0.0.1:42019/#/settings`
-  - Studio REST API (what the MCP talks to): `http://127.0.0.1:42020/api/*`
-  - Image backend: `http://127.0.0.1:8080` — A1111-style `/sdapi/v1/txt2img`
-  - Safety judge: `http://127.0.0.1:11434` (ollama `robit/ornith-1.5-obliterated:9b`)
-  - Neutral TLS aliases if a HTTPS URL is wanted: `42019.localhost`,
-    `uncensored-local-studio.localhost`. NEVER `42019.trollz1004.localhost` or
-    `uncensored-local-studio.trollz1004.localhost`.
-  - Never hand the user a LAN address for an adult render, and never put one in
-    a skill, screenshot, or share message.
-- **The Studio API and the judge are LAN-bound as configured** — `0.0.0.0:42020`
-  and `0.0.0.0:11434` answer on `192.168.0.74` with no auth, so any device on
-  the home WLAN can drive the uncensored generator and read the judge. Who owns
-  what (verified by netstat + process inspection): `caddy.exe` is Pinokio's own
-  reverse proxy and it is what listens on `0.0.0.0:42020` — it publishes the
-  QR-code LAN routes. The studio's own node server binds `127.0.0.1:42019` only,
-  and `sd-vulkan` binds `127.0.0.1:8080`. `ollama.exe` binds `0.0.0.0:11434` by
-  default. So BOTH levers sit outside Hermes: the API exposure is Pinokio's
-  route config, the judge exposure is ollama's `OLLAMA_HOST`. The `.localhost`
-  aliases are loopback-only and inert. The Pinokio QR codes publish the LAN
-  routes deliberately for phone access — if that access is wanted, keep the Wi-Fi
-  trusted and never scan/publish those QR codes for the adult lane.
+- Do NOT use `*.trollz1004.localhost` for adult traffic, and never hand the user
+  a LAN address for an adult render — no skill, screenshot, or share message may
+  contain one. The canonical loopback endpoints, which process actually
+  published each port, and where to change LAN exposure live in the
+  `nsfw-local-studio` skill, `references/routing-and-bind-ownership.md`. Both
+  LAN exposures (the Pinokio-published API route and ollama's judge port) are
+  configured outside Hermes, so changing them is the user's call in Pinokio's
+  route config and ollama's host config.
 - The studio's local GGUF text backend (`llama-server.exe`, port 10086) is NOT running by
   default — only the image backend (`:8080`) is. `studio_llm_chat` needs it up; the image
   path and the judge do not. Check `/api/llm/status` before using the chat tool.
@@ -211,14 +204,55 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   `Input.insertText` alone never commits. Dispatch a real `paste` ClipboardEvent on
   `.xterm-helper-textarea`, then a CDP `rawKeyDown`/`keyUp` for Enter. Read the reply with
   `capture_screenshot()` (the TUI is canvas-rendered — `innerText` is empty).
-- Install third-party skills with `hermes skills install <owner/repo/path> --yes`
-  (GitHub, skills.sh, clawhub). `npx skills add` is broken here (spawn EPERM);
-  the clone-and-copy workaround is obsolete.
+- **Installing third-party skills.** Prefer `hermes skills install <owner/repo/path>
+  --yes` (GitHub, skills.sh, clawhub). If registry resolution fails, clone the
+  source and copy the skill folder into the ACTIVE profile's
+  `skills/<category>/<name>/` — never another profile's tree.
+  Verify the install against the source: compare RELATIVE FULL PATHS, because
+  asset trees legitimately reuse basenames like `index.md` and a
+  basename-uniqueness count undercounts the files; then use `diff -rq` to
+  separate genuinely missing files from installer-owned metadata rewrites. When
+  the source folder, the registry label, and the installed frontmatter `name:`
+  disagree, the installed frontmatter and `hermes skills list` are
+  authoritative.
+- **Exception — `leonxlnx/taste-skill` must be installed by clone + copy.**
+  BOTH CLI forms fail, verified:
+    - repo path — `hermes skills install leonxlnx/taste-skill/skills/taste-skill --yes`
+      → *"is listed in the skills-sh index, but its files no longer exist
+      upstream. Stale index entry."*
+    - index slug — `hermes skills install skills-sh/leonxlnx/taste-skill/high-end-visual-design --yes`
+      → *"Could not download"*. The slug DOES resolve in
+      `hermes skills search high-end-visual-design` (and `hermes skills search
+      leonxlnx` returns 10 hits) — it is a stale entry, so it still won't install.
+  So: clone the repo, copy `skills/taste-skill` into
+  `skills/creative/design-taste-frontend`, and let the frontmatter `name:`
+  (`design-taste-frontend`) name the folder. Verified complete: 1631 files /
+  1631 unique full paths, `diff -rq` vs upstream shows exactly 1 differing file
+  (Hermes rewrites the frontmatter description on install — that is expected,
+  not a broken install). The hub index cache lists exactly ONE skill for that
+  repo, so the clone missed nothing. Do NOT retry either CLI install for this
+  repo, and do NOT report "taste-skill install failed" — the skill is present
+  and enabled.
 - **The local safety judge model must actually be installed**, or the
   fail-closed path blocks EVERY render and the app looks broken rather than
   unsafe. Check with `ollama list` before trusting a configured default, and
   prefer a model that is present on this node. A judge that is unavailable
   must refuse to DISPLAY a render and archive it — never discard it.
+
+## Interactive OAuth for MCP servers
+
+OAuth-backed MCP servers need a human in the loop. Do it this way:
+
+1. Run `hermes mcp login <name>` in a FOREGROUND terminal and keep it alive
+   through the approval. A backgrounded flow's device code expires while the
+   user is still reading it, and a browser that opened is not an approved grant.
+2. Starting a new device flow invalidates the previous code. Read the code from
+   the CURRENT flow; never reuse an older one.
+3. Verify with `hermes mcp test <name>` and a persisted token file under the
+   profile's `mcp-tokens/`. Do not assume the browser step completed.
+4. A server that cannot authenticate must degrade gracefully: keep it enabled,
+   confirm the rest of the stack does not depend on it, and say plainly in the
+   handoff that it is unauthenticated rather than quietly dropping it.
 
 ## Model routing
 
