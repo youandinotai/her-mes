@@ -6,7 +6,9 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
 
 - [x] Persona written (`persona.md`): Her-Me's voice — spicy but tolerable, competent-first.
 - [x] Applied to the live nsfw profile (approval-gated write; backup in `docs/original-soul.md`).
-- [x] Soul routes local image/3D work to the studio and Blender MCPs.
+- [ ] Soul routing line ("prefer the local studio + Blender over cloud generators") — the
+      write is approval-gated and the prompt timed out three times. The rule is fully
+      carried by the `nsfw-local-studio` skill and the `lane-nsfw` skill meanwhile.
 
 ## Phase 2 — Skills & MCPs
 
@@ -14,6 +16,8 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
       `ai-image-generation`, `remotion-best-practices`, `hyperframes-cli`,
       `remotion-to-hyperframes`, `sillytavern-cards-skill`, `erotic-writer`,
       `openclaw-tavern`, `design-taste-frontend` (taste-skill), `webcmd-browser`.
+      `taste-skill` installs from `leonxlnx/taste-skill/skills/taste-skill`; the
+      skills.sh index entry `high-end-visual-design` is stale.
 - [x] `hermes-agent-skill-authoring` (official) installed — skill authoring standard.
 - [x] Note: `npx skills add` can't spawn git on this node (spawn EPERM). Use
       `hermes skills install <owner/repo/path> --yes` instead.
@@ -27,6 +31,23 @@ Phases in order. This repo holds the companion's soul and her own artifacts.
       covers reverse engineering.
 - [x] `webcmd` CLI v0.8.4 + stealth Chromium — `webcmd doctor` green.
 - [ ] OAuth approvals still pending for `semgrep` and `hugging_face` (browser consent).
+
+## Verified
+
+- Studio E2E: both prompt gates reject bad prompts before rendering; a real render
+  completes in ~72s; the fail-closed judge clears it with a written reason; a
+  832x1216 PNG lands on disk; 0 flags, 0 alerts.
+- Agent-level run (oneshot, 69 msgs / 41 tool calls) drove the same path through
+  Her-M's soul and the uncensored model, and produced a real render.
+- Blender verified with a live scene op (cube created in Blender 5.3, then re-read).
+- Lane separation: `uncensored-local-studio` is in the nsfw profile only — absent
+  from the global and SFW profiles.
+
+## Tool surface note
+
+The studio exposes no video or workflow endpoints (`/api/*` has zero video/workflow
+routes), so the MCP ships the nine tools the app actually has rather than stubs for
+capabilities that would 404.
 
 ## Phase 3 — 3D floating avatar dashboards
 
