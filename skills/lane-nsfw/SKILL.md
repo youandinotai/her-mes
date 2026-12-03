@@ -188,6 +188,33 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   (`mcp_servers.hyper3d.enabled = false`); the clean-lane profiles keep it
   enabled. For the adult lane keep 3D LOCAL: use the `blender` MCP. Do not
   send adult avatar geometry to hyper3d.
+- **A deleted OAuth grant comes back unless the CLIENT registration goes too.**
+  A grant in `mcp-tokens/` is not only what is on disk: a long-lived process
+  keeps the access and refresh tokens IN MEMORY and refreshes on the access
+  token's expiry, rewriting the file. For hyper3d that was hourly, on the
+  hour, and it kept happening AFTER `enabled = false`, after the gateway
+  reconciled the server out of the session, and after the grant file was
+  deleted. So "it is disabled" and "I deleted the token file" are both
+  insufficient; only removing the cached CLIENT registration breaks the
+  chain.
+  - To clear a lane-forbidden grant: remove `hyper3d.json`,
+    `hyper3d.json.refresh.lock`, `hyper3d.client.json` and
+    `hyper3d.meta.json` from the profile's `mcp-tokens/`, MOVING them to a
+    quarantine folder OUTSIDE that directory (never delete them) with a
+    timestamped log line. A refresh POST with no cached client registration
+    is rejected `invalid_client` and fails CLOSED instead of re-writing the
+    grant.
+  - `hyper3d.meta.json` alone is public server metadata (endpoints, supported
+    grants, PKCE methods — no secret) and Hermes re-fetches it on any connect
+    attempt. Its presence is NOT a leak; a `hyper3d.json` is.
+  - Verify: `hermes -p nsfw mcp test hyper3d` must report `no cached tokens
+    found` and must NOT recreate `hyper3d.json`. Then re-check the token dir
+    after the next expiry boundary — a live session's refresh timer outlives
+    the file, so the removal is only proven one boundary later.
+  - The clean lane's own hyper3d client registration was rejected
+    `invalid_client` on 2026-12-03, so the clean lane's hyper3d needs an
+    interactive re-login before it works. That is the clean lane's business;
+    do not re-authorize it from this lane.
 - `hugging_face` is a CLOUD endpoint enabled in this profile. Unlike hyper3d it
   does not ship adult geometry, but OAuth means adult-session search queries and
   model names leave this machine, so it is the same category of egress - treat
@@ -202,6 +229,11 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
   before the notification even arrived. There is no automated route here: the
   harness browser is refused with 403, so the only viable path is a FOREGROUND
   interactive login with Josh at the browser inside the code's lifetime.
+  Verified 2026-12-03: every backgrounded device flow in the batch started
+  BEFORE the 02:51 rule commit, nothing has started one since, and no retry
+  mechanism exists (both cron DBs empty, no scheduled task) — so the rule is
+  holding. The residual exposure is the server staying ENABLED in the adult
+  profile, which is Josh's call, not the agent's.
 - `semgrep` OAuth is **externally blocked** here: Semgrep rejects Hermes' OAuth
   client registration with `invalid_target` (device-flow registration fails
   with HTTP 400), so no consent would make it succeed. No token is persisted -
