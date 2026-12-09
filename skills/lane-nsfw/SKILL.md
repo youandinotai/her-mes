@@ -896,3 +896,21 @@ exactly like a fix.
   verification before the world. Re-read the numbers: the counts fell, rose
   and fell again, which is the signature of the check contaminating the thing
   it checks.
+
+
+### A report that prints at the end is a report that dies at the end
+
+A multi-step script that accumulates its findings in a list and prints them
+once, at the very end, loses every line of them when the last step throws.
+The exception is the only thing that reaches the user, and it says nothing
+about the twenty checks that already passed.
+
+- Print each step's result as it completes, or write it to a file as you go.
+  A partial report is still a report; a swallowed one is a mystery.
+- A pipeline reports the exit status of its LAST command, not the harness's.
+  `node harness.mjs | tail -20; echo $?` prints tail's status, so a FAIL
+  sitting beside `RC=0` is a lie. Redirect to a file, read the status first,
+  then read the file.
+- Run Node and npm work through the terminal tool. On Windows `npx` has no
+  extensionless executable, so a subprocess spawn fails with WinError 2 and
+  the traceback points at the harness instead of the shim.

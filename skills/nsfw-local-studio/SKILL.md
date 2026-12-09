@@ -413,6 +413,19 @@ by a 3.12 interpreter - was visible in the child's stderr and nowhere else.
   trusting a hardcoded port. A stale port breaks every studio call, including
   live renders.
 
+- An address from the environment is a PREFERENCE, not a pin. Probe it first
+  and continue the discovery past it when it does not answer, or a stale
+  override re-creates the exact bug the discovery was written to remove.
+- A refused address fails closed at the CALL, not at construction. A
+  constructor that throws on a bad base URL takes the whole app down instead
+  of reporting the studio as offline with a reason.
+- Probe the candidate ports in parallel with a short per-probe timeout. The
+  published upstream list holds every app on the machine, so serial probes
+  with a long timeout stall the status panel for tens of seconds.
+- Take only the PORT out of a published route and use the loopback address
+  with it. A published route is unauthenticated and serves render bytes, so
+  its host must never become the base URL.
+
 ### A changed signature breaks its stubs in other suites
 
 The mode-aware judge changed `_judge(image_bytes)` into
