@@ -70,6 +70,12 @@ where the safety gates live.
    stop and tell the user the studio is not started.
 2. Pick a checkpoint with `list_studio_models` if the user did not name one.
 3. Write the prompt. Keep every depicted person unambiguously 21+.
+   - If the user names an age bracket, spell it out ("late thirties") and add
+     life-wear cues ("fine lines", "visible skin texture", "unretouched").
+     These checkpoints drift younger than the number written, so the bracket
+     has to be argued for in the prompt, not just stated. Levers, and the
+     fidelity checklist that compares the render back to the brief:
+     `references/render-verification.md`.
 4. Call `generate_image` with `mode="after-dark"` for adult work and
    `mode="standard"` for ordinary renders.
    - It returns `{ok: true, job_id, state: "queued"}` and nothing else.
@@ -325,6 +331,11 @@ real `<img>` and compare the painted pixels against the judged file.
   hand-built manifest entry would bypass the very fields the main process
   validates.
 
+## Mode policy and clearance provenance
+
+The lane matrix, the clearance record and where the check belongs are in
+`references/mode-policy-provenance.md`.
+
 ## The mode is enforced at the judge, not only in the negative prompt
 
 `mode` selects what the local judge is asked to enforce. A negative prompt is
@@ -341,12 +352,10 @@ rest on it alone.
   only ever means the explicitness rule.
 
 The judge call site threads the job's mode. `tests/test_mode_judge.py` pins the
-
-The same suite runs as `bash tests/run_e2e.sh test_mode_judge.py`, which captures
-the instruction the judge would have been sent: no GPU, no studio and no judge
-model needed.
 two instructions, the shared floor, the unknown-mode default, the fail-closed
-behaviour, and that threading.
+behaviour, and that threading. It runs as
+`bash tests/run_e2e.sh test_mode_judge.py`, which captures the instruction the
+judge would have been sent: no GPU, no studio and no judge model needed.
 
 ## A clearance is only meaningful together with its lane
 
@@ -378,6 +387,31 @@ store an image whose policy context it does not recognise.
 One is a fallback inside the judge. The other is a refusal at the boundary.
 Keep them apart in code, in tests and in prose, or a future reader will read
 one as the other.
+
+### A harness that discards the child's stderr cannot tell a broken environment from broken code
+
+`stderr=subprocess.DEVNULL` on a spawned server is how an environment defect
+masqueraded as a code defect for hours. The harness could only report "the
+server closed the connection"; the real cause - a cp314 `pydantic_core` loaded
+by a 3.12 interpreter - was visible in the child's stderr and nowhere else.
+
+- Capture the child's stderr to a file and print its tail when the connection
+  closes. A harness that cannot show you the child's death is not a harness.
+- `uv run` inherits the ambient environment. Hermes pins `UV_PYTHON` at its own
+  interpreter, and that interpreter's site-packages can carry a native
+  extension built for a different Python. Strip `UV_*`, `PYTHON*`,
+  `VIRTUAL_ENV` and `CONDA_*` from the child's environment and pass
+  `--no-project`, so the child resolves its own interpreter instead of
+  inheriting a broken one.
+- A green handshake is not a green render. `mcp test` proves the MCP connects;
+  it does not prove the image backend is running. The Studio's image backend
+  is a separate process that can be down while the Studio API is healthy.
+  `scripts/start_backend.py` starts it on a checkpoint that is already on disk
+  and never downloads one.
+- The Studio app's port moves when Pinokio restarts it. Discover the live
+  port - Caddy's admin API lists the published upstreams - instead of
+  trusting a hardcoded port. A stale port breaks every studio call, including
+  live renders.
 
 ### A changed signature breaks its stubs in other suites
 
