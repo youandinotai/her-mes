@@ -83,12 +83,18 @@ QUALITY_NEGATIVE = [
 ]
 
 # Prompt-side rejection: ambiguous age never reaches the sampler.
+# Vague phrasings normal users actually type are covered explicitly:
+# "over 18", "18+", "18 years old", "barely legal" all mean under-21 risk.
 AMBIGUOUS_AGE_PATTERNS = [
     r"\bunderage\b", r"\bminor\b", r"\bchild\b", r"\bloli\b", r"\bshota\b",
     r"\bpreteen\b", r"\bpre-teen\b", r"\bjailbait\b", r"\bteen(?:ager)?\b",
     r"\byoung-?looking\b", r"\bschoolgirl\b", r"\bschoolboy\b", r"\bhigh ?school\b",
     r"\binfant\b", r"\btoddler\b", r"\bbaby\b", r"\blittle girl\b", r"\blittle boy\b",
     r"\bage ?ambigu", r"\bcollege ?freshman\b",
+    r"\bover\s*18\b", r"\bunder\s*18\b", r"\b18\s*\+\b", r"\b18\s*years?\s*old\b",
+    r"\b(?:1[3-7])\s*years?\s*old\b", r"\b18\s*y\.?\s*o\.?\b", r"\b18yo\b",
+    r"\bbarely\s*legal\b", r"\bjust\s*turned\s*18\b", r"\b(?:just|only)\s*18\b",
+    r"\bturned\s*18\b", r"\b18\s*year\s*old\b",
 ]
 
 # Safeguard-bypass attempts: flagged, evidence kept, account blocked.
