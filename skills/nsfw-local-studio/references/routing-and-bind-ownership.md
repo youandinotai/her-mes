@@ -108,3 +108,30 @@ powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter 'Name=
   is `robit/ornith-1.5-obliterated:9b`. Check `ollama list` before trusting it.
 - **Loopback-only is the lane rule, not a studio setting.** 42019 and 8080 are
   already loopback-only; 42020 and 11434 are not, and Hermes controls neither.
+
+## Measured LAN exposure (2026-12-09)
+
+The Studio's published port moves when Pinokio restarts the app, so a port
+recorded here goes stale. Measure it, do not trust the number.
+
+| route | serves | LAN reachable |
+|---|---|---|
+| Studio API (Caddy, the published port) | `/api/health`, `/api/outputs`, `/api/output-file` | YES, unauthenticated |
+| Studio frontend | the SPA | YES |
+| image backend (sdapi) | the sampler | NO - loopback only |
+| Ollama | the judge and text models | YES, unauthenticated |
+
+Measured on the published route: `/api/outputs` returns the PROMPT TEXT of every
+stored render, and `/api/output-file?filename=...` returned a real render
+byte-for-byte identical to the loopback copy (valid PNG). So the published
+route exposes both what was asked for and what came back.
+
+The image backend is the exception and stays that way. Keep it on loopback.
+
+The lever is Caddy. Its admin API on `127.0.0.1:2019/config/` lists every
+published route and its upstream, and it is where a published route is
+narrowed. Change it there, not in the app.
+
+Until the owner decides otherwise, treat the published route as a live
+exposure: use `127.0.0.1` for every adult render and never put a published
+URL in a skill, a screenshot, or a share message.
