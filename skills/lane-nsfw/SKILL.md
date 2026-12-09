@@ -154,9 +154,9 @@ Both profiles are fully capable; this one owns adult content.
 
   This matters because each GitHub account's sudo-mode verification code goes
 
-  to a DIFFERENT inbox: `youandinotai` -> `youandinotai@gmail.com`,
+  to a DIFFERENT inbox: `youandinotai` -> `its own registered email`,
 
-  the mission account -> `joshlcoleman@gmail.com`. Check the matching inbox before
+  the mission account -> `its own registered email`. Check the matching inbox before
 
   hunting for a code that will never arrive.
 
@@ -860,6 +860,21 @@ disk, and the registration is what lets a grant reappear and rotate.
 - Quarantine whatever reappears and log it. Never delete it.
 - Until that process is restarted, the on-disk state can regress. Say so
   plainly rather than reporting the lane as clean.
+
+### A public scrub must cover every identifier that maps to the account
+
+Neutralizing the account name is not enough. The lane rules also said which
+INBOX each account's verification code goes to, and that mapping named the
+personal address behind each account. The name was gone; the person was not.
+
+- When scrubbing a public repository, search for every identifier that
+  resolves to an account: the name, its email address, its SSH key comment,
+  its GitHub noreply address, and any handle that appears alongside it.
+- A worktree scrub does not scrub history. The address stays in every commit
+  that contained it. Rewriting published history is destructive and needs the
+  owner's decision; do it silently, never.
+- Keep the local copy complete. The published copy is a document; the local
+  copy is the operating truth, and the difference between them is deliberate.
 
 ### A verification that cannot fail is a hollow pass
 
