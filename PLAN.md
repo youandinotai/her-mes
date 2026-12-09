@@ -306,4 +306,4 @@ capabilities that would 404.
 
 ## Lane
 
-`youandinotai` only. Trollz1004 = kids mission / clean lane, read-only from this lane.
+`youandinotai` only. The clean-lane account owns the kids mission / clean lane, read-only from this lane.

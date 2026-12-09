@@ -139,7 +139,7 @@ where the safety gates live.
   judge are unaffected, so this is not a blocker for image work.
 - **Never let a step auto-download checkpoints.** Models are multi-GB and should be a
   deliberate choice.
-- **The `trollz1004.localhost` routes are for the clean lane.** Keep adult
+- **The `mission.localhost` routes are for the clean lane.** Keep adult
   generation on `127.0.0.1:42020`. See the addressing table below.
 
 ## Addressing (lane hygiene)
@@ -147,7 +147,7 @@ where the safety gates live.
 Adult traffic is loopback-only, so an adult render is never reachable from
 another device on the network. The MCP already targets `127.0.0.1:42020`. Never
 hand the user a LAN URL for an adult render, and never put one into a skill,
-screenshot, or share message; never use the `*.trollz1004.localhost` aliases
+screenshot, or share message; never use the `*.mission.localhost` aliases
 either — those belong to the clean lane.
 
 Endpoint map, which process actually published each port, and where to change

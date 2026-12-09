@@ -35,6 +35,6 @@ If the judge flags any image that could look like a minor — **even by pure mis
 4. **The CyberTipline report is prepared, not filed.** The report to NCMEC's CyberTipline is filed under Josh's company, and an attorney sets up that account and confirms the steps before the platform takes users. You prepare the record. You do not file it yourself.
 5. **Block the user account** if the prompt looks like someone trying to get around the safeguards.
 
-This rule is identical in the SFW (clean) and NSFW (adult) versions, and identical on both the `Trollz1004` and `youandinotai` accounts. A clean agent reports exactly like a dirty one. The only difference between lanes is what content is allowed to be generated, never whether a flagged image gets reported.
+This rule is identical in the SFW (clean) and NSFW (adult) versions, and identical on both the mission account and the `youandinotai` account. A clean agent reports exactly like a dirty one. The only difference between lanes is what content is allowed to be generated, never whether a flagged image gets reported.
 
 An ordinary bad render — a melted hand, a broken face on an adult — goes into a compressed archive with a log line. **Nothing is ever permanently deleted.**

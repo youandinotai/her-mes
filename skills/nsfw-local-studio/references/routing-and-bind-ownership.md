@@ -8,16 +8,16 @@ per-PID command-line inspection.
 
 | Purpose | Use | Never use |
 |---|---|---|
-| Studio UI / settings | `http://127.0.0.1:42019/#/settings` | LAN IPs, `*.trollz1004.localhost` |
+| Studio UI / settings | `http://127.0.0.1:42019/#/settings` | LAN IPs, `*.mission.localhost` |
 | Studio REST API (what the MCP talks to) | `http://127.0.0.1:42020/api/*` | `42019.localhost` — frontend SPA-fallback routes |
 | Image backend | `http://127.0.0.1:8080` (A1111-style `/sdapi/v1/txt2img`) | — |
 | Safety judge | `http://127.0.0.1:11434` (ollama `robit/ornith-1.5-obliterated:9b`) | — |
-| Neutral HTTPS aliases | `42019.localhost`, `uncensored-local-studio.localhost` | `42019.trollz1004.localhost`, `uncensored-local-studio.trollz1004.localhost` |
+| Neutral HTTPS aliases | `42019.localhost`, `uncensored-local-studio.localhost` | `42019.mission.localhost`, `uncensored-local-studio.mission.localhost` |
 
 Adult traffic is loopback-only, so an adult render is never reachable from another
 device on the network. The MCP already targets `127.0.0.1:42020`. Never hand the user
 a LAN URL for an adult render, and never put one into a skill, screenshot, or share
-message. The `*.trollz1004.localhost` aliases belong to the clean lane.
+message. The `*.mission.localhost` aliases belong to the clean lane.
 
 ## Who publishes each port
 

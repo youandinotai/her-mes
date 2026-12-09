@@ -3,7 +3,7 @@
 The agentic companion avatar — the feminine Hermes. NSFW lane. Private repo.
 
 - **Repo:** `youandinotai/her-mes`
-- **Lane:** adult (`youandinotai` only — never push to any Trollz1004 repo)
+- **Lane:** adult (`youandinotai` only — never push to any repo of the clean-lane account)
 - **Live soul:** `persona.md` here is the canonical copy. The live copy loads from the nsfw profile's `SOUL.md` (read fresh each message, no restart). That live file is approval-gated, so the same text is stored here under a non-protected name.
 
 ## What this is
@@ -115,4 +115,4 @@ checklist and `skills/nsfw-local-studio/SKILL.md` for the procedure.
 
 - Adult work: always legal, always consensual, every depicted person 21+. No minors, no gore, no extreme violence.
 - Image safety: fail-closed local judge; a flagged image is never deleted or shown — archived and reported per protocol.
-- Lane: `youandinotai` pushes only. Trollz1004 owns the kids mission and the clean lane; those repos are read-only from here.
+- Lane: `youandinotai` pushes only. The clean-lane account owns the kids mission and the clean lane; those repos are read-only from here.

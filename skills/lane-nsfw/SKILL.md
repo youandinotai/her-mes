@@ -38,7 +38,7 @@ before anything that pushes to `youandinotai/*`, touches
 
 `C:\STUDIO-4070TI\trolly-agent`, or produces adult-themed output. If the task
 
-belongs to the kids mission or any Trollz1004 repo, this is the wrong lane —
+belongs to the kids mission or any repo of the mission account, this is the wrong lane —
 
 use `lane-sfw` instead.
 
@@ -54,7 +54,7 @@ Both profiles are fully capable; this one owns adult content.
 
 
 
-- Push as **`youandinotai`** only. Never as Trollz1004.
+- Push as **`youandinotai`** only. Never as the mission account.
 
 - Repo: `C:\STUDIO-4070TI\trolly-agent` -> `github.com/youandinotai/trolly-agent`.
 
@@ -100,7 +100,7 @@ Both profiles are fully capable; this one owns adult content.
 
   Run it right after cloning, before the first push.
 
-- Both gh accounts (Trollz1004, youandinotai) are logged in on this node.
+- Both gh accounts (the mission account, youandinotai) are logged in on this node.
 
   `gh auth switch --user <acct>` changes which one is active for plain `gh`
 
@@ -112,7 +112,7 @@ Both profiles are fully capable; this one owns adult content.
 
   `gh pr view` reports `mergeable=CONFLICTING` / `mergeStateStatus=DIRTY`. The
 
-  PR head branch usually lives on the **Trollz1004** repo even when the PR
+  PR head branch usually lives on the **mission account's** repo even when the PR
 
   targets the youandinotai repo, so the push must come from the SFW lane clone
 
@@ -156,7 +156,7 @@ Both profiles are fully capable; this one owns adult content.
 
   to a DIFFERENT inbox: `youandinotai` -> `youandinotai@gmail.com`,
 
-  `Trollz1004` -> `joshlcoleman@gmail.com`. Check the matching inbox before
+  the mission account -> `joshlcoleman@gmail.com`. Check the matching inbox before
 
   hunting for a code that will never arrive.
 
@@ -176,21 +176,21 @@ Both profiles are fully capable; this one owns adult content.
 
 - `.git/hooks/pre-push` enforces the boundary: it parses the remote owner and
 
-  refuses a push to a Trollz1004 repo. Verified live: even with the credential
+  refuses a push to a repo owned by the other lane's account. Verified live: even with the credential
 
-  overridden to Trollz1004 (an account that CAN push there), the hook refuses
+  overridden to the other lane's account (an account that CAN push there), the hook refuses
 
   and no branch lands.
 
 - **The hook is per-repo, so it blocks by the REMOTE you name, not by the
 
-  content.** Pushing a branch that lives on a Trollz1004 remote from this
+  content.** Pushing a branch that lives on the other lane's remote from this
 
   lane is refused even when the content is SFW-clean and the PR is the SFW
 
   lane's own work. That refusal is correct: to move a branch that belongs to
 
-  the Trollz1004 repo, push it FROM that repo's checkout (the SFW lane
+  the other lane's repo, push it FROM that repo's checkout (the SFW lane
 
   working tree), not from here.
 
@@ -198,7 +198,7 @@ Both profiles are fully capable; this one owns adult content.
 
   `youandinotai/trolly-agent` from the SFW side keep their head branch on
 
-  `Trollz1004/trolly-agent`. Check `gh pr view N --json
+  the other lane's `trolly-agent`. Check `gh pr view N --json
 
   headRepositoryOwner,headRefName` before pushing a rebased branch, and
 
@@ -212,7 +212,7 @@ Both profiles are fully capable; this one owns adult content.
 
 A repo without lane-local config falls back to the global Git Credential
 
-Manager, which authenticates as **Trollz1004** - wrong for this lane. Pin every
+Manager, which authenticates as **the other lane's account** - wrong for this lane. Pin every
 
 lane repo immediately after cloning it, before the first push:
 
@@ -238,13 +238,13 @@ It sets the credential helper (including the load-bearing empty reset entry),
 
 
 
-**Never push to, create, fork, comment on, or open a PR against any Trollz1004
+**Never push to, create, fork, comment on, or open a PR against any repo
 
-repo.** Reading a Trollz1004 repo for reference is fine. Writing back is not.
+owned by the mission account.** Reading one of the mission account's repos for reference is fine. Writing back is not.
 
 
 
-Trollz1004 owns the kids mission (`#UntilNoKidInNeed`,
+The mission account owns the kids mission (`#UntilNoKidInNeed`,
 
 `domains/untilnokidinneed.com` in ANTIGRAVITY) and the clean lane. Adult
 
@@ -252,7 +252,7 @@ material must never reach that surface.
 
 
 
-If a task seems to require touching a Trollz1004 repo, stop and say so.
+If a task seems to require touching a repo of the mission account, stop and say so.
 
 
 
@@ -660,7 +660,7 @@ If a task seems to require touching a Trollz1004 repo, stop and say so.
 
   it looks like it worked).
 
-- Do NOT use `*.trollz1004.localhost` for adult traffic, and never hand the user
+- Do NOT use `*.mission.localhost` for adult traffic, and never hand the user
 
   a LAN address for an adult render — no skill, screenshot, or share message may
 
