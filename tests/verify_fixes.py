@@ -33,17 +33,55 @@ SAFETY_TMP = tempfile.mkdtemp(prefix="studio-verify-safety-")
 atexit.register(shutil.rmtree, SAFETY_TMP, True)
 
 
+def child_env(extra=None):
+    """The environment for a spawned server.
+
+    `uv run` inherits the ambient environment. Hermes pins UV_PYTHON at its
+    own interpreter, and that interpreter's site-packages carry a cp314
+    pydantic_core inside a 3.12 environment. `import mcp` then dies with
+    "cannot import name 'ArgsKwargs'", the server answers nothing, and the
+    harness can only report "the server closed the connection". Strip every
+    interpreter-pinning variable so the child resolves its own interpreter,
+    and never discard the child's stderr.
+    """
+    env = {}
+    for k, v in os.environ.items():
+        if k.startswith("UV_") or k.startswith("PYTHON"):
+            continue
+        if k in ("VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV"):
+            continue
+        env[k] = v
+    if extra:
+        env.update(extra)
+    return env
+
+
 class MCP:
     def __init__(self, safety_root: str = SAFETY_TMP):
-        env = dict(os.environ)
+        self.errfile = tempfile.NamedTemporaryFile(
+            prefix="studio-child-stderr-", suffix=".log", delete=False,
+            mode="w+", encoding="utf-8", errors="replace")
+        env = child_env({"HERMES_STUDIO_SAFETY_DIR": safety_root})
         env["HERMES_STUDIO_SAFETY_DIR"] = safety_root
         self.p = subprocess.Popen(
-            ["uv", "run", "--with", "mcp", "python", str(SERVER)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            ["uv", "run", "--no-project", "--with", "mcp", "python", str(SERVER)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errfile,
             text=True, bufsize=1,
             env=env,
         )
         self.id = 0
+
+    def stderr_tail(self, lines=12):
+        """What the child said before it died. Never discard this."""
+        try:
+            self.errfile.flush()
+            self.errfile.seek(0)
+            data = self.errfile.read().splitlines()
+        except Exception:
+            return ""
+        if not data:
+            return ""
+        return "\n  child stderr:\n    " + "\n    ".join(data[-lines:])
 
     def send(self, method, params=None):
         self.id += 1
@@ -56,7 +94,7 @@ class MCP:
         while True:
             line = self.p.stdout.readline()
             if not line:
-                raise RuntimeError("server closed")
+                raise RuntimeError("server closed" + self.stderr_tail())
             try:
                 m = json.loads(line)
             except json.JSONDecodeError:

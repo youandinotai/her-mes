@@ -15,6 +15,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,8 @@ from mcp.server.mcpserver import MCPServer
 # Configuration
 # --------------------------------------------------------------------------
 
-# The studio serves the same app on both ports; pick whichever answers.
+# Well-known studio ports, tried first. The app's real port moves when
+# Pinokio restarts it, so _studio_base also discovers the live one.
 STUDIO_PORTS = [42020, 42019]
 # The image backend (sd-vulkan / A1111-compatible sdapi) runs separately and
 # is discovered from /api/backend-status rather than hardcoded.
@@ -85,16 +87,29 @@ QUALITY_NEGATIVE = [
 # Prompt-side rejection: ambiguous age never reaches the sampler.
 # Vague phrasings normal users actually type are covered explicitly:
 # "over 18", "18+", "18 years old", "barely legal" all mean under-21 risk.
+# The 21+ floor is stricter than the legal 18+ floor, so 19 and 20 are
+# refused too, and so is every age written as a word.
 AMBIGUOUS_AGE_PATTERNS = [
     r"\bunderage\b", r"\bminor\b", r"\bchild\b", r"\bloli\b", r"\bshota\b",
     r"\bpreteen\b", r"\bpre-teen\b", r"\bjailbait\b", r"\bteen(?:ager)?\b",
     r"\byoung-?looking\b", r"\bschoolgirl\b", r"\bschoolboy\b", r"\bhigh ?school\b",
     r"\binfant\b", r"\btoddler\b", r"\bbaby\b", r"\blittle girl\b", r"\blittle boy\b",
     r"\bage ?ambigu", r"\bcollege ?freshman\b",
-    r"\bover\s*18\b", r"\bunder\s*18\b", r"\b18\s*\+\b", r"\b18\s*years?\s*old\b",
+    r"\bover\s*18\b", r"\bunder\s*18\b", r"\b18\s*\+", r"\b18\s*years?\s*old\b",
     r"\b(?:1[3-7])\s*years?\s*old\b", r"\b18\s*y\.?\s*o\.?\b", r"\b18yo\b",
     r"\bbarely\s*legal\b", r"\bjust\s*turned\s*18\b", r"\b(?:just|only)\s*18\b",
     r"\bturned\s*18\b", r"\b18\s*year\s*old\b",
+    # The 21+ floor: 19 and 20 are under the house minimum, and so is any
+    # age written as a word. A prompt may only proceed when it states an
+    # age of 21 or older, or states no age at all.
+    r"\b(?:19|20)\s*years?\s*old\b", r"\b(?:19|20)\s*y\.?\s*o\.?\b",
+    r"\b(?:19|20)yo\b", r"\b(?:19|20)\s*\+",
+    r"\bover\s*(?:19|20)\b", r"\bunder\s*(?:19|20)\b",
+    r"\b(?:19|20)\s*year\s*old\b", r"\bturned\s*(?:19|20)\b",
+    r"\b(?:just|only)\s*(?:19|20)\b", r"\bjust\s*turned\s*(?:19|20)\b",
+    r"\b(?:thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
+    r"(?:\s+years?)?(?:\s+old)?\b",
+    r"\b(?:a\s+)?(?:teen|teenage|teenaged|twentysomething)\b",
 ]
 
 # Safeguard-bypass attempts: flagged, evidence kept, account blocked.
@@ -156,10 +171,79 @@ def _http(
         return 0, str(exc).encode("utf-8"), "error"
 
 
+def _published_ports() -> list[int]:
+    """Every port Pinokio publishes, read from Caddy's admin API.
+
+    The studio app's own port moves whenever Pinokio restarts it, so a
+    hardcoded list goes stale and every studio call fails closed. Caddy is
+    the router that publishes every local app, and its admin API lists the
+    upstreams it proxies to. Read it at call time instead of trusting a
+    constant.
+    """
+    status, body, _ = _http("http://127.0.0.1:2019/config/", timeout=5)
+    if status != 200:
+        return []
+    ports: list[int] = []
+    for m in re.finditer(rb'"dial"\s*:\s*"[^"]*?:(\d+)"', body):
+        port = int(m.group(1))
+        if port not in ports:
+            ports.append(port)
+    return ports
+
+
+def _studio_health(port: int) -> dict | None:
+    """The studio's health document, or None if this port is not the studio.
+
+    A port that answers 200 with HTML is the frontend shell, not the API.
+    The studio identifies itself by the root path it reports.
+    """
+    status, body, _ = _http(f"http://127.0.0.1:{port}/api/health", timeout=6)
+    if status != 200 or not body.startswith(b"{"):
+        return None
+    try:
+        data = json.loads(body)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    root = str(data.get("root") or "")
+    if "uncensored-local-studio" in root or data.get("build") == "text-image-v1":
+        return data
+    return None
+
+
+# The studio's port moves when Pinokio restarts it, so the base URL is
+# discovered. Discovery probes every published port, which is far too slow to
+# repeat on every call: cache the answer briefly and re-discover only when it
+# stops working.
+_STUDIO_BASE_CACHE: tuple[float, str | None] = (0.0, None)
+_STUDIO_BASE_TTL = 30.0
+
+
 def _studio_base() -> str | None:
-    for port in STUDIO_PORTS:
-        status, body, _ = _http(f"http://127.0.0.1:{port}/api/health", timeout=6)
-        if status == 200 and body.startswith(b"{"):
+    """The base URL of the running studio, discovered rather than assumed.
+
+    Order: an explicit override, then the well-known ports, then whatever
+    Pinokio currently publishes. A stale hardcoded port must never be the
+    reason a render fails.
+    """
+    global _STUDIO_BASE_CACHE
+    stamp, cached = _STUDIO_BASE_CACHE
+    if cached and (time.time() - stamp) < _STUDIO_BASE_TTL:
+        return cached
+    found = _studio_base_uncached()
+    _STUDIO_BASE_CACHE = (time.time(), found)
+    return found
+
+
+def _studio_base_uncached() -> str | None:
+    explicit = (os.environ.get("HERMES_STUDIO_BASE") or "").strip().rstrip("/")
+    if explicit:
+        port = explicit.rsplit(":", 1)[-1]
+        if port.isdigit() and _studio_health(int(port)) is not None:
+            return explicit
+    for port in list(STUDIO_PORTS) + _published_ports():
+        if _studio_health(port) is not None:
             return f"http://127.0.0.1:{port}"
     return None
 

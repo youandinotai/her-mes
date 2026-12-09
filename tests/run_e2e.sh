@@ -24,6 +24,13 @@
 # plain `python` is correct for it.
 set -o pipefail
 
+# `uv run` inherits this shell's environment. Hermes pins UV_PYTHON at an
+# interpreter whose site-packages carry a cp314 pydantic_core in a 3.12
+# environment, so `import mcp` dies and every suite fails before it
+# tests anything. Unpin it here, once, for every suite.
+unset UV_PYTHON VIRTUAL_ENV PYTHONHOME PYTHONPATH
+unset UV_PROJECT_ENVIRONMENT UV_PYTHON_PREFERENCE CONDA_PREFIX
+
 SCRIPT="${1:-e2e_studio_test.py}"
 HERE_POSIX="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HERE_NATIVE="$(cygpath -m "$HERE_POSIX" 2>/dev/null || (cd "$HERE_POSIX" && pwd -W))"
@@ -47,8 +54,8 @@ if [ -f "$SRC_POSIX" ]; then
 fi
 
 case "$SCRIPT" in
-  *test_save_fallback*|*test_generation_lock*|*test_account_block*|*test_retention*)
-    RUNNER=(uv run --with mcp python) ;;
+  *test_save_fallback*|*test_generation_lock*|*test_account_block*|*test_retention*|*test_mode_judge*)
+    RUNNER=(uv run --no-project --with mcp python) ;;
   *)                    RUNNER=(python) ;;
 esac
 echo "=== runner: ${RUNNER[*]} ==="
