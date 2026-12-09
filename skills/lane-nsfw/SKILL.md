@@ -934,3 +934,9 @@ weakens it.
 - A harness that passes and fails on the same code is a hollow pass. Before
   believing a green run, confirm the failing case's own identity: its test
   name, its account, its safety root.
+
+- A background notification's exit code is the WRAPPER's, not the harness's.
+  A batch entry can report "completed normally (exit code 0)" while the gate
+  inside it printed GATE_RC=1. Read the inner marker - GATE_RC,
+  REAL_EXIT_CODE, native rc=, ALL ... CHECKS PASSED - never the process-level
+  status.
