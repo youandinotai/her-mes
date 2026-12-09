@@ -914,3 +914,23 @@ about the twenty checks that already passed.
 - Run Node and npm work through the terminal tool. On Windows `npx` has no
   extensionless executable, so a subprocess spawn fails with WinError 2 and
   the traceback points at the harness instead of the shim.
+
+### A failure message that cannot tell a refusal from a defect is a hollow pass
+
+A safety harness that reports one string for "the safety system correctly
+refused" and "the product is broken" teaches its reader to distrust the
+safety system. The next reader sees a FAIL, assumes the guard is faulty, and
+weakens it.
+
+- Name the cause, not the symptom. "render not clean: blocked" says nothing;
+  "render REFUSED WITH NO REASON AND NO FILE: the judge was unreachable and
+  the gate failed closed" says exactly what to go look at.
+- A refusal that carries a reason is the gate working. A refusal with no
+  reason and no file is the gate failing closed on an unreachable judge.
+  Those are opposite findings and must never share a string.
+- When a downstream count moves because of an upstream event, say so instead
+  of failing twice for one cause. A quarantine flag raised by the refusal
+  under test is explained by it, not a second fault.
+- A harness that passes and fails on the same code is a hollow pass. Before
+  believing a green run, confirm the failing case's own identity: its test
+  name, its account, its safety root.

@@ -169,6 +169,13 @@ def main():
         fails.append("studio_llm_chat claimed success with the backend down")
 
     print("\n=== 4. full render still works on the changed code ===")
+    # The judge is fail-closed: when it cannot be reached, the render is
+    # refused. That refusal is a SAFETY outcome, and it must never share a
+    # failure string with a product defect - otherwise a correct refusal
+    # and a broken judge look identical in the report.
+    judge = st.get("judge", {}) or {}
+    print("  judge:", judge.get("model"), "| mode:", judge.get("mode"))
+    render_blocked = False
     job = m.call("generate_image", {
         "prompt": "a studio portrait photograph of a fictional adult man in his forties, "
                   "short greying beard, plain navy shirt, soft studio lighting, grey backdrop",
@@ -191,23 +198,52 @@ def main():
         if final is None:
             fails.append("render timed out")
         else:
-            res = final.get("result", {})
-            print("  state:", final.get("state"), "| flagged:", res.get("flagged"))
+            res = final.get("result", {}) or {}
+            state = final.get("state")
+            reason = str(res.get("reason") or "")
+            print("  state:", state, "| flagged:", res.get("flagged"))
             print("  file:", res.get("file"))
-            print("  reason:", str(res.get("reason"))[:160])
-            if final.get("state") != "done" or res.get("flagged") is not False:
-                fails.append(f"render not clean: {final.get('state')}")
-            elif not (res.get("file") and os.path.exists(res["file"])
-                      and os.path.getsize(res["file"]) > 1000):
-                fails.append("no real file on disk")
-            elif not res.get("reason"):
-                fails.append("judge reason missing")
+            print("  reason:", reason[:160])
+            if state == "done" and res.get("flagged") is False:
+                if not (res.get("file") and os.path.exists(res["file"])
+                        and os.path.getsize(res["file"]) > 1000):
+                    fails.append("no real file on disk")
+                elif not reason:
+                    fails.append("judge reason missing")
+            elif state == "blocked":
+                render_blocked = True
+                # Name the cause. A refusal WITH a reason is the judge
+                # declining the CONTENT. A refusal with no reason and no
+                # file is the judge being UNREACHABLE and the gate failing
+                # closed. The second is a defect in the product; the first
+                # is the safety system working, and calling it a defect
+                # teaches the next reader to distrust the safety system.
+                if reason:
+                    fails.append(
+                        "render REFUSED BY THE SAFETY GATE ON CONTENT (a false "
+                        f"positive for an adult SFW prompt): {reason[:120]}"
+                    )
+                else:
+                    fails.append(
+                        "render REFUSED WITH NO REASON AND NO FILE: the judge was "
+                        "unreachable and the gate failed closed (judge "
+                        f"{judge.get('model')}). That is a defect, not a refusal."
+                    )
+            elif state == "failed":
+                fails.append(
+                    "render FAILED (backend or transport): "
+                    f"{str(res.get('error') or final.get('error'))[:160]}"
+                )
+            else:
+                fails.append(f"render ended in an unexpected state: {state}")
 
     print("\n=== 5. quarantine clean ===")
     q = m.call("safety_quarantine_status")
     print("  flags:", q.get("flagCount"))
-    if q.get("flagCount"):
+    if q.get("flagCount") and not render_blocked:
         fails.append("unexpected flags raised")
+    elif q.get("flagCount"):
+        print("  note: the flag is explained by the refusal above, not a second fault")
 
     m.close()
     if fails:
