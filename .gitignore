@@ -1,6 +1,7 @@
 # Generated media and renders - never in git
 outputs/
 renders/
+artifacts/
 *.png
 *.jpg
 *.jpeg
@@ -12,6 +13,9 @@ renders/
 *.gguf
 *.ckpt
 *.pt
+
+# Provenance sidecars - they carry the PROMPT TEXT, so never in git
+*.provenance.json
 
 # Safety evidence - never in git
 her-mes-safety/
