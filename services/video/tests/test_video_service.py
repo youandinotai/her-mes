@@ -279,20 +279,11 @@ def test_variance_rejects_bad_clips() -> None:
         print("  SKIP ffmpeg not on PATH")
         return
 
-    # Need one real frame to freeze.
-    real = None
-    for cand in sorted((ROOT / "outputs").glob("*.mp4")):
-        real = cand
-        break
-    if real is None:
-        print("  SKIP no rendered video to derive a frozen control from")
-        return
-
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         black = tmp / "black.mp4"
         frozen = tmp / "frozen.mp4"
-        one = tmp / "one.png"
+        one_mp4 = tmp / "one.mp4"
 
         subprocess.run(
             [ff, "-hide_banner", "-v", "error", "-y", "-f", "lavfi",
@@ -300,16 +291,18 @@ def test_variance_rejects_bad_clips() -> None:
              "-pix_fmt", "yuv420p", str(black)],
             capture_output=True, timeout=120,
         )
+        # The frozen control is built from a SYNTHETIC pattern, not from a
+        # rendered video, so the control suite is self-sufficient and runs
+        # anywhere - including a fresh checkout with no outputs/ directory.
+        subprocess.run(
+            [ff, "-hide_banner", "-v", "error", "-y", "-f", "lavfi",
+             "-i", "testsrc=s=256x256:d=1:r=24", "-frames:v", "1",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(one_mp4)],
+            capture_output=True, timeout=120,
+        )
         # The frozen clip must be BIT-IDENTICAL frame to frame, otherwise
         # lossy re-encoding produces small differences that look like motion.
         # The concat demuxer with -c copy guarantees that.
-        one_mp4 = tmp / "one.mp4"
-        subprocess.run(
-            [ff, "-hide_banner", "-v", "error", "-y", "-i", str(real),
-             "-frames:v", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-             str(one_mp4)],
-            capture_output=True, timeout=120,
-        )
         listing = tmp / "frozen_list.txt"
         listing.write_text(f"file '{one_mp4.as_posix()}'\n" * 25, encoding="utf-8")
         subprocess.run(
