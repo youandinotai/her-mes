@@ -3,6 +3,7 @@
 Repo docs MCP: https://gitmcp.io/Youandinotai/her-mes
 
 Setup provider sign-in: `docs/SETUP-PROVIDER-AUTH.md`.
+Skills and agents: `docs/SKILLS-HANDOFF.md`.
 
 | Lane | Prompt | What it is |
 | --- | --- | --- |
