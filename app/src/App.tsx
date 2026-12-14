@@ -219,7 +219,7 @@ export default function App() {
       setBundle(null);
       setMessages([]);
       setSelectedId(null);
-      setTab('studio');
+      setTab((prev) => (prev === 'her' ? 'her' : 'studio'));
       setMe(updated);
     } catch (error) {
       handleError(error);
