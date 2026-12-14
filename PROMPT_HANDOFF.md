@@ -2,6 +2,8 @@
 
 Repo docs MCP: https://gitmcp.io/Youandinotai/her-mes
 
+Setup provider sign-in: `docs/SETUP-PROVIDER-AUTH.md`.
+
 | Lane | Prompt | What it is |
 | --- | --- | --- |
 | Her-Me's adult studio | `HERMES_PROMPT.md` | The adult companion and studio agent |
