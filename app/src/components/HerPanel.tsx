@@ -49,6 +49,7 @@ type Story = {
 type Props = {
   me: Me;
   notify: (message: string) => void;
+  onLane: (lane: Lane) => Promise<void>;
   onStartStory: (story: { title: string; logline: string; genre: string; lane: Lane; look?: string }) => void;
 };
 
@@ -434,7 +435,7 @@ function GarmentIcon({ category, tone }: { category: string; tone: string }) {
   }
 }
 
-export function HerPanel({ me, notify, onStartStory }: Props) {
+export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
   const [view, setView] = useState<LookView>('look');
   const [look, setLook] = useState<LookDraft>(loadLook);
   const [category, setCategory] = useState('All');
@@ -844,16 +845,20 @@ export function HerPanel({ me, notify, onStartStory }: Props) {
                     <button
                       type="button"
                       className={`btn ${canStart ? 'primary' : 'ghost'} small wide`}
-                      disabled={!canStart}
-                      onClick={() =>
+                      disabled={isLocked}
+                      onClick={() => {
+                        if (!laneOpen) {
+                          void onLane('nsfw');
+                          return;
+                        }
                         onStartStory({
                           title: story.title,
                           logline: story.blurb,
                           genre: story.genre,
                           lane: story.lane,
                           look: `${look.name || 'Her'}, ${look.age}, ${look.body}, ${look.bust} bust, ${look.hips} hips, ${look.height}. Wearing: ${wearingItems.length ? wearingItems.map((item) => item.name).join(', ') : 'nothing picked from the wardrobe'}. ${look.description} Portrait: ${selectedPreset.name}.`,
-                        })
-                      }
+                        });
+                      }}
                     >
                       {isLocked ? <><LockIcon size={12} /> Paid story</> : !laneOpen ? 'Switch to 21+ lane' : 'Start story'}
                     </button>

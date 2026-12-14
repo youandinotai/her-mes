@@ -85,8 +85,8 @@ export default function App() {
   const [newWorld, setNewWorld] = useState({ title: '', genre: '', logline: '', lane: 'sfw' as Lane });
   const [clock, setClock] = useState(stamp);
   const [settingsView, setSettingsView] = useState<SettingsView>('harness');
-  const initialPet = useRef(loadPetState());
-  const [pet, setPet] = useState<PetConfig>(initialPet.current.config);
+  const [initialPet] = useState(loadPetState);
+  const [pet, setPet] = useState<PetConfig>(initialPet.config);
   const [petMood, setPetMood] = useState<PetMood>('idle');
   const wasBusyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -170,7 +170,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!me?.verified || !me.admin || initialPet.current.saved) return;
+    if (!me?.verified || !me.admin || initialPet.saved) return;
     setPet((prev) => ({ ...prev, enabled: true }));
   }, [me?.verified, me?.admin]);
 
@@ -479,7 +479,12 @@ export default function App() {
           ) : null}
 
           {tab === 'her' && (
-            <HerPanel me={me} notify={notify} onStartStory={(story) => void startStory(story)} />
+            <HerPanel
+              me={me}
+              notify={notify}
+              onLane={switchLane}
+              onStartStory={(story) => void startStory(story)}
+            />
           )}
 
           {bundle && tab === 'studio' && (

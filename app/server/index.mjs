@@ -58,12 +58,22 @@ app.use(express.json({ limit: '50mb' }));
 
 const fail = (res, status, error, code) => res.status(status).json({ error, code });
 const OWNER_ALWAYS = process.env.HM_ADMIN === '1';
+const LAN_MODE = process.env.HM_LAN === '1';
+const HOST = process.env.HM_HOST || (LAN_MODE ? '0.0.0.0' : '127.0.0.1');
+const LOOPBACK_ONLY = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
 
 function sessionOf(req) {
   return readSession(req);
 }
 
+/**
+ * Owner on this machine only. A loopback peer can also be a tunnel, so this
+ * check is off when the server listens beyond loopback, and it refuses any
+ * request that carries proxy headers.
+ */
 function isLocal(req) {
+  if (!LOOPBACK_ONLY) return false;
+  if (req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.headers.forwarded) return false;
   const raw = req.socket?.remoteAddress || req.ip || '';
   return raw === '127.0.0.1' || raw === '::1' || raw === '::ffff:127.0.0.1';
 }
@@ -327,10 +337,7 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
     for (const character of (Array.isArray(bundle.characters) ? bundle.characters : []).slice(0, 120)) {
       const name = clean(character?.name, 80);
       const age = Number(character?.age);
-      if (!name || !Number.isInteger(age) || age < 18 || age > 120) continue;
-      if (lane === 'nsfw' && age < 21) {
-        return fail(res, 422, 'Adult world import refused: every character must be 21 or older.', 'AGE_RULE');
-      }
+      if (!name || !Number.isInteger(age) || age < 21 || age > 120) continue;
       const blocked = guardText(`${name} ${character.summary || ''}`, lane) || guardAgeText(`${name} ${character.summary || ''}`);
       if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
       characters.push({
@@ -537,11 +544,8 @@ entityRoute('characters', (input, world, existing) => {
   const name = clean(input.name, 80);
   const age = Number(input.age);
   if (!name) return { error: 'A character needs a name.' };
-  if (!Number.isInteger(age) || age < 18 || age > 120) {
-    return { error: 'Age must be a whole number between 18 and 120.' };
-  }
-  if (world.lane === 'nsfw' && age < 21) {
-    return { error: 'Adult world: every character must be 21 or older.', status: 422, code: 'AGE_RULE' };
+  if (!Number.isInteger(age) || age < 21 || age > 120) {
+    return { error: 'Every character must be 21 or older.', status: 422, code: 'AGE_RULE' };
   }
   return {
     value: {
@@ -740,6 +744,7 @@ app.post('/api/chat', adultOnly, async (req, res) => {
       world,
       lane: laneOf(req),
       messages,
+      owner: adminOf(req),
     });
     res.json({ ...result, provider: { label: provider.label, model: provider.model } });
   } catch (error) {
@@ -921,14 +926,36 @@ app.post('/api/assets/upload', adultOnly, async (req, res) => {
   }
 });
 
+/**
+ * Public image prompts. A user without owner access can only ask for these,
+ * and the server always uses this table, never the request body.
+ */
+const IMAGE_PRESETS = new Map([
+  ['solar', { lane: 'sfw', prompt: 'Photoreal full-length studio portrait of a 21+ woman, long gold ponytail, black satin slip dress, warm daylight, 35mm lens, natural skin.' }],
+  ['ink', { lane: 'sfw', prompt: 'Photoreal portrait of a 21+ woman with a short black bob, soft studio light, dark backdrop, 50mm lens, natural skin.' }],
+  ['cocoa', { lane: 'sfw', prompt: 'Photoreal portrait of a 21+ woman with long brunette waves, black top and pink pencil skirt, daylight studio, 50mm lens.' }],
+  ['copper', { lane: 'sfw', prompt: 'Photoreal portrait of a 21+ woman with a copper red bob, green velvet dress, warm lamp light, 50mm lens.' }],
+  ['noir', { lane: 'sfw', prompt: 'Photoreal low-key portrait of a 21+ woman in a black turtleneck, one soft key light, dark grey backdrop, 85mm lens.' }],
+  ['gala', { lane: 'sfw', prompt: 'Photoreal full-length portrait of a 21+ woman in a white top, black skirt and heels, evening event light, 35mm lens.' }],
+  ['daylight', { lane: 'sfw', prompt: 'Photoreal mirror selfie of a 21+ woman in a green cardigan, bright room, window daylight, phone camera look.' }],
+  ['ember', { lane: 'nsfw', prompt: 'Photoreal boudoir study of a 21+ woman, nude back, warm ember lamp light, 21+ adult content, 50mm lens.' }],
+  ['dusk', { lane: 'nsfw', prompt: 'Photoreal boudoir portrait of a 21+ woman by a window at dusk, soft blue light, 21+ adult content, 50mm lens.' }],
+]);
+
 app.post('/api/images/generate', adultOnly, async (req, res) => {
   const world = worldById(req.body?.worldId);
   if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');
   if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
-  if (!adminOf(req) && !clean(req.body?.presetId, 80)) {
+  const owner = adminOf(req);
+  const preset = IMAGE_PRESETS.get(clean(req.body?.presetId, 80));
+  if (!owner && !preset) {
     return fail(res, 403, 'Custom image prompts are admin-only. Pick a preset.', 'ADMIN_ONLY');
   }
-  const prompt = clean(req.body?.prompt, 2000);
+  if (preset && preset.lane === 'nsfw' && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'This preset is in the adult lane. Switch lane to use it.', 'LANE_LOCKED');
+  }
+  const prompt = (owner ? clean(req.body?.prompt, 2000) : '') || preset?.prompt || '';
+  if (!prompt) return fail(res, 400, 'An image prompt is required.', 'PROMPT_REQUIRED');
   const ageBlocked = guardAgeText(prompt);
   if (ageBlocked) return fail(res, 422, ageBlocked, 'AGE_RULE');
   try {
@@ -975,7 +1002,10 @@ if (fs.existsSync(DIST)) {
 
 app.use((req, res) => fail(res, 404, 'Not found.', 'NOT_FOUND'));
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Her-Me's Studio on http://0.0.0.0:${PORT}  (data: ${DATA_DIR})`);
+app.listen(PORT, HOST, () => {
+  console.log(`Her-Me's Studio on http://${HOST}:${PORT}  (data: ${DATA_DIR})`);
   if (OWNER_ALWAYS) console.log('Owner admin mode: every paid feature is unlocked for every verified session.');
+  if (!LOOPBACK_ONLY) {
+    console.log('LAN mode is on: loopback is not owner access. Set HM_ADMIN=1 or HM_ADMIN_KEY for the owner.');
+  }
 });
