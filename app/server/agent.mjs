@@ -13,6 +13,10 @@ import {
 import { guardText } from './content.mjs';
 import { createStudioJob } from './studioNode.mjs';
 import { generateImage } from './assets.mjs';
+import { ProviderError } from './errors.mjs';
+import { assertLocalProvider } from './localPolicy.mjs';
+
+export { ProviderError } from './errors.mjs';
 
 const SOUL_PATH =
   process.env.HERMES_SOUL ||
@@ -558,13 +562,6 @@ function providerEndpoint(provider) {
   return `${base}/chat/completions`;
 }
 
-export class ProviderError extends Error {
-  constructor(message, status = 502) {
-    super(message);
-    this.status = status;
-  }
-}
-
 async function callProvider(provider, body, timeoutMs = 120000) {
   const endpoint = providerEndpoint(provider);
   if (!endpoint) throw new ProviderError('This provider has no base URL yet.', 409);
@@ -624,6 +621,7 @@ export async function runAgent({ provider, world, lane, messages, onStep, owner 
 
     let payload;
     try {
+      assertLocalProvider(provider, lane, 'chat');
       payload = await callProvider(provider, body);
     } catch (error) {
       if (toolsEnabled && /HTTP 4\d\d/.test(error.message) && step === 0) {

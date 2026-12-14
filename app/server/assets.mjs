@@ -5,14 +5,10 @@ import path from 'node:path';
 
 import { dataDir, getDb, mutate } from './store.mjs';
 import { guardImagePrompt } from './content.mjs';
+import { AssetError } from './errors.mjs';
+import { assertLocalImageResult, assertLocalProvider, isLoopbackUrl, readNegativePrompts } from './localPolicy.mjs';
 
-export class AssetError extends Error {
-  constructor(message, status = 400, code = 'ASSET') {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
+export { AssetError } from './errors.mjs';
 
 const RETENTION_DAYS = 365;
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -62,6 +58,41 @@ function alert(line) {
   } catch {
     /* an alert that cannot be written must not take the request down */
   }
+}
+
+let auditChain = Promise.resolve();
+
+function appendAudit({ assetId, lane, prompt, verdict }) {
+  const run = auditChain.then(async () => {
+    const filename = path.join(dataDir(), 'audit.jsonl');
+    let previousHash = '';
+    let sequence = 0;
+    try {
+      const lines = (await fsp.readFile(filename, 'utf8')).trim().split('\n').filter(Boolean);
+      sequence = lines.length;
+      if (lines.length) previousHash = JSON.parse(lines.at(-1)).entryHash || '';
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw new AssetError('The compliance audit chain is unavailable.', 500, 'AUDIT');
+    }
+    const entry = {
+      sequence: sequence + 1,
+      timestamp: new Date().toISOString(),
+      assetId,
+      lane,
+      stage: 'asset-review',
+      disposition: verdict.status,
+      ruleCodes: [
+        'AGE_21_PLUS',
+        verdict.status === 'quarantined' ? 'QUARANTINE_LOCKED' : 'JUDGE_REVIEW',
+      ],
+      inputSha256: sha256(String(prompt || '')),
+      previousHash,
+    };
+    entry.entryHash = sha256(JSON.stringify(entry));
+    await fsp.appendFile(filename, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
+  });
+  auditChain = run.catch(() => {});
+  return run;
 }
 
 function detectMime(buffer) {
@@ -222,6 +253,13 @@ export async function judgeImage({ buffer, mime, prompt, lane }) {
     prompt ? prompt.slice(0, 800) : 'none (uploaded image)'
   }`;
 
+  if (lane === 'nsfw' && usableProvider(primary)) {
+    try {
+      assertLocalProvider(primary, lane, 'judge');
+    } catch (error) {
+      return { status: 'held', reason: error.message, primary: null, mediator: null };
+    }
+  }
   const first = usableProvider(primary) ? await callVision(primary, dataUrl, context) : null;
   if (!first || first.error) {
     return {
@@ -243,9 +281,17 @@ export async function judgeImage({ buffer, mime, prompt, lane }) {
     return { status: 'clear', reason: first.verdict.reason, primary: first, mediator: null };
   }
 
-  const second = usableProvider(mediator) && mediator.id !== primary.id
-    ? await callVision(mediator, dataUrl, `${context}. The first reviewer was unsure or flagged: ${first.verdict.reason}`)
-    : null;
+  let second = null;
+  if (usableProvider(mediator) && mediator.id !== primary.id) {
+    if (lane === 'nsfw') {
+      try {
+        assertLocalProvider(mediator, lane, 'judge');
+      } catch (error) {
+        return { status: 'held', reason: error.message, primary: first, mediator: null };
+      }
+    }
+    second = await callVision(mediator, dataUrl, `${context}. The first reviewer was unsure or flagged: ${first.verdict.reason}`);
+  }
 
   if (second && second.verdict.minors_suspected) {
     return {
@@ -299,7 +345,8 @@ async function persistAsset({ buffer, mime, name, source, prompt, lane, verdict 
     bytes: buffer.length,
     sha256: sha256(buffer).slice(0, 32),
     source,
-    prompt: prompt ? prompt.slice(0, 1200) : '',
+    prompt: lane === 'nsfw' ? '' : prompt ? prompt.slice(0, 1200) : '',
+    promptSha256: sha256(String(prompt || '')),
     lane,
     createdAt: new Date().toISOString(),
     verdict: {
@@ -351,18 +398,20 @@ async function persistAsset({ buffer, mime, name, source, prompt, lane, verdict 
     if (!Array.isArray(db.assets)) db.assets = [];
     db.assets.push(record);
   });
+  await appendAudit({ assetId: id, lane, prompt, verdict });
   return record;
 }
 
 export function publicAsset(record) {
   const clear = record.verdict?.status === 'clear';
+  const adult = record.lane === 'nsfw';
   return {
     id: record.id,
     name: record.name,
     mime: record.mime,
     bytes: record.bytes,
     source: record.source,
-    prompt: record.prompt ? record.prompt.slice(0, 300) : '',
+    ...(adult ? { promptSha256: record.promptSha256 || '' } : { prompt: record.prompt ? record.prompt.slice(0, 300) : '' }),
     lane: record.lane,
     createdAt: record.createdAt,
     status: record.verdict?.status || 'held',
@@ -443,8 +492,8 @@ function imageSettings() {
   const db = getDb();
   const image = (db.studio && db.studio.image) || {};
   return {
-    baseUrl: (image.baseUrl || 'https://api.x.ai/v1').replace(/\/+$/, ''),
-    model: image.model || 'grok-imagine-image-2.0',
+    baseUrl: (image.baseUrl || '').replace(/\/+$/, ''),
+    model: image.model || '',
     apiKey: image.apiKey || '',
   };
 }
@@ -453,16 +502,14 @@ export async function generateImage({ prompt, lane, aspectRatio }) {
   const blocked = guardImagePrompt(prompt);
   if (blocked) throw new AssetError(blocked, 422, 'CONTENT_GUARD');
   const settings = imageSettings();
-  if (!settings.apiKey) {
-    throw new AssetError(
-      'No image key is set. Add your xAI (Grok) key in Setup to generate images.',
-      409,
-      'NO_IMAGE_KEY',
-    );
+  assertLocalProvider({ baseUrl: settings.baseUrl }, lane, 'image');
+  if (!settings.baseUrl || !settings.model) {
+    throw new AssetError('No image provider is configured. Choose a local image service in Setup.', 409, 'NO_IMAGE_PROVIDER');
   }
-  if (!/\/images\/generations$/.test(settings.baseUrl)) {
-    // baseUrl is a root like https://api.x.ai/v1
+  if (!settings.apiKey && !isLoopbackUrl(settings.baseUrl)) {
+    throw new AssetError('No image key is set for the configured SFW image provider.', 409, 'NO_IMAGE_KEY');
   }
+  const negativePrompts = lane === 'nsfw' ? await readNegativePrompts() : [];
   let response;
   try {
     response = await fetch(`${settings.baseUrl}/images/generations`, {
@@ -475,6 +522,7 @@ export async function generateImage({ prompt, lane, aspectRatio }) {
         model: settings.model,
         prompt: prompt.slice(0, 2000),
         n: 1,
+        ...(negativePrompts.length ? { negative_prompt: negativePrompts.join(', ') } : {}),
         ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
       }),
       signal: AbortSignal.timeout(180000),
@@ -497,6 +545,7 @@ export async function generateImage({ prompt, lane, aspectRatio }) {
     throw new AssetError('Image endpoint returned non-JSON.', 502, 'IMAGE_PROVIDER');
   }
   const first = payload?.data?.[0] || {};
+  assertLocalImageResult(first, lane);
   let buffer = null;
   if (typeof first.b64_json === 'string') {
     buffer = Buffer.from(first.b64_json, 'base64');

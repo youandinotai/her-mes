@@ -104,6 +104,7 @@ run can't silently test pre-fix code.
 
 ```
 bash tests/run_e2e.sh test_save_fallback.py   # ~1s, no GPU - save contract + fallback
+bash tests/run_e2e.sh test_age_gate.py         # 21+ prompt/character gate patterns
 bash tests/run_e2e.sh test_generation_lock.py  # ~1s, no GPU - concurrent jobs serialize
 bash tests/run_e2e.sh e2e_studio_test.py       # ~72s - one real render, end to end
 bash tests/run_e2e.sh verify_fixes.py         # ~72s - age/bypass gates + LLM-down contract
@@ -174,7 +175,7 @@ For hot reload, run `npm run dev:api` and `npm run dev` in two terminals.
   files in-house and drives Blender for renders.
 - **Export:** each world downloads as a design brief (Markdown), full world JSON,
   or a GLB. JSON and text also import back into a world.
-- **Images:** Grok Imagine through the xAI API, then two vision judges.
+- **Images:** adult-lane generation and judging are loopback-only and fail closed when no local service is configured. Cloud image endpoints, cloud models, and remote adult result URLs are rejected before transmission. SFW image providers remain configurable.
 
 ## Studio node (Python + Blender)
 
@@ -202,14 +203,21 @@ export BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe
 - **Model setup:** run `ollama signin` on the studio node, then `ollama run
   minimax-m3:cloud` and `ollama run kimi-k3.1-pro:cloud` once. The app's presets
   point at `http://127.0.0.1:11434/v1`.
-- **Images:** set an xAI API key in Setup. The website sign-in cannot be used by
-  the API. The model defaults to `grok-imagine-image-2.0` at
-  `https://api.x.ai/v1`.
+- **Images:** configure a local image endpoint and model in Setup for the adult
+  lane. No adult image key or cloud endpoint is seeded. Local services may use
+  an empty key; a remote SFW provider still needs its own key. Adult generation
+  also reads optional negative prompts from `app/data/negative-prompts.json`
+  (copy `app/negative-prompts.example.json`). That file is gitignored, is never
+  printed or returned, and is sent only to the configured loopback image service.
 - **Judges:** the first-pass judge runs only when needed; a non-clear answer
-  wakes the stronger mediator, which can clear a false alarm. A possible minor
-  from either model is locked for human review, never cleared by a model. The app
-  prepares the record and alerts in text only; it never files a report and never
-  deletes evidence. Retention is 365 days.
+  wakes the stronger mediator, which can clear a false alarm. Adult judges must
+  be local HTTP loopback services with local (not `:cloud`) models; missing or
+  unreachable judges hold the asset. A possible minor from either model is
+  locked for human review, never cleared by a model. The app prepares the record
+  and alerts in text only; it never files a report and never deletes evidence.
+  Retention is 365 days. `app/data/audit.jsonl` is an append-only SHA-256
+  hash chain containing digests, rule codes and statuses, never raw adult prompts
+  or negative prompts.
 
 ## Hard rules (from SOUL.md)
 

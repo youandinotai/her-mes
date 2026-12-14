@@ -288,7 +288,7 @@ function freshDb() {
     studio: {
       judgePrimaryId: minimax,
       judgeMediatorId: kimi,
-      image: { baseUrl: 'https://api.x.ai/v1', model: 'grok-imagine-image-2.0', apiKey: '' },
+      image: { baseUrl: '', model: '', apiKey: '' },
     },
     assets: [],
   };
@@ -361,8 +361,8 @@ function migrate(db) {
     db.studio.judgeMediatorId = kimiNow.id;
     changed = true;
   }
-  if (!db.studio.image) {
-    db.studio.image = { baseUrl: 'https://api.x.ai/v1', model: 'grok-imagine-image-2.0', apiKey: '' };
+  if (!db.studio.image || (db.studio.image.baseUrl === 'https://api.x.ai/v1' && !db.studio.image.apiKey)) {
+    db.studio.image = { baseUrl: '', model: '', apiKey: '' };
     changed = true;
   }
   if (!db.activeProviderId) {
