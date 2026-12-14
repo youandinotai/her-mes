@@ -9,6 +9,7 @@ Video needs ffmpeg on the studio machine (first frame becomes the card image).
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -367,6 +368,94 @@ def _summary_md(name, kind, world, extra):
     return "\n".join(lines)
 
 
+def _archive_text(value, fallback="", limit=240):
+    if not isinstance(value, (str, int, float)):
+        return fallback
+    return str(value).strip()[:limit] or fallback
+
+
+def _archive_tags(value, kind):
+    if not isinstance(value, (list, tuple)):
+        return [kind]
+    tags = []
+    for item in value[:32]:
+        text = _archive_text(item, limit=48)
+        if text and text not in tags:
+            tags.append(text)
+    return tags or [kind]
+
+
+def _archive_lore(world, world_output):
+    entries = []
+    if not isinstance(world, dict):
+        return entries
+    for entry in (world.get("lore") or [])[:80]:
+        if not isinstance(entry, dict):
+            continue
+        entries.append({
+            "title": _archive_text(entry.get("title"), "Entry", 120),
+            "body": _archive_text(entry.get("body"), limit=6000),
+            "tags": _archive_tags(entry.get("tags"), "lore"),
+            "output": world_output,
+        })
+    return entries
+
+
+def _archive_cards(records, outputs):
+    cards = []
+    for record in (records or [])[:32]:
+        if not isinstance(record, dict):
+            continue
+        card = {}
+        for key in ("name", "description", "personality", "scenario", "first_mes", "mes_example"):
+            value = _archive_text(record.get(key), limit=2000)
+            if value:
+                card[key] = value
+        if card:
+            cards.append(card)
+    if not cards:
+        for output in outputs:
+            if output.get("kind") == "card":
+                cards.append({"name": output["name"], "output": output["name"]})
+    return cards
+
+
+def _archive_manifest(name, kind, title, stamp, outputs, world, options, card_records):
+    base = _slug(title)
+    world_output = next((item["name"] for item in outputs if item.get("kind") == "world"), None)
+    manifest = {
+        "schemaVersion": 1,
+        "source": _archive_text(options.get("source") or name, "local-input", 240),
+        "title": title,
+        "kind": kind,
+        "outputs": [
+            {
+                "name": item["name"],
+                "kind": item.get("kind"),
+                "mime": item.get("mime"),
+                "sizeBytes": len(item.get("bytes", b"")),
+                "sha256": hashlib.sha256(item.get("bytes", b"")).hexdigest(),
+            }
+            for item in outputs
+        ],
+        "provenance": _archive_text(options.get("provenance"), "local-converter", 240),
+        "license": _archive_text(options.get("license"), "unknown", 120),
+        "tags": _archive_tags(options.get("tags"), kind),
+        "lore": _archive_lore(world, world_output),
+        "cards": _archive_cards(card_records, outputs),
+        "relationships": {
+            "worldOutput": world_output,
+            "cardOutputs": [item["name"] for item in outputs if item.get("kind") == "card"],
+        },
+    }
+    return {
+        "name": "%s-archive-%s.json" % (base, stamp),
+        "bytes": json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+        "mime": "application/json",
+        "kind": "archive",
+    }
+
+
 def _ffmpeg_frame(data, name):
     if not FFMPEG:
         raise ConvertError(
@@ -402,6 +491,7 @@ def convert(name, mime, data, options=None):
     outputs = []
     notes = []
     world = None
+    card_records = []
 
     if kind == "unknown":
         raise ConvertError(
@@ -542,6 +632,12 @@ def convert(name, mime, data, options=None):
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise ConvertError("That JSON file could not be parsed.", 400)
         bundle = payload.get("bundle") if isinstance(payload, dict) else None
+        if isinstance(bundle, dict) and isinstance(bundle.get("cards"), list):
+            card_records = bundle["cards"]
+        elif isinstance(payload, dict) and isinstance(payload.get("cards"), list):
+            card_records = payload["cards"]
+        elif isinstance(payload, dict) and isinstance(payload.get("character"), dict):
+            card_records = [payload["character"]]
         raw_world = bundle.get("world") if isinstance(bundle, dict) else payload.get("world") if isinstance(payload, dict) else None
         world = {"title": title, "logline": "", "genre": "imported", "lane": "sfw", "designDoc": "", "lore": [], "objects": []}
         if isinstance(raw_world, dict):
@@ -572,4 +668,5 @@ def convert(name, mime, data, options=None):
         )
         notes.append("JSON became a clean world JSON and a Markdown brief.")
 
+    outputs.append(_archive_manifest(name, kind, title, stamp, outputs, world, options, card_records))
     return outputs, notes, world
