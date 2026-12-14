@@ -75,12 +75,12 @@ export const TOOLS = [
     function: {
       name: 'create_character',
       description:
-        'Add a character to the cast. Age is required and is checked: 21 or older in the adult lane, 18 or older in the safe lane.',
+        'Add a character to the cast. Age is required and is checked: every character must be 21 or older.',
       parameters: {
         type: 'object',
         properties: {
           name: { type: 'string' },
-          age: { type: 'integer', minimum: 18, maximum: 120 },
+          age: { type: 'integer', minimum: 21, maximum: 120 },
           role: { type: 'string' },
           summary: { type: 'string', description: 'Who they are and what they want, in two or three sentences.' },
           traits: { type: 'array', items: { type: 'string' } },
@@ -300,11 +300,8 @@ export async function executeTool(name, rawArgs, ctx) {
       const nameValue = text(args.name, 80);
       const age = Number(args.age);
       if (!nameValue) return { ok: false, summary: 'A character name is required.' };
-      if (!Number.isInteger(age) || age < 18 || age > 120) {
-        return { ok: false, summary: 'Age must be a whole number between 18 and 120.' };
-      }
-      if (lane === 'nsfw' && age < 21) {
-        return { ok: false, summary: 'Adult lane blocked: every character must be 21 or older.' };
+      if (!Number.isInteger(age) || age < 21 || age > 120) {
+        return { ok: false, summary: 'Every character must be 21 or older.' };
       }
       const character = {
         id: newId(),
@@ -490,6 +487,9 @@ export async function executeTool(name, rawArgs, ctx) {
     }
 
     case 'generate_image': {
+      if (!owner) {
+        return { ok: false, summary: 'Custom image prompts are admin-only. Use the Her tab presets.' };
+      }
       const prompt = text(args.prompt, 2000);
       if (!prompt) return { ok: false, summary: 'An image prompt is required.' };
       try {
@@ -601,7 +601,7 @@ function cleanHistory(messages) {
     .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }));
 }
 
-export async function runAgent({ provider, world, lane, messages, onStep }) {
+export async function runAgent({ provider, world, lane, messages, onStep, owner = false }) {
   const history = [
     { role: 'system', content: systemPrompt(world, lane) },
     ...cleanHistory(messages),

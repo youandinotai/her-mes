@@ -27,10 +27,11 @@ function sign(body) {
   return crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
 }
 
-export function createSession({ age, lane }) {
+export function createSession({ age, lane, admin }) {
   const payload = {
     age,
     lane: lane === 'nsfw' ? 'nsfw' : 'sfw',
+    admin: admin === true,
     iat: Date.now(),
     exp: Date.now() + TTL_MS,
   };
