@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneRig } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { Character, SceneObject } from '../types';
 
 type Props = {
@@ -42,6 +44,10 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
   const hostRef = useRef<HTMLDivElement>(null);
   const worldGroup = useRef<THREE.Group | null>(null);
   const meshById = useRef(new Map<string, THREE.Mesh>());
+  const characterById = useRef(new Map<string, THREE.Group>());
+  const assetRef = useRef<THREE.Group | null>(null);
+  const [characterAsset, setCharacterAsset] = useState<THREE.Group | null>(null);
+  const [sceneError, setSceneError] = useState<string | null>(null);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
 
@@ -59,7 +65,7 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
     } catch {
-      host.innerHTML = '<p class="canvas-fallback">This browser cannot show WebGL. The object list still works.</p>';
+      setSceneError('WebGL is unavailable. The object list and studio controls still work; no avatar preview is shown.');
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -120,6 +126,31 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     scene.add(group);
     worldGroup.current = group;
 
+    let cancelled = false;
+    new GLTFLoader().load(
+      '/api/studio/mannequin/lod1',
+      (gltf) => {
+        if (cancelled) {
+          disposeTree(gltf.scene);
+          return;
+        }
+        assetRef.current = gltf.scene;
+        setCharacterAsset(gltf.scene);
+      },
+      undefined,
+      () => {
+        if (!cancelled) {
+          setSceneError('The local rigged avatar could not be loaded. World objects and studio controls remain available.');
+        }
+      },
+    );
+
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      setSceneError('The 3D preview lost its WebGL context. Reload the preview to restore the local rigged avatars.');
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
     const clock = new THREE.Clock();
     let frame = 0;
     const animate = () => {
@@ -129,6 +160,9 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
         group.children.forEach((child, index) => {
           if (child.userData.bob) {
             child.position.y = child.userData.baseY + Math.sin(t * 0.9 + index * 1.7) * 0.035;
+          }
+          if (child.userData.character) {
+            child.rotation.y = child.userData.baseRotation + Math.sin(t * 0.45 + child.userData.phase) * 0.025;
           }
         });
       }
@@ -183,17 +217,22 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     renderer.domElement.addEventListener('pointermove', onPointerMove);
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(frame);
       observer.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
       disposeTree(scene);
+      if (assetRef.current) disposeTree(assetRef.current);
+      assetRef.current = null;
       renderer.dispose();
       renderer.domElement.remove();
       worldGroup.current = null;
       meshById.current.clear();
+      characterById.current.clear();
     };
     // The scene is built once; data updates are applied by the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -207,6 +246,7 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
       disposeTree(child);
     }
     meshById.current.clear();
+    characterById.current.clear();
 
     objects.forEach((object) => {
       const material = new THREE.MeshStandardMaterial({
@@ -220,59 +260,93 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
       mesh.position.set(object.position[0], object.position[1], object.position[2]);
       if (object.shape === 'plane') mesh.rotation.x = -Math.PI / 2;
       mesh.scale.setScalar(object.scale);
+      mesh.name = `Blockout object: ${object.name}`;
       mesh.userData.objectId = object.id;
+      mesh.userData.blockout = true;
       group.add(mesh);
       meshById.current.set(object.id, mesh);
     });
 
     const total = Math.max(characters.length, 1);
-    characters.forEach((character, index) => {
-      const angle = (index / total) * Math.PI * 2 - Math.PI / 2;
-      const radius = characters.length > 4 ? 4.1 : 3.3;
-      const figure = new THREE.Group();
-      figure.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
-      figure.userData.baseY = 0;
-      figure.userData.bob = true;
+    if (characterAsset) {
+      characters.forEach((character, index) => {
+        const angle = (index / total) * Math.PI * 2 - Math.PI / 2;
+        const radius = characters.length > 4 ? 4.1 : 3.3;
+        const figure = cloneRig(characterAsset) as THREE.Group;
+        const color = new THREE.Color(character.color);
+        figure.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+        figure.rotation.y = -angle + Math.PI / 2;
+        figure.name = `Rigged character: ${character.name}`;
+        figure.userData.objectId = character.id;
+        figure.userData.character = true;
+        figure.userData.baseY = 0;
+        figure.userData.baseRotation = figure.rotation.y;
+        figure.userData.phase = index * 1.7;
+        figure.userData.bob = true;
 
-      const color = new THREE.Color(character.color);
-      const body = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.26, 0.8, 6, 16),
-        new THREE.MeshStandardMaterial({
-          color,
-          roughness: 0.4,
-          metalness: 0.35,
-          emissive: color,
-          emissiveIntensity: 0.08,
-        }),
-      );
-      body.position.y = 0.95;
-      figure.add(body);
+        figure.traverse((node) => {
+          const mesh = node as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.geometry = mesh.geometry.clone();
+          const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const tinted = materials.map((material) => {
+            const next = material.clone();
+            const name = material.name.toLowerCase();
+            if (next instanceof THREE.MeshStandardMaterial && /coat|cyan|amber/.test(name)) {
+              next.color.lerp(color, name.includes('dark') ? 0.45 : 0.7);
+              next.emissive.copy(color);
+              next.emissiveIntensity = 0.04;
+            }
+            return next;
+          });
+          mesh.material = Array.isArray(mesh.material) ? tinted : tinted[0];
+        });
 
-      const head = new THREE.Mesh(
-        new THREE.SphereGeometry(0.23, 22, 16),
-        new THREE.MeshStandardMaterial({ color: 0xdedee6, roughness: 0.62, metalness: 0.1 }),
-      );
-      head.position.y = 1.66;
-      figure.add(head);
+        const base = new THREE.Mesh(
+          new THREE.TorusGeometry(0.4, 0.014, 10, 48),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 }),
+        );
+        base.rotation.x = -Math.PI / 2;
+        base.position.y = 0.02;
+        base.name = `Selection ring: ${character.name}`;
+        figure.add(base);
+        figure.userData.selectionRing = base;
 
-      const base = new THREE.Mesh(
-        new THREE.TorusGeometry(0.4, 0.014, 10, 48),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 }),
-      );
-      base.rotation.x = -Math.PI / 2;
-      base.position.y = 0.02;
-      figure.add(base);
-
-      group.add(figure);
-    });
-  }, [objects, characters]);
+        group.add(figure);
+        characterById.current.set(character.id, figure);
+      });
+    }
+  }, [objects, characters, characterAsset]);
 
   useEffect(() => {
     meshById.current.forEach((mesh, id) => {
       const material = mesh.material as THREE.MeshStandardMaterial;
       material.emissiveIntensity = id === selectedId ? 0.85 : 0.1;
     });
-  }, [selectedId, objects]);
+    characterById.current.forEach((figure, id) => {
+      const selected = id === selectedId;
+      const ring = figure.userData.selectionRing as THREE.Mesh | undefined;
+      if (ring) {
+        (ring.material as THREE.MeshBasicMaterial).opacity = selected ? 1 : 0.7;
+        ring.scale.setScalar(selected ? 1.18 : 1);
+      }
+      figure.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        materials.forEach((material) => {
+          if (material instanceof THREE.MeshStandardMaterial && material.emissiveIntensity > 0) {
+            material.emissiveIntensity = selected ? 0.16 : 0.04;
+          }
+        });
+      });
+    });
+  }, [selectedId, objects, characters, characterAsset]);
 
-  return <div className="scene-host" ref={hostRef} />;
+  const status = sceneError || (!characterAsset && characters.length > 0 ? 'Loading local rigged avatars…' : null);
+  return (
+    <div className="scene-host" ref={hostRef}>
+      {status && <p className="canvas-fallback scene-status" role="status">{status}</p>}
+    </div>
+  );
 }

@@ -1026,6 +1026,22 @@ button.chip {
   color: var(--ink-mute);
 }
 
+.scene-status {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  left: 16px;
+  z-index: 2;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(8, 8, 11, 0.92);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
 .scene-chips {
   position: absolute;
   top: 10px;

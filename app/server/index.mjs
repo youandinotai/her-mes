@@ -47,6 +47,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.HM_DATA_DIR || path.join(APP_ROOT, 'data');
 const HER_IMAGE_DIR = process.env.HM_HER_IMAGE_DIR || path.join(DATA_DIR, 'her-images');
+const MANNEQUIN_DIR = path.resolve(APP_ROOT, '..', 'studio_node', 'vendor', 'antigravity', 'mannequin');
+const MANNEQUIN_FILES = new Map([
+  ['lod0', 'mannequin-lod0.glb'],
+  ['lod1', 'mannequin-lod1.glb'],
+  ['lod2', 'mannequin-lod2.glb'],
+]);
 const PORT = Number(process.env.PORT || 3000);
 
 initAuth(DATA_DIR);
@@ -986,6 +992,20 @@ app.get('/api/status', (req, res) => {
     worlds: db.worlds.length,
     provider: provider ? { label: provider.label, model: provider.model } : null,
     minAge: MIN_AGE,
+  });
+});
+
+/* ---------- verified local mannequin assets ---------- */
+
+app.get('/api/studio/mannequin/:lod', adultOnly, (req, res) => {
+  const filename = MANNEQUIN_FILES.get(req.params.lod);
+  if (!filename) return fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
+  const file = path.join(MANNEQUIN_DIR, filename);
+  if (!fs.existsSync(file)) return fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.type('model/gltf-binary');
+  res.sendFile(file, (error) => {
+    if (error && !res.headersSent) fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
   });
 });
 

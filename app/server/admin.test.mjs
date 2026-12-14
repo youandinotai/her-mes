@@ -111,3 +111,20 @@ test('missing Her portraits return a controlled local 404 without disclosure', a
   assert.equal(result.text.includes('http://'), false);
   assert.equal(result.text.includes('https://'), false);
 });
+
+test('mannequin route serves only checked-in LOD assets', async () => {
+  const manifest = JSON.parse(await fs.readFile(path.join(APP_ROOT, '..', 'studio_node', 'vendor', 'antigravity', 'mannequin', 'manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.assets.map((asset) => asset.lod), [0, 1, 2]);
+  for (const lod of ['lod0', 'lod1', 'lod2']) {
+    const response = await fetch(`${base}/api/studio/mannequin/${lod}`, { headers: { Cookie: cookie } });
+    assert.equal(response.status, 200, `${lod} is served`);
+    assert.match(response.headers.get('content-type') || '', /model\/gltf-binary/);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assert.deepEqual([...bytes.slice(0, 4)], [0x67, 0x6c, 0x54, 0x46]);
+  }
+  for (const name of ['lod3', '../manifest.json', '..%2Fmanifest.json', 'manifest.json']) {
+    const result = await request(`/api/studio/mannequin/${name}`);
+    assert.equal(result.response.status, 404, `${name} is not served`);
+    assert.equal(result.text.includes(sentinel), false);
+  }
+});
