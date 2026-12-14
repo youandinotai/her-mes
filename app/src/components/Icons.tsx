@@ -22,6 +22,15 @@ export function OrbitIcon({ size = 24, className }: IconProps) {
   );
 }
 
+export function HeartIcon({ size = 24, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M12 20.2S4 15.6 4 9.7A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.7c0 5.9-8 10.5-8 10.5Z" />
+      <path d="M8.5 10.2h2l1-2 1.4 4 1.1-2h1.5" />
+    </svg>
+  );
+}
+
 export function BookIcon({ size = 24, className }: IconProps) {
   return (
     <svg {...base(size)} className={className}>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, Lane } from '../types';
+import type { Pet, PetMood } from '../pets';
 import { Markdown } from './Markdown';
+import { PetSprite } from './PetSprite';
 import { CheckIcon, SendIcon, SlidersIcon, SparkIcon, StopIcon, XIcon } from './Icons';
 
 type Props = {
@@ -9,12 +11,14 @@ type Props = {
   messages: ChatMessage[];
   busy: boolean;
   provider: { label: string; model: string } | null;
+  pet: Pet | null;
+  petMood: PetMood;
   onSend: (text: string) => void;
   onStop: () => void;
   onSettings: () => void;
 };
 
-export function AgentChat({ worldTitle, lane, messages, busy, provider, onSend, onStop, onSettings }: Props) {
+export function AgentChat({ worldTitle, lane, messages, busy, provider, pet, petMood, onSend, onStop, onSettings }: Props) {
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -54,9 +58,16 @@ export function AgentChat({ worldTitle, lane, messages, busy, provider, onSend, 
   return (
     <section className="panel chat-panel">
       <header className="panel-head">
-        <div>
-          <p className="eyebrow">Director of operations</p>
-          <h2>Her-Me&rsquo;s</h2>
+        <div className="chat-title">
+          {pet && (
+            <span className={`chat-pet ${busy ? 'talking' : petMood}`} aria-hidden="true">
+              <PetSprite pet={pet} state={busy ? 'talking' : petMood} size={44} />
+            </span>
+          )}
+          <div>
+            <p className="eyebrow">Director of operations</p>
+            <h2>Her-Me&rsquo;s</h2>
+          </div>
         </div>
         <button
           type="button"

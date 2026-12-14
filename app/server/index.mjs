@@ -13,7 +13,7 @@ import {
   serializeCookie,
 } from './auth.mjs';
 import { ProviderError, runAgent } from './agent.mjs';
-import { guardText } from './content.mjs';
+import { guardAgeText, guardText } from './content.mjs';
 import {
   convertFile,
   createStudioJob,
@@ -46,6 +46,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.HM_DATA_DIR || path.join(APP_ROOT, 'data');
+const HER_IMAGE_DIR = process.env.HM_HER_IMAGE_DIR || path.join(DATA_DIR, 'her-images');
 const PORT = Number(process.env.PORT || 3000);
 
 initAuth(DATA_DIR);
@@ -56,9 +57,20 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '50mb' }));
 
 const fail = (res, status, error, code) => res.status(status).json({ error, code });
+const OWNER_ALWAYS = process.env.HM_ADMIN === '1';
 
 function sessionOf(req) {
   return readSession(req);
+}
+
+function isLocal(req) {
+  const raw = req.socket?.remoteAddress || req.ip || '';
+  return raw === '127.0.0.1' || raw === '::1' || raw === '::ffff:127.0.0.1';
+}
+
+/** Owner access: local request, HM_ADMIN=1, or a session that already holds it. */
+function adminOf(req, session = sessionOf(req)) {
+  return OWNER_ALWAYS || session?.admin === true || isLocal(req);
 }
 
 function adultOnly(req, res, next) {
@@ -120,14 +132,25 @@ function publicProvider(p, activeId) {
 app.get('/api/me', (req, res) => {
   const session = sessionOf(req);
   if (!session || session.age < MIN_AGE) {
-    return res.json({ verified: false, age: null, lane: 'sfw', nsfwUnlocked: false, minAge: MIN_AGE });
+    return res.json({
+      verified: false,
+      age: null,
+      lane: 'sfw',
+      nsfwUnlocked: false,
+      minAge: MIN_AGE,
+      admin: false,
+      plan: 'preview',
+    });
   }
+  const admin = adminOf(req, session);
   res.json({
     verified: true,
     age: session.age,
     lane: session.lane === 'nsfw' ? 'nsfw' : 'sfw',
     nsfwUnlocked: true,
     minAge: MIN_AGE,
+    admin,
+    plan: admin ? 'admin' : 'preview',
   });
 });
 
@@ -139,20 +162,83 @@ app.post('/api/session', (req, res) => {
     return fail(res, 403, `You must be ${MIN_AGE} or older to use this studio.`, 'TOO_YOUNG');
   }
   const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
-  const cookie = serializeCookie(createSession({ age, lane }));
+  const adminKey = clean(req.body?.adminKey, 200);
+  const keyedOwner = Boolean(process.env.HM_ADMIN_KEY && adminKey && adminKey === process.env.HM_ADMIN_KEY);
+  const admin = OWNER_ALWAYS || isLocal(req) || keyedOwner;
+  if (keyedOwner) alertLine('owner admin key accepted at sign-in');
+  const cookie = serializeCookie(createSession({ age, lane, admin }));
   res.setHeader('Set-Cookie', cookie);
-  res.json({ verified: true, age, lane, nsfwUnlocked: true, minAge: MIN_AGE });
+  res.json({
+    verified: true,
+    age,
+    lane,
+    nsfwUnlocked: true,
+    minAge: MIN_AGE,
+    admin,
+    plan: admin ? 'admin' : 'preview',
+  });
 });
 
 app.post('/api/lane', adultOnly, (req, res) => {
   const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
-  res.setHeader('Set-Cookie', serializeCookie(createSession({ age: req.session.age, lane })));
-  res.json({ verified: true, age: req.session.age, lane, nsfwUnlocked: true, minAge: MIN_AGE });
+  const admin = adminOf(req, req.session);
+  res.setHeader('Set-Cookie', serializeCookie(createSession({ age: req.session.age, lane, admin })));
+  res.json({
+    verified: true,
+    age: req.session.age,
+    lane,
+    nsfwUnlocked: true,
+    minAge: MIN_AGE,
+    admin,
+    plan: admin ? 'admin' : 'preview',
+  });
+});
+
+app.post('/api/admin/unlock', adultOnly, (req, res) => {
+  const expected = process.env.HM_ADMIN_KEY;
+  if (!expected) {
+    return fail(
+      res,
+      409,
+      'No owner key is set. Start the server with HM_ADMIN=1, or set HM_ADMIN_KEY.',
+      'NO_ADMIN_KEY',
+    );
+  }
+  if (clean(req.body?.key, 200) !== expected) {
+    alertLine('owner admin unlock refused: wrong key');
+    return fail(res, 403, 'That owner key is not correct.', 'BAD_ADMIN_KEY');
+  }
+  const admin = true;
+  res.setHeader(
+    'Set-Cookie',
+    serializeCookie(createSession({ age: req.session.age, lane: req.session.lane, admin })),
+  );
+  alertLine('owner admin unlock accepted');
+  res.json({ admin, plan: 'admin' });
 });
 
 app.post('/api/logout', (req, res) => {
   res.setHeader('Set-Cookie', clearCookie());
   res.json({ ok: true });
+});
+
+/* ---------- Her preset images ---------- */
+
+const HER_IMAGE_NAME = /^(look|nsfw|story)-[a-z0-9-]+\.(jpg|jpeg|png|webp)$/;
+
+app.get('/api/her-images/:file', adultOnly, (req, res) => {
+  const file = path.basename(req.params.file || '');
+  if (!HER_IMAGE_NAME.test(file)) return fail(res, 404, 'Image not found.', 'NOT_FOUND');
+  if (file.startsWith('nsfw-') && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'This image is in the adult lane. Switch lane to open it.', 'LANE_LOCKED');
+  }
+  const root = path.resolve(HER_IMAGE_DIR);
+  const full = path.resolve(root, file);
+  if (!full.startsWith(root + path.sep) || !fs.existsSync(full)) {
+    return fail(res, 404, 'Image not found.', 'NOT_FOUND');
+  }
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.sendFile(full);
 });
 
 /* ---------- worlds ---------- */
@@ -168,11 +254,18 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
   if (lane === 'nsfw' && laneOf(req) !== 'nsfw') {
     return fail(res, 403, 'Switch to the adult lane before you create an adult world.', 'LANE_LOCKED');
   }
+  const logline = clean(req.body?.logline, 600);
+  const genre = clean(req.body?.genre, 80);
+  const blocked = guardText(`${title} ${logline} ${genre}`, lane) || guardAgeText(`${title} ${logline} ${genre}`);
+  if (blocked) {
+    alertLine('content guard refused a world create');
+    return fail(res, 422, blocked, 'CONTENT_GUARD');
+  }
   const world = {
     id: newId(),
     title,
-    logline: clean(req.body?.logline, 600),
-    genre: clean(req.body?.genre, 80),
+    logline,
+    genre,
     lane,
     designDoc: '',
     createdAt: new Date().toISOString(),
@@ -210,12 +303,16 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
     newWorld.genre = clean(bundle.world.genre, 80);
     newWorld.lane = lane;
     newWorld.designDoc = typeof bundle.world.designDoc === 'string' ? bundle.world.designDoc.slice(0, 60000) : '';
+    const worldBlocked =
+      guardText(`${newWorld.title} ${newWorld.logline} ${newWorld.genre}`, lane) ||
+      guardAgeText(`${newWorld.title} ${newWorld.logline} ${newWorld.genre}`);
+    if (worldBlocked) return fail(res, 422, worldBlocked, 'CONTENT_GUARD');
 
     for (const entry of (Array.isArray(bundle.lore) ? bundle.lore : []).slice(0, 200)) {
       const title = clean(entry?.title, 120);
       const body = clean(entry?.body, 6000);
       if (!title || !body) continue;
-      const blocked = guardText(`${title} ${body}`, lane);
+      const blocked = guardText(`${title} ${body}`, lane) || guardAgeText(`${title} ${body}`);
       if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
       lore.push({
         id: newId(),
@@ -234,7 +331,7 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
       if (lane === 'nsfw' && age < 21) {
         return fail(res, 422, 'Adult world import refused: every character must be 21 or older.', 'AGE_RULE');
       }
-      const blocked = guardText(`${name} ${character.summary || ''}`, lane);
+      const blocked = guardText(`${name} ${character.summary || ''}`, lane) || guardAgeText(`${name} ${character.summary || ''}`);
       if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
       characters.push({
         id: newId(),
@@ -300,7 +397,7 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
       const body = block.replace(/^#{1,4}\s+.+$/m, '').trim() || block;
       const entryTitle = (rawTitle || 'Note').replace(/^[-*\d.\s]+/, '').slice(0, 110);
       if (!entryTitle) continue;
-      const blocked = guardText(`${entryTitle} ${body}`, sessionLane);
+      const blocked = guardText(`${entryTitle} ${body}`, sessionLane) || guardAgeText(`${entryTitle} ${body}`);
       if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
       lore.push({
         id: newId(),
@@ -375,7 +472,7 @@ function entityRoute(key, make) {
     if (!world) return;
     const built = make(req.body || {}, world);
     if (built.error) return fail(res, built.status || 400, built.error, built.code);
-    const blocked = guardText(JSON.stringify(built.value), laneOf(req));
+    const blocked = guardText(JSON.stringify(built.value), laneOf(req)) || guardAgeText(JSON.stringify(built.value));
     if (blocked) {
       alertLine(`adult-lane content guard refused a ${key} write`);
       return fail(res, 422, blocked, 'CONTENT_GUARD');
@@ -395,7 +492,7 @@ function entityRoute(key, make) {
     if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
     const built = make({ ...item, ...req.body }, world, item);
     if (built.error) return fail(res, built.status || 400, built.error, built.code);
-    const blocked = guardText(JSON.stringify(built.value), laneOf(req));
+    const blocked = guardText(JSON.stringify(built.value), laneOf(req)) || guardAgeText(JSON.stringify(built.value));
     if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
     Object.assign(item, built.value);
     world.updatedAt = new Date().toISOString();
@@ -622,7 +719,7 @@ app.post('/api/chat', adultOnly, async (req, res) => {
 
   const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
   const lastUser = [...messages].reverse().find((m) => m?.role === 'user');
-  const blocked = guardText(lastUser?.content, laneOf(req));
+  const blocked = guardText(lastUser?.content, laneOf(req)) || guardAgeText(lastUser?.content);
   if (blocked) {
     alertLine('adult-lane content guard refused a chat prompt');
     return fail(res, 422, blocked, 'CONTENT_GUARD');
@@ -828,9 +925,15 @@ app.post('/api/images/generate', adultOnly, async (req, res) => {
   const world = worldById(req.body?.worldId);
   if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');
   if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
+  if (!adminOf(req) && !clean(req.body?.presetId, 80)) {
+    return fail(res, 403, 'Custom image prompts are admin-only. Pick a preset.', 'ADMIN_ONLY');
+  }
+  const prompt = clean(req.body?.prompt, 2000);
+  const ageBlocked = guardAgeText(prompt);
+  if (ageBlocked) return fail(res, 422, ageBlocked, 'AGE_RULE');
   try {
     const asset = await generateImage({
-      prompt: clean(req.body?.prompt, 2000),
+      prompt,
       lane: laneOf(req),
       aspectRatio: clean(req.body?.aspectRatio, 12),
     });
@@ -874,4 +977,5 @@ app.use((req, res) => fail(res, 404, 'Not found.', 'NOT_FOUND'));
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Her-Me's Studio on http://0.0.0.0:${PORT}  (data: ${DATA_DIR})`);
+  if (OWNER_ALWAYS) console.log('Owner admin mode: every paid feature is unlocked for every verified session.');
 });

@@ -2720,3 +2720,265 @@ label.btn.disabled {
     opacity: 0.7;
   }
 }
+
+/* ---------- solar carbon: one accent, outline light, moving header ---------- */
+/* Josh, 2026-12-14: all colour off except the sun; carbon ground; only the
+   outlines of buttons and tabs glow; the header and menu move. */
+
+:root {
+  --bg: #0a0b0d;
+  --ink: #f4f1ea;
+  --ink-dim: #c9cbce;
+  --ink-mute: #9da3aa;
+  --line: rgba(244, 241, 234, 0.1);
+  --line-strong: rgba(244, 241, 234, 0.18);
+  --panel: linear-gradient(160deg, rgba(21, 22, 26, 0.82), rgba(10, 11, 13, 0.92));
+  --accent: #ffd21e;
+  --accent-ink: #0a0b0d;
+  --danger: #ff6b6b;
+  --radius: 14px;
+}
+
+[data-lane='nsfw'] {
+  --accent: #ffd21e;
+  --accent-ink: #0a0b0d;
+}
+
+body {
+  background: #08090b;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+  color: #0a0b0d;
+}
+
+.backdrop {
+  background-color: #08090b;
+  background-image:
+    radial-gradient(1000px 680px at 78% -10%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%),
+    radial-gradient(760px 520px at 2% 104%, rgba(244, 241, 234, 0.035), transparent 72%),
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.035) 0 1px, rgba(0, 0, 0, 0) 1px 3px),
+    repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.62) 0 1px, rgba(255, 255, 255, 0.02) 1px 3px),
+    linear-gradient(180deg, #101115, #07080a 64%);
+  background-size: auto, auto, 3px 3px, 3px 3px, auto;
+  animation: weave 36s linear infinite;
+}
+
+.backdrop::after {
+  content: '';
+  position: absolute;
+  inset: -12%;
+  background: radial-gradient(38% 30% at 76% 0%, rgba(255, 210, 30, 0.1), transparent 70%);
+  opacity: 0.6;
+  animation: sun-glint 22s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+@keyframes weave {
+  to {
+    background-position: 0 0, 0 0, 60px 60px, -60px 60px, 0 0;
+  }
+}
+
+@keyframes sun-glint {
+  from {
+    transform: translate3d(-3%, -2%, 0) scale(1);
+    opacity: 0.5;
+  }
+  to {
+    transform: translate3d(3%, 2%, 0) scale(1.08);
+    opacity: 0.8;
+  }
+}
+
+.panel {
+  border-color: var(--line);
+  box-shadow:
+    0 30px 70px -46px rgba(0, 0, 0, 0.98),
+    inset 0 1px 0 rgba(244, 241, 234, 0.05);
+}
+
+.topbar {
+  position: relative;
+  overflow: hidden;
+  border-color: var(--line);
+  background: linear-gradient(160deg, rgba(18, 19, 23, 0.8), rgba(10, 11, 13, 0.88));
+}
+
+.topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 34%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  box-shadow: 0 0 14px var(--accent);
+  opacity: 0.8;
+  animation: header-scan 7.5s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes header-scan {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(420%);
+  }
+}
+
+.brand-mark {
+  box-shadow: 0 0 26px -7px var(--accent);
+}
+
+.brand-mark::after {
+  box-shadow: 0 0 12px var(--accent);
+}
+
+.btn {
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  background: rgba(8, 9, 11, 0.62);
+  box-shadow: inset 0 1px 0 rgba(244, 241, 234, 0.04);
+}
+
+.btn:hover {
+  background: rgba(244, 241, 234, 0.035);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent),
+    0 0 20px -10px var(--accent),
+    inset 0 1px 0 rgba(244, 241, 234, 0.05);
+}
+
+.btn.primary {
+  background: rgba(255, 210, 30, 0.06);
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  color: var(--accent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
+    0 0 24px -12px var(--accent),
+    inset 0 0 20px -16px var(--accent);
+}
+
+.btn.primary:hover {
+  filter: none;
+  background: rgba(255, 210, 30, 0.11);
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent),
+    0 0 30px -10px var(--accent),
+    inset 0 0 22px -14px var(--accent);
+}
+
+.btn.primary:disabled,
+.btn:disabled {
+  opacity: 0.4;
+  filter: none;
+  box-shadow: none;
+}
+
+.btn.ghost {
+  background: rgba(8, 9, 11, 0.34);
+}
+
+.btn.danger-ghost {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+  background: rgba(255, 107, 107, 0.05);
+}
+
+.btn.danger-ghost:hover {
+  border-color: color-mix(in srgb, var(--danger) 72%, transparent);
+  background: rgba(255, 107, 107, 0.1);
+  box-shadow: 0 0 18px -10px var(--danger);
+}
+
+.btn.stop {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background: rgba(255, 107, 107, 0.06);
+}
+
+.lane-switch button.on {
+  background: transparent;
+  color: var(--accent);
+  box-shadow:
+    inset 0 -2px 0 var(--accent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent),
+    0 0 16px -9px var(--accent);
+}
+
+.rail-btn.on {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow:
+    inset 2px 0 0 var(--accent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent),
+    0 0 18px -10px var(--accent);
+}
+
+.rail-btn.on svg {
+  color: var(--accent);
+}
+
+.chip.on,
+.node-chip.on {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  color: var(--ink);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent),
+    0 0 16px -9px var(--accent);
+}
+
+.chip.on span,
+.node-chip.on span {
+  color: var(--ink-dim);
+}
+
+.status-pill.active {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--accent) 58%, transparent);
+  color: var(--accent);
+  box-shadow: 0 0 14px -8px var(--accent);
+}
+
+.provider.active {
+  background: rgba(255, 210, 30, 0.035);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.statusbar {
+  border-color: color-mix(in srgb, var(--ink) 10%, transparent);
+  background: rgba(8, 9, 11, 0.78);
+}
+
+.dot.live,
+.model-chip.live .dot {
+  background: var(--accent);
+  box-shadow: 0 0 9px var(--accent);
+}
+
+@media (max-width: 860px) {
+  .rail-btn.on {
+    box-shadow:
+      inset 0 -2px 0 var(--accent),
+      inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent),
+      0 0 18px -10px var(--accent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topbar::after,
+  .backdrop::after {
+    animation: none !important;
+  }
+
+  .topbar::after {
+    opacity: 0.5;
+  }
+}

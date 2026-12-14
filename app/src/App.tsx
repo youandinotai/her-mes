@@ -5,16 +5,30 @@ import type { Bundle, ChatMessage, Lane, Me, Provider, Tab, World } from './type
 import { AgeGate } from './components/AgeGate';
 import { AgentChat } from './components/AgentChat';
 import { GameLab } from './components/GameLab';
+import { HerPanel } from './components/HerPanel';
 import { NodePanel } from './components/NodePanel';
+import { PetOverlay } from './components/PetOverlay';
 import { Scene3D } from './components/Scene3D';
 import { SettingsPanel } from './components/SettingsPanel';
+import type { SettingsView } from './components/SettingsPanel';
 import { WorldBook } from './components/WorldBook';
-import { BookIcon, CubeIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
+import { BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
+import { DEFAULT_PET, petById } from './pets';
+import type { PetConfig, PetMood } from './pets';
 
-const EMPTY_ME: Me = { verified: false, age: null, lane: 'sfw', nsfwUnlocked: false, minAge: 21 };
+const EMPTY_ME: Me = {
+  verified: false,
+  age: null,
+  lane: 'sfw',
+  nsfwUnlocked: false,
+  minAge: 21,
+  admin: false,
+  plan: 'preview',
+};
 
 const TABS: Array<{ id: Tab; label: string; Icon: ComponentType<{ size?: number }> }> = [
   { id: 'studio', label: 'Studio', Icon: OrbitIcon },
+  { id: 'her', label: 'Her', Icon: HeartIcon },
   { id: 'world', label: 'World', Icon: BookIcon },
   { id: 'game', label: 'Game', Icon: CubeIcon },
   { id: 'node', label: 'Node', Icon: ServerIcon },
@@ -44,6 +58,19 @@ function stamp() {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function loadPetState(): { config: PetConfig; saved: boolean } {
+  try {
+    const raw = localStorage.getItem('hm_pet');
+    if (!raw) return { config: DEFAULT_PET, saved: false };
+    return {
+      config: { ...DEFAULT_PET, ...(JSON.parse(raw) as Partial<PetConfig>) },
+      saved: true,
+    };
+  } catch {
+    return { config: DEFAULT_PET, saved: false };
+  }
+}
+
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [worlds, setWorlds] = useState<World[]>([]);
@@ -57,6 +84,11 @@ export default function App() {
   const [showNew, setShowNew] = useState(false);
   const [newWorld, setNewWorld] = useState({ title: '', genre: '', logline: '', lane: 'sfw' as Lane });
   const [clock, setClock] = useState(stamp);
+  const [settingsView, setSettingsView] = useState<SettingsView>('harness');
+  const initialPet = useRef(loadPetState());
+  const [pet, setPet] = useState<PetConfig>(initialPet.current.config);
+  const [petMood, setPetMood] = useState<PetMood>('idle');
+  const wasBusyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const notify = useCallback((message: string) => setNotice(message), []);
@@ -137,6 +169,48 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (!me?.verified || !me.admin || initialPet.current.saved) return;
+    setPet((prev) => ({ ...prev, enabled: true }));
+  }, [me?.verified, me?.admin]);
+
+  useEffect(() => {
+    if (!me?.verified) return;
+    try {
+      localStorage.setItem('hm_pet', JSON.stringify(pet));
+    } catch {
+      /* the pet still runs for this session */
+    }
+  }, [pet, me?.verified]);
+
+  useEffect(() => {
+    if (!me?.admin || !pet.react) {
+      wasBusyRef.current = false;
+      setPetMood('idle');
+      return;
+    }
+    if (busy) {
+      wasBusyRef.current = true;
+      setPetMood('working');
+      return;
+    }
+    if (!wasBusyRef.current) return;
+    wasBusyRef.current = false;
+    const last = messages[messages.length - 1];
+    if (last?.error) {
+      setPetMood('sad');
+      const sadTimer = setTimeout(() => setPetMood('idle'), 4800);
+      return () => clearTimeout(sadTimer);
+    }
+    setPetMood('talking');
+    const talkTimer = setTimeout(() => setPetMood('happy'), 2200);
+    const restTimer = setTimeout(() => setPetMood('idle'), 5600);
+    return () => {
+      clearTimeout(talkTimer);
+      clearTimeout(restTimer);
+    };
+  }, [busy, messages, me?.admin, pet.react]);
+
   const switchLane = async (lane: Lane) => {
     if (!me || lane === me.lane) return;
     try {
@@ -216,6 +290,37 @@ export default function App() {
     }
   };
 
+  const openPetSettings = useCallback(() => {
+    setSettingsView('pet');
+    setTab('settings');
+  }, []);
+
+  const startStory = async (story: { title: string; logline: string; genre: string; lane: Lane; look?: string }) => {
+    if (story.lane === 'nsfw' && me?.lane !== 'nsfw') {
+      notify('Switch to the 21+ lane before you start an adult story.');
+      return;
+    }
+    const logline = story.look
+      ? `${story.logline}\n\nHer look: ${story.look}`.slice(0, 600)
+      : story.logline;
+    try {
+      const result = await api.createWorld({
+        title: story.title,
+        logline,
+        genre: story.genre,
+        lane: story.lane,
+      });
+      setWorlds((prev) => [result.world, ...prev]);
+      applyBundle(result.bundle);
+      setMessages([]);
+      setSelectedId(null);
+      setTab('studio');
+      notify(`“${story.title}” is open. The preset brief is in the world.`);
+    } catch (error) {
+      handleError(error);
+    }
+  };
+
   const importWorld = (next: Bundle) => {
     setWorlds((prev) => [next.world, ...prev]);
     applyBundle(next);
@@ -261,7 +366,7 @@ export default function App() {
   }
 
   const activeProvider = providers.find((provider) => provider.active) || null;
-  const accent = me.lane === 'nsfw' ? '#ff5470' : '#57c5b6';
+  const accent = '#FFD21E';
 
   return (
     <div className="shell" data-lane={me.lane}>
@@ -325,6 +430,11 @@ export default function App() {
         <span className="age-chip" title="Age verified">
           {me.age} · verified
         </span>
+        {me.admin && (
+          <span className="admin-chip" title="Owner access: every feature is unlocked">
+            ADMIN
+          </span>
+        )}
       </header>
 
       <div className="body">
@@ -344,7 +454,7 @@ export default function App() {
         </nav>
 
         <main className="main">
-          {!bundle && tab !== 'settings' ? (
+          {!bundle && tab !== 'settings' && tab !== 'her' ? (
             <div className="page-scroll">
               <section className="panel empty-world">
                 <p className="eyebrow">Nothing open</p>
@@ -368,6 +478,10 @@ export default function App() {
             </div>
           ) : null}
 
+          {tab === 'her' && (
+            <HerPanel me={me} notify={notify} onStartStory={(story) => void startStory(story)} />
+          )}
+
           {bundle && tab === 'studio' && (
             <div className="studio-grid">
               <AgentChat
@@ -376,6 +490,8 @@ export default function App() {
                 messages={messages}
                 busy={busy}
                 provider={activeProvider ? { label: activeProvider.label, model: activeProvider.model } : null}
+                pet={me.admin && pet.voiceProxy && pet.enabled ? petById(pet.id) : null}
+                petMood={petMood}
                 onSend={(text) => void handleSend(text)}
                 onStop={() => abortRef.current?.abort()}
                 onSettings={() => setTab('settings')}
@@ -476,6 +592,10 @@ export default function App() {
             <SettingsPanel
               me={me}
               providers={providers}
+              pet={pet}
+              onPet={setPet}
+              view={settingsView}
+              onView={setSettingsView}
               onRefresh={refreshProviders}
               onLane={switchLane}
               onLogout={logout}
@@ -500,6 +620,10 @@ export default function App() {
         </span>
         <span className="status-item status-time">{clock}</span>
       </footer>
+
+      {me.admin && tab !== 'her' && !(tab === 'settings' && settingsView === 'pet') && (
+        <PetOverlay config={pet} mood={petMood} onOpen={openPetSettings} />
+      )}
 
       {notice && (
         <div className="toast panel" role="status">
