@@ -5,6 +5,7 @@ Uses synthetic bytes and an isolated artifact root; no real media or prompts.
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from http.client import RemoteDisconnected
 import importlib
 import json
@@ -211,6 +212,68 @@ class ArtifactReleaseTests(unittest.TestCase):
         result = json.loads(body)
         self.assertEqual(result["input"]["kind"], "video")
         self.assertTrue(any(output["kind"] == "image" and output["name"].endswith(".png") for output in result["outputs"]))
+
+    def real_text_conversion(self, options=None):
+        server.converter.convert = self.old_convert
+        status, body = self.request(
+            "POST",
+            "/convert",
+            {
+                "name": "field-notes.txt",
+                "mime": "text/plain",
+                "dataBase64": base64.b64encode(b"Owner supplied field notes").decode(),
+                "lane": "sfw",
+                "options": options or {"title": "Archive integration"},
+            },
+        )
+        self.assertEqual(status, 201, body)
+        result = json.loads(body)
+        archive = next(output for output in result["outputs"] if output["kind"] == "archive")
+        status, raw = self.request("GET", f"/pending/{archive['name']}")
+        self.assertEqual(status, 200, raw)
+        return result, json.loads(raw)
+
+    def test_archive_references_resolve_to_pending_and_released_storage(self):
+        result, manifest = self.real_text_conversion()
+        stored = {output["name"] for output in result["outputs"]}
+        self.assertTrue(manifest["outputs"])
+        for output in manifest["outputs"]:
+            self.assertIn(output["name"], stored)
+            status, raw = self.request("GET", f"/pending/{output['name']}")
+            self.assertEqual(status, 200, output["name"])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), output["sha256"])
+            self.assertEqual(len(raw), output["sizeBytes"])
+        for entry in manifest["lore"] + manifest["cards"]:
+            if entry.get("output") is not None:
+                self.assertIn(entry["output"], stored)
+        relationships = manifest["relationships"]
+        self.assertIn(relationships["worldOutput"], stored)
+        for name in relationships["cardOutputs"]:
+            self.assertIn(name, stored)
+        names = [output["name"] for output in result["outputs"]]
+        status, body = self.request("POST", "/release", {"names": names})
+        self.assertEqual(status, 200, body)
+        for output in manifest["outputs"]:
+            status, raw = self.request("GET", f"/files/{output['name']}")
+            self.assertEqual(status, 200, output["name"])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), output["sha256"])
+
+    def test_http_archive_receives_metadata_but_not_private_options(self):
+        private = "PRIVATE_NEGATIVE_SENTINEL"
+        result, manifest = self.real_text_conversion({
+            "title": "Metadata integration",
+            "provenance": "Owner notebook",
+            "license": "CC0-1.0",
+            "tags": ["field-notes", "local"],
+            "negative_prompt": private,
+            "python": "PRIVATE_UNEXPECTED_OPTION",
+        })
+        self.assertEqual(manifest["provenance"], "Owner notebook")
+        self.assertEqual(manifest["license"], "CC0-1.0")
+        self.assertEqual(manifest["tags"], ["field-notes", "local"])
+        serialized = json.dumps(manifest)
+        self.assertNotIn(private, serialized)
+        self.assertNotIn("PRIVATE_UNEXPECTED_OPTION", serialized)
 
     def test_move_failure_rolls_back_the_whole_release(self):
         outputs = self.convert("clear")

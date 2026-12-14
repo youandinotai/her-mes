@@ -94,7 +94,12 @@ export async function createStudioJob({ kind, world, options = {}, ageVerified =
   return data.job;
 }
 
-export async function convertFile({ name, mime, dataBase64, title, lane }) {
+export async function convertFile({ name, mime, dataBase64, title, provenance, license, tags, lane }) {
+  const options = {};
+  if (title) options.title = title;
+  if (provenance) options.provenance = provenance;
+  if (license) options.license = license;
+  if (Array.isArray(tags) && tags.length) options.tags = tags;
   return call('/convert', {
     method: 'POST',
     body: {
@@ -102,7 +107,7 @@ export async function convertFile({ name, mime, dataBase64, title, lane }) {
       mime,
       dataBase64,
       lane: lane === 'nsfw' ? 'nsfw' : 'sfw',
-      options: title ? { title } : {},
+      options,
     },
     timeout: 300000,
     lane,

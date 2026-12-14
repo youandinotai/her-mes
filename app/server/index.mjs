@@ -893,6 +893,11 @@ app.post('/api/convert', adultOnly, async (req, res) => {
   const name = clean(req.body?.name, 200) || 'file';
   const mime = clean(req.body?.mime, 120);
   const title = clean(req.body?.title, 120);
+  const provenance = clean(req.body?.provenance, 240);
+  const license = clean(req.body?.license, 120);
+  const tags = Array.isArray(req.body?.tags)
+    ? req.body.tags.map((tag) => clean(tag, 48)).filter(Boolean).slice(0, 32)
+    : [];
   const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
   if (!dataBase64) return fail(res, 400, 'Send the file as dataBase64.', 'NO_FILE');
   if (dataBase64.length > 48 * 1024 * 1024) {
@@ -900,7 +905,7 @@ app.post('/api/convert', adultOnly, async (req, res) => {
   }
   const lane = laneOf(req);
   try {
-    const result = await convertFile({ name, mime, dataBase64, title, lane });
+    const result = await convertFile({ name, mime, dataBase64, title, provenance, license, tags, lane });
     const outputs = Array.isArray(result.outputs) ? result.outputs : [];
     if (!outputs.length) return fail(res, 422, 'The converter produced no outputs.', 'OUTPUT_MISSING');
     const inputKind = result.input?.kind;

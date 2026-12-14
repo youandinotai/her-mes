@@ -113,6 +113,14 @@ export const api = {
     }>('/api/assets'),
   uploadAsset: (body: { name: string; mime: string; dataBase64: string }) =>
     request<{ asset: StudioAsset }>('/api/assets/upload', post(body)),
-  convertFile: (body: { name: string; mime: string; dataBase64: string; title?: string }) =>
+  convertFile: (body: {
+    name: string;
+    mime: string;
+    dataBase64: string;
+    title?: string;
+    provenance?: string;
+    license?: string;
+    tags?: string[];
+  }) =>
     request<ConvertResult>('/api/convert', post(body)),
 };

@@ -24,6 +24,14 @@ class BlenderBridgeTests(unittest.TestCase):
     def bridge(self):
         return blender_mcp.BlenderBridge(output_root=self.root, executable="fake-blender")
 
+    @staticmethod
+    def completed(command, **kwargs):
+        spec = Path(command[-2])
+        out = Path(command[-1])
+        json.loads(spec.read_text(encoding="utf-8"))
+        (out / "scene.glb").write_bytes(b"glTF-test")
+        return subprocess.CompletedProcess(command, 0, "STUDIO_RESULT {}", "")
+
     def test_status_does_not_launch_blender(self):
         with mock.patch.object(blender_mcp.subprocess, "run") as run:
             status = self.bridge().status()
@@ -72,6 +80,70 @@ class BlenderBridgeTests(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertNotIn("nsfw", result["error"].lower())
                 run.assert_not_called()
+
+    def test_malformed_and_oversized_worlds_never_launch_blender(self):
+        deep = {}
+        cursor = deep
+        for _ in range(12):
+            cursor["nested"] = {}
+            cursor = cursor["nested"]
+        cases = [
+            {"designDoc": "x" * (300 * 1024)},
+            deep,
+            {"objects": [{} for _ in range(65)]},
+            {"objects": [{"position": "0,0,0"}]},
+            {"objects": [{"shape": "capsule"}]},
+            {"objects": [{"scale": float("nan")}]},
+            {"objects": [{"scale": 10 ** 1000}]},
+            {"objects": [{"name": "x" * 2000}]},
+            {"characters": {}},
+            {"accent": 123},
+            {"accent": "zzzzzz"},
+            {"objects": [{"color": "zzzzzz"}]},
+            {"characters": [{"color": "zzzzzz"}]},
+        ]
+        for world in cases:
+            with self.subTest(world=str(world)[:120]):
+                with mock.patch.object(blender_mcp.subprocess, "run") as launch:
+                    result = self.bridge().render(world, {"kind": "render_still"})
+                self.assertFalse(result["ok"])
+                self.assertIn("error", result)
+                launch.assert_not_called()
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_valid_existing_world_payload_still_launches(self):
+        world = {
+            "id": "world-1", "title": "Existing world", "lane": "sfw", "accent": "#57c5b6",
+            "objects": [{
+                "id": "object-1", "worldId": "world-1", "name": "Relay",
+                "shape": "cylinder", "color": "#57c5b6",
+                "position": [1, 2, 3], "rotation": [0, 0, 0], "scale": 1,
+                "note": "Existing metadata", "createdAt": "2026-01-01T00:00:00Z",
+            }],
+            "characters": [{
+                "id": "character-1", "worldId": "world-1", "name": "Gemini",
+                "age": 30, "role": "Architect", "summary": "Local test double",
+                "traits": ["careful"], "color": "#57c5b6",
+                "createdAt": "2026-01-01T00:00:00Z", "lod": 1,
+            }],
+        }
+        captured = {}
+        def fake_run(command, **kwargs):
+            captured.update(json.loads(Path(command[-2]).read_text(encoding="utf-8")))
+            return self.completed(command, **kwargs)
+        with mock.patch.object(blender_mcp.subprocess, "run", side_effect=fake_run):
+            result = self.bridge().render(world, {"kind": "scene_glb"})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(captured["world"], world)
+
+    def test_non_string_kind_returns_an_error_without_launching(self):
+        for kind in [["render_still"], {"kind": "render_still"}, 42]:
+            with self.subTest(kind=kind):
+                with mock.patch.object(blender_mcp.subprocess, "run") as launch:
+                    result = self.bridge().render({}, {"kind": kind})
+                self.assertFalse(result["ok"])
+                self.assertIn("error", result)
+                launch.assert_not_called()
 
     def test_timeout_and_process_errors_are_redacted(self):
         with mock.patch.object(blender_mcp.subprocess, "run", side_effect=subprocess.TimeoutExpired("blender", 1)):

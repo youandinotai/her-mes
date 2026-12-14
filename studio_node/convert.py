@@ -456,6 +456,55 @@ def _archive_manifest(name, kind, title, stamp, outputs, world, options, card_re
     }
 
 
+def finalize_output_names(outputs, prefix):
+    """Apply storage names before serializing archive references and digests."""
+    prepared = []
+    names = {}
+    for output in outputs:
+        item = dict(output)
+        raw_name = str(item.get("name") or "")
+        base = os.path.basename(raw_name)
+        original = re.sub(r"[^A-Za-z0-9._-]+", "-", base)
+        if not original or original in (".", ".."):
+            raise ValueError("Converter returned an invalid artifact name")
+        final_name = "%s-%s" % (prefix, original)
+        names[raw_name] = final_name
+        names[base] = final_name
+        names[original] = final_name
+        item["name"] = final_name
+        prepared.append(item)
+
+    def renamed(value):
+        if not isinstance(value, str):
+            return value
+        base = os.path.basename(value)
+        sanitized = re.sub(r"[^A-Za-z0-9._-]+", "-", base)
+        return names.get(value) or names.get(base) or names.get(sanitized) or value
+
+    for item in prepared:
+        if item.get("kind") != "archive":
+            continue
+        try:
+            manifest = json.loads(item["bytes"].decode("utf-8"))
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError("Converter returned an invalid archive manifest") from error
+        for output in manifest.get("outputs", []):
+            if isinstance(output, dict) and "name" in output:
+                output["name"] = renamed(output["name"])
+        for collection in ("lore", "cards"):
+            for entry in manifest.get(collection, []):
+                if isinstance(entry, dict) and "output" in entry:
+                    entry["output"] = renamed(entry["output"])
+        relationships = manifest.get("relationships")
+        if isinstance(relationships, dict):
+            if "worldOutput" in relationships:
+                relationships["worldOutput"] = renamed(relationships["worldOutput"])
+            if isinstance(relationships.get("cardOutputs"), list):
+                relationships["cardOutputs"] = [renamed(name) for name in relationships["cardOutputs"]]
+        item["bytes"] = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    return prepared
+
+
 def _ffmpeg_frame(data, name):
     if not FFMPEG:
         raise ConvertError(

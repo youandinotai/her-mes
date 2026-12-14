@@ -828,13 +828,12 @@ class Handler(BaseHTTPRequestHandler):
         if not data:
             return self._error(400, "The file is empty.")
         options = body.get("options") if isinstance(body.get("options"), dict) else {}
+        convert_options = {"title": options.get("title"), "stamp": time.strftime("%Y%m%d-%H%M%S")}
+        for key in ("provenance", "license", "tags"):
+            if key in options:
+                convert_options[key] = options[key]
         try:
-            outputs, notes, world = converter.convert(
-                name,
-                mime,
-                data,
-                {"title": options.get("title"), "stamp": time.strftime("%Y%m%d-%H%M%S")},
-            )
+            outputs, notes, world = converter.convert(name, mime, data, convert_options)
         except converter.ConvertError as error:
             return self._error(error.status, str(error))
         except Exception as error:  # noqa: BLE001 - converter failures go to the UI
@@ -847,11 +846,9 @@ class Handler(BaseHTTPRequestHandler):
         conversion_id = uuid.uuid4().hex
         PENDING.mkdir(parents=True, exist_ok=True)
         try:
+            outputs = converter.finalize_output_names(outputs, conversion_id)
             for output in outputs:
-                original_name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(str(output.get("name") or "")))
-                if not original_name or original_name in (".", ".."):
-                    raise ValueError("Converter returned an invalid artifact name")
-                filename = "%s-%s" % (conversion_id, original_name)
+                filename = output["name"]
                 target = PENDING / filename
                 with target.open("xb") as handle:
                     handle.write(output["bytes"])

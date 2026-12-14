@@ -14,15 +14,21 @@ negative prompts, generated media, and adult metadata are not included here.
   rigged mannequin imports. A diagnostic blockout is reported explicitly if an
   avatar import fails; it is not presented as a finished avatar.
 - `studio_node/blender_mcp.py` exposes bounded `scene_glb`, `render_still`, and
-  `turntable` jobs through the existing Python MCP server. It accepts no
-  arbitrary Python code, rejects adult-labelled requests, confines outputs to
-  the configured local directory, and returns generic errors.
+  `turntable` jobs through the existing Python MCP server. It validates world
+  size, depth, collections, strings, numbers, vectors, colors, object shapes,
+  and character fields before creating a Blender job. It accepts no arbitrary
+  Python code, rejects adult-labelled requests, confines outputs to the
+  configured local directory, and returns generic errors.
 - `studio_node/convert.py` adds one `application/json` archive output per
   successful conversion. It records source/kind, output names and SHA-256
   digests, bounded tags/provenance/license metadata, and lore/card
   relationships. License defaults to `unknown`; no license is inferred.
-  Conversion outputs remain subject to the existing pending review, lane
-  matching, authenticated download, and explicit release flow.
+  `/api/convert` accepts only the optional `title`, `provenance`, `license`,
+  and `tags` metadata fields, never arbitrary converter options or private
+  prompts. Conversion-ID-prefixed storage names are assigned before archive
+  references are serialized, so pending and released downloads match the
+  manifest. Conversion outputs remain subject to the existing pending review,
+  lane matching, authenticated download, and explicit release flow.
 
 Example local checks (from the repository root):
 

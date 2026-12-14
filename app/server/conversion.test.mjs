@@ -54,6 +54,7 @@ function makeFakeStudio() {
     judge: 'clear',
     conversion: 0,
     lastOutputs: [],
+    lastConvertOptions: null,
     lanes: new Map(),
   };
   const server = http.createServer(async (request, response) => {
@@ -71,6 +72,7 @@ function makeFakeStudio() {
     }
     if (pathname === '/convert' && request.method === 'POST') {
       const body = await readBody(request);
+      state.lastConvertOptions = body.options;
       state.conversion += 1;
       const number = state.conversion;
       const extension = String(body.name).toLowerCase().split('.').pop();
@@ -276,6 +278,30 @@ test('conversion holds unreviewed outputs, releases cleared outputs, and isolate
   });
   assert.equal(text.status, 201);
   assert.equal(text.data.outputs[0].pending, false);
+});
+
+test('public conversion forwards only the archive metadata allowlist', async () => {
+  const response = await request(appPort, '/api/convert', {
+    cookie,
+    method: 'POST',
+    body: {
+      ...convertBody('metadata.txt', 'text/plain', Buffer.from('local notes')),
+      provenance: 'Owner supplied field notes',
+      license: 'CC0-1.0',
+      tags: ['lore', 'local'],
+      negative_prompt: 'PRIVATE NODE NEGATIVE',
+      options: { python: 'not forwarded' },
+    },
+  });
+  assert.equal(response.status, 201);
+  assert.deepEqual(studio.state.lastConvertOptions, {
+    title: 'Local conversion test',
+    provenance: 'Owner supplied field notes',
+    license: 'CC0-1.0',
+    tags: ['lore', 'local'],
+  });
+  assert.equal(JSON.stringify(studio.state.lastConvertOptions).includes('PRIVATE NODE NEGATIVE'), false);
+  assert.equal(JSON.stringify(studio.state.lastConvertOptions).includes('not forwarded'), false);
 });
 
 test('converter-reported image and video kinds require review even with generic MIME', async () => {

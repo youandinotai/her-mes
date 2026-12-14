@@ -264,7 +264,12 @@ def build_world(world):
         elif any(token in lowered for token in ("screen", "display", "monitor")):
             build_display_wall(location, color)
         else:
-            box(name + " beveled housing", location, (1.1 * scale, 0.9 * scale, 1.0 * scale), color, edge=0.1 * scale)
+            shape = str(item.get("shape") or "box").lower()
+            if shape not in SHAPES:
+                shape = "box"
+            obj = add_shape(shape, color, location, scale, name)
+            if shape == "box":
+                bevel_object(obj, width=0.1 * scale)
             box(name + " access panel", (location[0], location[1] - 0.47 * scale, location[2]), (0.65 * scale, 0.025, 0.42 * scale), accent, edge=0.02)
             build_cable(name + " service cable", [(location[0] + 0.35, location[1], location[2] - 0.4), (location[0] + 0.7, location[1] + 0.2, 0.1)])
     cast = world.get("characters", [])
@@ -373,7 +378,10 @@ def render_turntable(out_dir, options):
             for key in curve.keyframe_points:
                 key.interpolation = "LINEAR"
 
-    scene.render.image_settings.file_format = "FFMPEG"
+    image_settings = scene.render.image_settings
+    if hasattr(image_settings, "media_type"):
+        image_settings.media_type = "VIDEO"
+    image_settings.file_format = "FFMPEG"
     scene.render.ffmpeg.format = "MPEG4"
     scene.render.ffmpeg.codec = "H264"
     scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
