@@ -17,8 +17,11 @@ import traceback
 import bpy
 from mathutils import Vector
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mannequin as mannequin_pipeline
+
 SHAPES = ("box", "sphere", "cylinder", "torus", "cone", "plane")
-STATE = {"files": []}
+STATE = {"files": [], "assetReport": []}
 
 
 def rgba(value, alpha=1.0):
@@ -78,64 +81,227 @@ def add_shape(shape, color, location, scale, name):
     return obj
 
 
+def bevel_object(obj, width=0.06, segments=3):
+    if width:
+        modifier = obj.modifiers.new("Soft manufactured edges", "BEVEL")
+        modifier.width = width
+        modifier.segments = segments
+        modifier.limit_method = "ANGLE"
+        normals = obj.modifiers.new("Weighted corner normals", "WEIGHTED_NORMAL")
+        normals.keep_sharp = True
+    return obj
+
+
+def box(name, location, dimensions, color, rough=0.42, metal=0.35, edge=0.06):
+    bpy.ops.mesh.primitive_cube_add(size=1, location=location)
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.dimensions = dimensions
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    obj.data.materials.append(make_material(name + " material", color, rough=rough, metal=metal))
+    return bevel_object(obj, edge)
+
+
+def emissive_material(name, color, strength=2.0):
+    material = make_material(name, color, rough=0.25, metal=0.15)
+    shader = material.node_tree.nodes.get("Principled BSDF")
+    if shader:
+        socket = shader.inputs.get("Emission Color") or shader.inputs.get("Emission")
+        if socket:
+            socket.default_value = rgba(color)
+        power = shader.inputs.get("Emission Strength")
+        if power:
+            power.default_value = strength
+    return material
+
+
+def build_cable(name, points, color="#202b38", radius=0.025):
+    curve = bpy.data.curves.new(name, "CURVE")
+    curve.dimensions = "3D"
+    curve.resolution_u = 12
+    curve.bevel_depth = radius
+    curve.bevel_resolution = 3
+    spline = curve.splines.new("BEZIER")
+    spline.bezier_points.add(len(points) - 1)
+    for point, coordinate in zip(spline.bezier_points, points):
+        point.co = coordinate
+        point.handle_left_type = "AUTO"
+        point.handle_right_type = "AUTO"
+    obj = bpy.data.objects.new(name, curve)
+    bpy.context.collection.objects.link(obj)
+    curve.materials.append(make_material(name + " insulation", color, rough=0.7, metal=0.1))
+    return obj
+
+
+def build_display_wall(origin=(0, 4.8, 2.6), accent="#57c5b6"):
+    x, y, z = origin
+    box("Display wall housing", (x, y, z), (8.8, 0.32, 3.5), "#111b28", edge=0.12)
+    box("Display wall inner frame", (x, y - 0.2, z), (8.25, 0.08, 2.95), "#26394b", edge=0.03)
+    screen = box("Display wall glass", (x, y - 0.26, z), (7.85, 0.035, 2.55), "#07151e", rough=0.18, metal=0.45, edge=0.02)
+    screen.data.materials.clear()
+    screen.data.materials.append(emissive_material("Display wall phosphor", "#0b3540", strength=0.65))
+    for index in range(5):
+        bar = box("Telemetry bar %02d" % index, (x - 3.1 + index * 1.5, y - 0.3, z - 0.65 + (index % 3) * 0.42), (0.85, 0.025, 0.06), accent, edge=0.01)
+        bar.data.materials.clear()
+        bar.data.materials.append(emissive_material("Telemetry glow %02d" % index, accent, strength=3.0))
+    for side in (-1, 1):
+        box("Display wall vertical trim", (x + side * 4.25, y - 0.28, z), (0.08, 0.08, 3.0), accent, edge=0.015)
+    build_cable("Display wall cable loom", [(x - 3.7, y + 0.1, z - 1.7), (x - 3.7, y + 0.5, 1.0), (x - 2.8, y + 0.5, 0.2)], radius=0.045)
+
+
+def build_console(origin=(0, 0, 0), accent="#57c5b6", name="Command console"):
+    x, y, z = origin
+    box(name + " pedestal", (x, y, z + 0.55), (3.8, 1.35, 1.1), "#172532", edge=0.12)
+    box(name + " worktop", (x, y - 0.08, z + 1.18), (4.25, 1.65, 0.18), "#344858", rough=0.3, edge=0.05)
+    box(name + " front trim", (x, y - 0.86, z + 0.7), (3.2, 0.035, 0.08), accent, edge=0.01)
+    for index in range(3):
+        monitor = box(name + " monitor %d" % index, (x - 1.35 + index * 1.35, y + 0.15, z + 1.85), (1.08, 0.12, 0.72), "#0b1c29", edge=0.04)
+        monitor.rotation_euler[0] = math.radians(-12)
+        glass = box(name + " monitor glass %d" % index, (x - 1.35 + index * 1.35, y + 0.07, z + 1.85), (0.9, 0.025, 0.52), accent, edge=0.01)
+        glass.data.materials.clear()
+        glass.data.materials.append(emissive_material(name + " screen %d" % index, accent, strength=1.4))
+    for index in range(12):
+        box(name + " key %02d" % index, (x - 1.35 + (index % 6) * 0.42, y - 0.48 + (index // 6) * 0.25, z + 1.31), (0.25, 0.14, 0.045), "#8ca4b5", rough=0.5, edge=0.015)
+    build_cable(name + " cable", [(x + 1.5, y + 0.4, z + 0.5), (x + 2.0, y + 0.8, z + 0.2), (x + 2.4, y + 0.8, z + 0.05)])
+
+
+def build_architecture(accent="#57c5b6"):
+    box("Floor foundation", (0, 0, -0.18), (18, 15, 0.35), "#0b121b", rough=0.82, metal=0.25, edge=0.08)
+    for ix in range(-4, 5):
+        for iy in range(-3, 4):
+            box("Floor inset panel %d %d" % (ix, iy), (ix * 1.9, iy * 1.8, 0.02), (1.78, 1.68, 0.06), "#172630", rough=0.62, metal=0.5, edge=0.025)
+    box("Rear architectural wall", (0, 5.8, 3.0), (17, 0.35, 6.2), "#101b28", edge=0.1)
+    for x in (-7.2, -4.0, 4.0, 7.2):
+        box("Structural support column", (x, 5.35, 3.0), (0.42, 0.65, 6.0), "#2a3c4b", edge=0.06)
+        box("Column light strip", (x, 4.99, 3.0), (0.06, 0.025, 4.8), accent, edge=0.01)
+    for z in (4.8, 5.5):
+        box("Overhead cable rail", (0, 3.9, z), (15.5, 0.18, 0.16), "#334b5c", edge=0.03)
+    for x in (-6.5, 6.5):
+        box("Side equipment cabinet", (x, 2.8, 1.5), (1.4, 1.0, 3.0), "#1b2b38", edge=0.08)
+        for index in range(4):
+            box("Cabinet vent", (x, 2.26, 0.65 + index * 0.48), (0.85, 0.03, 0.06), "#587080", edge=0.01)
+    build_display_wall(accent=accent)
+    build_console(origin=(0, 0.3, 0), accent=accent)
+    build_cable("Floor power trunk", [(-6, 2.2, 0.12), (-3, 1.8, 0.12), (0, 1.4, 0.12), (3, 1.8, 0.12), (6, 2.2, 0.12)], color="#101010", radius=0.06)
+    bpy.ops.object.text_add(location=(-3.4, 5.52, 4.9), rotation=(math.pi / 2, 0, 0))
+    label = bpy.context.active_object
+    label.name = "Mission Control signage"
+    label.data.body = "MISSION CONTROL  //  LOCAL OPERATIONS"
+    label.data.size = 0.28
+    label.data.extrude = 0.008
+    label.data.materials.append(emissive_material("Signage phosphor", accent, strength=2.0))
+
+
+def diagnostic_blockout(name, location, color):
+    root = box(name + " diagnostic_blockout_body", location, (0.55, 0.38, 1.0), color, edge=0.12)
+    root["diagnostic_blockout"] = True
+    box(name + " diagnostic_blockout_head", (location[0], location[1], location[2] + 0.78), (0.42, 0.36, 0.42), "#c5d0d8", edge=0.12)
+    return root
+
+
+def import_mannequin(character, index, location):
+    name = str(character.get("name") or "Cast %d" % index)
+    lod = int(character.get("lod", 1))
+    if lod not in (0, 1, 2):
+        raise ValueError("Mannequin LOD must be 0, 1 or 2")
+    try:
+        report = mannequin_pipeline.inspect(lod)
+        if not report.get("ok"):
+            raise RuntimeError("Verified mannequin failed inspection")
+        source = mannequin_pipeline.MANNEQUIN_DIR / report["file"]
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=str(source))
+        imported = [obj for obj in bpy.data.objects if obj not in before]
+        if not imported:
+            raise RuntimeError("Blender imported no mannequin objects")
+        bpy.ops.object.empty_add(type="PLAIN_AXES", location=location)
+        root = bpy.context.active_object
+        root.name = name + " rigged avatar"
+        for obj in imported:
+            if obj.parent is None:
+                matrix = obj.matrix_world.copy()
+                obj.parent = root
+                obj.matrix_world = matrix
+        meshes = [obj for obj in imported if obj.type == "MESH"]
+        if meshes:
+            lowest = min((obj.matrix_world @ Vector(corner)).z for obj in meshes for corner in obj.bound_box)
+            highest = max((obj.matrix_world @ Vector(corner)).z for obj in meshes for corner in obj.bound_box)
+            height = max(highest - lowest, 0.01)
+            factor = 1.85 / height
+            root.scale = (factor, factor, factor)
+        root["asset_sha256"] = report["sha256"]
+        root["asset_lod"] = lod
+        root["diagnostic_blockout"] = False
+        root.location.z += 0.02
+        root.keyframe_insert(data_path="location", frame=1)
+        root.location.z += 0.035
+        root.keyframe_insert(data_path="location", frame=48)
+        root.location.z -= 0.035
+        root.keyframe_insert(data_path="location", frame=96)
+        STATE["assetReport"].append({"name": name, "lod": lod, "sha256": report["sha256"], "rigged": any(obj.type == "ARMATURE" for obj in imported), "diagnostic_blockout": False})
+        return root
+    except Exception as error:
+        STATE["assetReport"].append({"name": name, "lod": lod, "diagnostic_blockout": True, "error": str(error)[:160]})
+        return diagnostic_blockout(name, location, character.get("color", "#ff8a3d"))
+
+
 def build_world(world):
     clear_scene()
+    STATE["assetReport"] = []
     bpy.context.scene.render.film_transparent = False
-    bpy.context.scene.world.color = (0.02, 0.02, 0.03)
-
-    floor = bpy.ops.mesh.primitive_plane_add(size=26, location=(0, 0, -0.02))
-    ground = bpy.context.active_object
-    ground.name = "Ground"
-    ground.data.materials.append(make_material("ground", "#0b0b0f", rough=0.9, metal=0.3))
-
+    bpy.context.scene.world.color = (0.008, 0.012, 0.022)
+    accent = world.get("accent") or "#57c5b6"
+    build_architecture(accent)
     for item in world.get("objects", []):
-        shape = item.get("shape") if item.get("shape") in SHAPES else "box"
         position = item.get("position") or [0, 0.5, 0]
-        add_shape(
-            shape,
-            item.get("color", "#888888"),
-            (float(position[0]), float(position[2]), float(position[1])),
-            float(item.get("scale", 1)),
-            item.get("name", "Object"),
-        )
-
+        location = (float(position[0]), float(position[2]), float(position[1]))
+        name = str(item.get("name") or "Set dressing")
+        color = item.get("color", "#344858")
+        scale = max(0.25, min(float(item.get("scale", 1)), 4.0))
+        lowered = name.lower()
+        if any(token in lowered for token in ("console", "desk", "table", "terminal")):
+            build_console(location, color, name)
+        elif any(token in lowered for token in ("screen", "display", "monitor")):
+            build_display_wall(location, color)
+        else:
+            box(name + " beveled housing", location, (1.1 * scale, 0.9 * scale, 1.0 * scale), color, edge=0.1 * scale)
+            box(name + " access panel", (location[0], location[1] - 0.47 * scale, location[2]), (0.65 * scale, 0.025, 0.42 * scale), accent, edge=0.02)
+            build_cable(name + " service cable", [(location[0] + 0.35, location[1], location[2] - 0.4), (location[0] + 0.7, location[1] + 0.2, 0.1)])
     cast = world.get("characters", [])
     total = max(len(cast), 1)
     for index, character in enumerate(cast):
         angle = index / total * math.tau - math.pi / 2
-        radius = 4.1 if len(cast) > 4 else 3.3
-        x, z = math.cos(angle) * radius, math.sin(angle) * radius
-        color = character.get("color", "#ff8a3d")
-        body = add_shape("cylinder", color, (x, z, 0.95), 1.0, "%s Body" % character.get("name", "Cast"))
-        body.scale = (0.52, 0.52, 1.1)
-        head = add_shape("sphere", "#dedee6", (x, z, 1.68), 0.46, "%s Head" % character.get("name", "Cast"))
-        head.data.materials.append(make_material("skin", "#dedee6", rough=0.6, metal=0.05))
-
-    # Stage lights: key, rim in the lane accent, cool fill.
-    bpy.ops.object.light_add(type="AREA", location=(6, 7, 8))
+        radius = 3.0 if len(cast) > 4 else 2.35
+        import_mannequin(character, index, (math.cos(angle) * radius, math.sin(angle) * radius, 0.05))
+    bpy.ops.object.light_add(type="AREA", location=(4, -4, 8))
     key = bpy.context.active_object
-    key.name = "Key"
-    key.data.energy = 900
-    key.data.size = 6
-
-    bpy.ops.object.light_add(type="POINT", location=(-6, -4, 3.4))
+    key.name = "Key softbox"
+    key.data.energy = 1250
+    key.data.shape = "DISK"
+    key.data.size = 5
+    key.rotation_euler = (Vector((0, 1, 1)) - key.location).to_track_quat("-Z", "Y").to_euler()
+    bpy.ops.object.light_add(type="AREA", location=(-5, 2, 5))
     rim = bpy.context.active_object
-    rim.name = "Rim"
-    rim.data.color = rgba(world.get("accent") or "#57c5b6")[:3]
-    rim.data.energy = 500
-
-    bpy.ops.object.light_add(type="AREA", location=(6, 6, 3.4))
+    rim.name = "Accent rim"
+    rim.data.color = rgba(accent)[:3]
+    rim.data.energy = 950
+    rim.data.size = 4
+    rim.rotation_euler = (Vector((0, 1, 1)) - rim.location).to_track_quat("-Z", "Y").to_euler()
+    bpy.ops.object.light_add(type="AREA", location=(0, 5, 4))
     fill = bpy.context.active_object
-    fill.name = "Fill"
-    fill.data.energy = 260
+    fill.name = "Display wall bounce"
+    fill.data.color = (0.15, 0.45, 0.7)
+    fill.data.energy = 700
     fill.data.size = 5
-
-    bpy.ops.object.camera_add(location=(8.4, 5.6, 9.6))
+    fill.rotation_euler = (Vector((0, 0, 1)) - fill.location).to_track_quat("-Z", "Y").to_euler()
+    bpy.ops.object.camera_add(location=(10.8, -13.5, 8.2))
     camera = bpy.context.active_object
     camera.name = "StudioCamera"
-    target = Vector((0, 1.0, 0))
+    target = Vector((0, 1.2, 1.8))
     camera.rotation_euler = (target - camera.location).to_track_quat("-Z", "Y").to_euler()
+    camera.data.lens = 43
     bpy.context.scene.camera = camera
+    bpy.context.scene.view_settings.look = "AgX - Medium High Contrast"
     return camera
 
 
@@ -195,7 +361,15 @@ def render_turntable(out_dir, options):
     pivot.rotation_euler = (0, 0, math.tau)
     pivot.keyframe_insert("rotation_euler", frame=frames)
     if pivot.animation_data and pivot.animation_data.action:
-        for curve in pivot.animation_data.action.fcurves:
+        action = pivot.animation_data.action
+        curves = getattr(action, "fcurves", None)
+        if curves is None:
+            curves = []
+            for layer in getattr(action, "layers", []):
+                for strip in getattr(layer, "strips", []):
+                    for bag in getattr(strip, "channelbags", []):
+                        curves.extend(getattr(bag, "fcurves", []))
+        for curve in curves:
             for key in curve.keyframe_points:
                 key.interpolation = "LINEAR"
 
@@ -250,7 +424,7 @@ def main():
         export_vrm(out_dir)
     else:
         export_glb(out_dir)
-    print("STUDIO_RESULT " + json.dumps({"files": STATE["files"]}))
+    print("STUDIO_RESULT " + json.dumps({"files": STATE["files"], "assetReport": STATE["assetReport"], "renderProfile": "detailed-control-room-v1"}))
 
 
 if __name__ == "__main__":

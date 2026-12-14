@@ -39,7 +39,25 @@ SAFETY = ROOT / "safety"
 HOST = os.environ.get("STUDIO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("STUDIO_PORT", "4310"))
 TOKEN_FILE = ROOT / ".token"
-BLENDER = os.environ.get("BLENDER_PATH") or shutil.which("blender") or ""
+_BLENDER_ROOT = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Blender Foundation"
+BLENDER_CANDIDATES = sorted(_BLENDER_ROOT.glob("Blender */blender.exe"), reverse=True)
+
+
+def discover_blender():
+    """Find an executable without requiring Blender to be on PATH."""
+    configured = os.environ.get("BLENDER_PATH", "").strip()
+    if configured and Path(configured).is_file():
+        return configured
+    on_path = shutil.which("blender")
+    if on_path and Path(on_path).is_file():
+        return on_path
+    for candidate in BLENDER_CANDIDATES:
+        if Path(candidate).is_file():
+            return str(candidate)
+    return ""
+
+
+BLENDER = discover_blender()
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 SHAPES = ("box", "sphere", "cylinder", "torus", "cone", "plane")
 
@@ -728,7 +746,7 @@ class JobRunner:
             self._log(job, "blender: %s" % BLENDER)
             self._update(job, progress=30)
             script = ROOT / "blender_ops.py"
-            code, out, err = run([BLENDER, "--background", "--python", str(script), "--", str(spec_path), str(ARTIFACTS)], timeout=900)
+            code, out, err = run([BLENDER, "--background", "--python-exit-code", "1", "--python", str(script), "--", str(spec_path), str(ARTIFACTS)], timeout=900)
             self._log(job, (out or "")[-2000:])
             if code != 0:
                 raise RuntimeError((err or out or "Blender failed").strip()[-600:])
