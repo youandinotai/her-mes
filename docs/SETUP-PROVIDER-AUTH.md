@@ -52,7 +52,8 @@ becomes code.
   model router he wants in front of the harness. It runs a 31 MB ONNX profiler on
   the CPU, scores about 65 model cards, and returns a model name and an
   escalation ladder in 10 to 25 ms. It has an HTTP API, a CLI, a Python API and
-  an MCP `route_task` tool. Nothing leaves the machine.
+  an MCP `route_task` tool. Nothing leaves the machine. He wants more than
+  this: see `docs/DECISION-MODEL.md` for the reasoning and vision design.
 - **Ollama** stays the local path: the two cloud models through the Ollama host,
   and local models on the 4070 Ti 12 GB and the 3070 8 GB.
 - He says Hermes has a skill named **hermes agent authoring** and can edit his
