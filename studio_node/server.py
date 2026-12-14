@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import convert as converter
+import mannequin as mannequin_pipeline
 
 VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parent
@@ -605,6 +606,15 @@ class JobRunner:
 
         if kind == "avatar_glb":
             spec = options.get("avatar") or {}
+            if spec.get("preset") == "mannequin":
+                lod = int(spec.get("lod") or 0)
+                data = mannequin_pipeline.read(lod)
+                out = ARTIFACTS / ("%s-mannequin-lod%d-%s.glb" % (slug(title), lod, stamp))
+                out.write_bytes(data)
+                self._log(job, "ANTIGRAVITY mannequin LOD%d, %d bytes" % (lod, len(data)))
+                self._update(job, progress=90)
+                self._artifact(job, out, "model", {"format": "glb", "pipeline": "antigravity", "lod": lod})
+                return
             out = ARTIFACTS / ("%s-avatar-%s.glb" % (slug(spec.get("name") or title), stamp))
             avatar_glb(spec, out)
             self._update(job, progress=90)
@@ -617,6 +627,41 @@ class JobRunner:
                     "Blender was not found on this machine. Set BLENDER_PATH to blender.exe, "
                     "then run this job again."
                 )
+            if kind == "render_still" and options.get("preset") == "mannequin":
+                folder = ARTIFACTS / ("mannequin-%s" % job["id"])
+                folder.mkdir(parents=True, exist_ok=True)
+                script = ROOT / "vendor" / "antigravity" / "blender" / "render_mannequin.py"
+                glb_dir = ROOT / "vendor" / "antigravity" / "mannequin"
+                code, out, err = run(
+                    [
+                        BLENDER,
+                        "--background",
+                        "--python",
+                        str(script),
+                        "--",
+                        "--glb",
+                        str(glb_dir),
+                        "--out",
+                        str(folder),
+                        "--only",
+                        "turntable",
+                    ],
+                    timeout=900,
+                )
+                self._log(job, (out or "")[-2000:])
+                if code != 0:
+                    raise RuntimeError((err or out or "Blender failed").strip()[-600:])
+                files = sorted(folder.glob("*.png"))
+                if not files:
+                    raise RuntimeError("Blender produced no mannequin render. Check the Blender log.")
+                for file in files:
+                    target = ARTIFACTS / ("mannequin-%s-%s-%s" % (slug(title), stamp, file.name))
+                    shutil.move(str(file), str(target))
+                    self._artifact(job, target, "render", {"pipeline": "antigravity"})
+                shutil.rmtree(folder, ignore_errors=True)
+                self._update(job, progress=95)
+                return
+
             spec_path = ARTIFACTS / ("%s-job-%s.json" % (slug(title), job["id"]))
             spec = {"kind": kind, "world": world, "options": options}
             spec_path.write_text(json.dumps(spec), encoding="utf-8")
@@ -755,6 +800,7 @@ class Handler(BaseHTTPRequestHandler):
                     "artifacts": len(list(ARTIFACTS.glob("*"))),
                     "generator": "in-house GLB writer",
                     "vrm": "requires Blender + VRM addon + a rigged avatar",
+                    "mannequin": mannequin_pipeline.brief(),
                     "converter": {
                         "version": converter.VERSION,
                         "input": ["text", "markdown", "json", "png", "jpeg", "webp", "gif", "mp4", "webm", "mov", "mkv", "glb"],
@@ -764,6 +810,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/jobs":
             return self._send(200, {"jobs": JOBS.recent()})
+        if path == "/mannequin":
+            return self._send(200, {"mannequin": mannequin_pipeline.report()})
         if path.startswith("/jobs/"):
             job = JOBS.get(path.split("/")[-1])
             if not job:

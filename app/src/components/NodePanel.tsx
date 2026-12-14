@@ -112,6 +112,36 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
     }
   };
 
+  const buildMannequin = async (lod: 0 | 1 | 2) => {
+    if (busyKind) return;
+    setBusyKind('avatar_glb');
+    try {
+      await api.studioCreateJob(bundle.world.id, 'avatar_glb', {
+        avatar: { name: `${bundle.world.title} mannequin LOD${lod}`, preset: 'mannequin', lod },
+      });
+      notify(`ANTIGRAVITY mannequin LOD${lod} copied to the node.`);
+      await refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusyKind(null);
+    }
+  };
+
+  const renderMannequin = async () => {
+    if (busyKind) return;
+    setBusyKind('render_still');
+    try {
+      await api.studioCreateJob(bundle.world.id, 'render_still', { preset: 'mannequin' });
+      notify('Mannequin proof render queued. It needs Blender on the node.');
+      await refresh();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusyKind(null);
+    }
+  };
+
   const generate = async (event: FormEvent) => {
     event.preventDefault();
     if (!prompt.trim() || generating) return;
@@ -278,6 +308,11 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
           <span>glTF 2.0 binary, no cloud service</span>
         </article>
         <article className="panel node-card">
+          <p className="eyebrow">Mannequin</p>
+          <strong>{node?.mannequin?.ready ? `${node.mannequin.lods} LODs` : 'Not ready'}</strong>
+          <span>ANTIGRAVITY pipeline · CC0</span>
+        </article>
+        <article className="panel node-card">
           <p className="eyebrow">Judged assets</p>
           <strong>{summary.clear} clear</strong>
           <span>
@@ -320,6 +355,36 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
                 <SparkIcon size={14} /> {busyKind === kind ? 'Queuing…' : JOB_LABELS[kind]}
               </button>
             ))}
+          </div>
+
+          <div className="mannequin-row">
+            <p className="eyebrow">ANTIGRAVITY mannequin · {node?.mannequin?.lods ?? 0} LODs</p>
+            <div className="node-actions">
+              {([0, 1, 2] as const).map((lod) => (
+                <button
+                  key={lod}
+                  className="btn ghost"
+                  type="button"
+                  onClick={() => void buildMannequin(lod)}
+                  disabled={Boolean(busyKind)}
+                >
+                  <SparkIcon size={14} /> LOD{lod} GLB
+                </button>
+              ))}
+              <button
+                className="btn ghost"
+                type="button"
+                onClick={() => void renderMannequin()}
+                disabled={Boolean(busyKind)}
+              >
+                <SparkIcon size={14} /> Proof render
+              </button>
+            </div>
+            <p className="settings-fine">
+              {node?.mannequin?.ready
+                ? `${(node.mannequin.triangles || []).join(' / ')} triangles · CC0 · VRM humanoid bones · blink, happy, aa`
+                : 'Mannequin assets are missing or do not pass the gate.'}
+            </p>
           </div>
 
           <div className="upload-row import-row">

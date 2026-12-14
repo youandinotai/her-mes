@@ -2185,6 +2185,19 @@ button.chip {
   padding: 0 14px 12px;
 }
 
+.mannequin-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 0;
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+
+.mannequin-row > .eyebrow {
+  margin: 0;
+}
+
 .convert-result {
   display: flex;
   flex-direction: column;

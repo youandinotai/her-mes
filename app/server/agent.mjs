@@ -203,11 +203,13 @@ export const TOOLS = [
     function: {
       name: 'build_avatar_glb',
       description:
-        'Build a humanoid avatar blockout as a GLB file. Use it before rigging; VRM needs a rig and the Blender VRM addon.',
+        'Build an avatar GLB. Use preset "mannequin" for the tested ANTIGRAVITY rig with VRM humanoid bones and three levels of detail; use "blockout" for a plain coloured body.',
       parameters: {
         type: 'object',
         properties: {
           name: { type: 'string' },
+          preset: { type: 'string', enum: ['blockout', 'mannequin'] },
+          lod: { type: 'integer', minimum: 0, maximum: 2, description: 'Mannequin level of detail: 0 is full, 2 is lightest.' },
           bodyColor: { type: 'string', description: 'Hex colour.' },
           accentColor: { type: 'string', description: 'Hex colour.' },
         },
@@ -458,10 +460,16 @@ export async function executeTool(name, rawArgs, ctx) {
       };
       const options = {};
       if (name === 'build_avatar_glb') {
+        const preset = args.preset === 'mannequin' ? 'mannequin' : 'blockout';
         options.avatar = {
           name: text(args.name, 80) || bundle.world.title,
-          bodyColor: colorOf(args.bodyColor, 0),
-          accentColor: colorOf(args.accentColor, 7),
+          preset,
+          ...(preset === 'mannequin'
+            ? { lod: clampNumber(args.lod, 0, 2, 0) }
+            : {
+                bodyColor: colorOf(args.bodyColor, 0),
+                accentColor: colorOf(args.accentColor, 7),
+              }),
         };
       }
       if (name === 'render_scene' || name === 'render_turntable') {

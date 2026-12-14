@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "character": "studio-mannequin",
+  "kind": "studio-rig-fixture",
+  "generatedBy": "tools/blender/build_mannequin.py",
+  "rig": {
+    "standard": "vrm-humanoid",
+    "bones": [
+      "hips",
+      "spine",
+      "chest",
+      "upperChest",
+      "neck",
+      "head",
+      "leftUpperLeg",
+      "leftLowerLeg",
+      "leftFoot",
+      "rightUpperLeg",
+      "rightLowerLeg",
+      "rightFoot",
+      "leftShoulder",
+      "leftUpperArm",
+      "leftLowerArm",
+      "leftHand",
+      "rightShoulder",
+      "rightUpperArm",
+      "rightLowerArm",
+      "rightHand",
+      "leftEye",
+      "rightEye",
+      "jaw"
+    ],
+    "expressions": [
+      "blink",
+      "happy",
+      "aa"
+    ]
+  },
+  "outfit": {
+    "head": "Machine shell, visor and headset",
+    "top": "High-collar jacket",
+    "bottom": "Full trousers",
+    "feet": "Covered boots",
+    "hands": "Operator gloves",
+    "accessory": "None"
+  },
+  "materials": [
+    "coat",
+    "coatLight",
+    "coatDark",
+    "shell",
+    "visor",
+    "cyan",
+    "amber"
+  ],
+  "blenderVersion": "5.3.0",
+  "assets": [
+    {
+      "id": "studio-mannequin-lod0",
+      "path": "assets/studio/mannequin/mannequin-lod0.glb",
+      "sha256": "7eca1fa93e44bea74ef2e4c6927cef700a9996973ddcba19a861838e0e807214",
+      "license": "CC0-1.0",
+      "source": "Original work made by tools/blender/build_mannequin.py in this repository. No third-party mesh, texture, rig or animation.",
+      "triangles": 6400,
+      "budget": 20000,
+      "bytes": 269516,
+      "lod": 0
+    },
+    {
+      "id": "studio-mannequin-lod1",
+      "path": "assets/studio/mannequin/mannequin-lod1.glb",
+      "sha256": "1f33ff4af03550cce3461600802ed40772420710f1a89ed907d0a457ce3b1658",
+      "license": "CC0-1.0",
+      "source": "Original work made by tools/blender/build_mannequin.py in this repository. No third-party mesh, texture, rig or animation.",
+      "triangles": 3200,
+      "budget": 8000,
+      "bytes": 128880,
+      "lod": 1
+    },
+    {
+      "id": "studio-mannequin-lod2",
+      "path": "assets/studio/mannequin/mannequin-lod2.glb",
+      "sha256": "ee38fae9d50ca3c3d90904ca919514ef998e9639d5f58098081303d137e8fd07",
+      "license": "CC0-1.0",
+      "source": "Original work made by tools/blender/build_mannequin.py in this repository. No third-party mesh, texture, rig or animation.",
+      "triangles": 1600,
+      "budget": 2000,
+      "bytes": 76872,
+      "lod": 2
+    }
+  ]
+}

@@ -366,6 +366,21 @@ capabilities that would 404.
       without ffmpeg 409 with the install reason; image conversion held when the judge
       is unavailable (fail-closed). Build passes.
 
+## Phase 7 — ANTIGRAVITY mannequin pipeline
+
+- [x] Pulled the tested pipeline read-only: three mannequin GLBs, the manifest,
+      `build_mannequin.py`, `render_mannequin.py` and the VRM bone list, at commit
+      `855f12f`. Provenance and license are recorded; nothing is pushed upstream.
+- [x] `mannequin.py` gate: SHA-256 against the manifest, skin, core VRM bones,
+      materials, LOD0 morphs, triangle budget, descending levels and 5 MB limit.
+- [x] Node: `GET /mannequin` report, mannequin LOD copy as an `avatar_glb` job,
+      Blender proof render through the upstream script, health summary.
+- [x] App: mannequin card, LOD0/1/2 buttons, proof render button, agent tool
+      `build_avatar_glb` with `preset: "mannequin"` and `lod`.
+- [x] Verified: 3/3 LODs pass, 6,400 / 3,200 / 1,600 triangles, hashes match the
+      manifest, LOD1 artifact hash equals the upstream file, render fails with the
+      Blender-missing message. Build passes.
+
 ## Lane
 
 `youandinotai` only. The clean-lane account owns the kids mission / clean lane, read-only from this lane.

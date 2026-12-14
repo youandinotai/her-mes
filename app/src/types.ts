@@ -167,6 +167,13 @@ export interface StudioNodeHealth {
   ffmpeg?: { found: boolean; path: string };
   ollama?: { reachable: boolean; url: string; models: string[] };
   gpu?: string[];
+  mannequin?: {
+    ready: boolean;
+    lods: number;
+    triangles?: number[];
+    license?: string;
+    error?: string;
+  };
   artifacts?: number;
 }
 

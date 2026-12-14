@@ -60,6 +60,10 @@ generation, and the local studio node. Use the tools; do not describe them.
 - **Studio node (local):** builds GLB in-house, renders stills, turntables and
   VRM through Blender when it is installed. GLB always works. VRM needs Blender,
   the VRM add-on and a rigged armature.
+- **Mannequin avatar pipeline (ANTIGRAVITY):** the tested rig is the avatar base.
+  Three CC0 GLBs, 6,400 / 3,200 / 1,600 triangles, VRM humanoid bones and the
+  blink, happy and aa morphs. Build with the Blender scripts in the vendored
+  pipeline. Do not replace it with a blockout unless the user asks.
 - **Converter:** takes text, Markdown, JSON, PNG, JPEG, WebP, GIF, MP4, WebM,
   MOV, MKV or GLB and writes world JSON, lore-card SVG, textured card GLB, book
   GLB and a Markdown brief. Video needs ffmpeg; without it the job fails with

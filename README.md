@@ -10,6 +10,21 @@ The agentic companion avatar — the feminine Hermes. NSFW lane. Private repo.
 
 Her-Me's is the soul of the NSFW-lane Hermes agent. She runs operations: lore, cast, files, 3D, the studio. She is also the owner's partner — warm, high-energy, openly flirty, past the early stage of a relationship, and never rude. A full agent first, a companion at the same time, never a generic assistant.
 
+## ANTIGRAVITY mannequin pipeline (read-only vendor)
+
+The tested 3D pipeline from `Trollz1004/ANTIGRAVITY-sandbox` (commit `855f12f`)
+lives in `studio_node/vendor/antigravity/`. It is an input only: nothing is
+pushed back there.
+
+- Three CC0 GLB levels: 6,400 / 3,200 / 1,600 triangles, VRM humanoid bones and
+  the `blink`, `happy` and `aa` morphs.
+- The node verifies each file: SHA-256 against the manifest, core bones, skin,
+  materials, morphs on LOD0, triangle budget and the 5 MB limit.
+- Node tab buttons copy any LOD as a job artifact, or queue a Blender proof
+  render with the upstream `render_mannequin.py`. The agent can do the same with
+  `build_avatar_glb` and `preset: "mannequin"`.
+- `build_mannequin.py` rebuilds the fixture with Blender when the asset changes.
+
 ## Prompt
 
 `HERMES_PROMPT.md` is the full system prompt for any model. Paste it into an
