@@ -78,6 +78,23 @@ local image model exists.
 
 ## Passwordless per-user recovery
 
+The script path is relative to the **current directory**, not to the repository.
+For example, running `-File .\scripts\studio-startup.ps1` from
+`C:\Users\joshi` looks for `C:\Users\joshi\scripts\studio-startup.ps1` and
+fails even when the repository copy exists. Use an absolute path from any
+directory (the path below is this worktree's actual location):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:\STUDIO-4070TI\copilot-worktrees\her-mes\youandinotai-refactored-couscous\scripts\studio-startup.ps1" -RepoRoot "C:\STUDIO-4070TI\copilot-worktrees\her-mes\youandinotai-refactored-couscous" -Port 3101 -StudioPort 4311 -NoBrowser -AtBoot
+```
+
+Or explicitly change directory first, then use the relative script path:
+
+```powershell
+Set-Location "C:\STUDIO-4070TI\copilot-worktrees\her-mes\youandinotai-refactored-couscous"
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\studio-startup.ps1" -RepoRoot (Get-Location) -Port 3101 -StudioPort 4311 -NoBrowser -AtBoot
+```
+
 After the dry-run and a controlled smoke test pass, register the current user's
 logon task:
 
