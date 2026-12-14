@@ -14,8 +14,24 @@ first, then PLAN. Do not build until I approve the plan.
 THE PRODUCT
 Two lanes, one decision core.
 - Lane A: Mission Control 3D. Clean. SFW only. 3D scene, world build, code.
-- Lane B: Her-Me adult studio. NSFW allowed, 21+ only.
-The lane is an input and a hard constraint. The same code serves both.
+  It is the Antigravity Sandbox project on this computer: the Trolly Agent
+  worktree at
+  C:\Users\joshi\.freebuff\worktrees\0bb60ce7\6ad542a01095b498e55b47f81ea7269de3bd57d7b49f9b74,
+  branch freebuff/antigravity-sandbox-evaluation-workbench-setup, remote
+  Trollz1004/trolly-agent. The public upstream monorepo is
+  Trollz1004/ANTIGRAVITY, in mission-control/. Treat both as read only here.
+- Lane B: Her-Me adult studio. NSFW allowed, 21+ only. Private repo:
+  youandinotai/her-mes.
+The lane is an input and a hard constraint. The same core serves both.
+
+WHY TWO SEPARATE VERSIONS
+- The Mission Control worktree is the clean lane, and its upstream is public.
+  Anyone can read the upstream. No adult code, adult assets, adult prompts, keys
+  or owner data may enter it.
+- The adult lane has its own repo, its own install and its own keys. Push it as
+  youandinotai only.
+- The decision core is shared as source. Each version has its own deployment and
+  its own data. Never point the clean version at the adult data folder.
 
 THE CYCLE FOR EVERY TASK
 1. Ingest: user text, any images, lane, open world, provider list, skill list.
@@ -96,7 +112,8 @@ in plain form; log a hash and the verdicts.
 
 The owner is testing whether the AI Studio coder agent can help design the
 decision layer against `gemini-decision-1`. Two lanes share one core: Mission
-Control 3D (clean) and Her-Me (21+ adult). Every image, SFW or NSFW, is judged
+Control 3D (clean, the Antigravity Sandbox worktree on this node, read only) and
+Her-Me (21+ adult, private `youandinotai/her-mes`). Every image, SFW or NSFW, is judged
 and fed back into the same decision model for the final A or B route. Each task
 writes a compliance record, a refusal writes its own record, and the owner is
 alerted. The 21+ rule is separate from the minor block.

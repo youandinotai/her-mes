@@ -47,6 +47,18 @@ So the platform needs two layers, not one:
 - Two budgets: a fast route (about 200 ms) and a deep plan (1 to 3 s on the
   4070 Ti).
 
+## Two lanes, two repos
+
+- **Mission Control 3D (clean):** the Antigravity Sandbox project on this node,
+  at `C:\Users\joshi\.freebuff\worktrees\0bb60ce7\6ad542a01095b498e55b47f81ea7269de3bd57d7b49f9b74`,
+  branch `freebuff/antigravity-sandbox-evaluation-workbench-setup`, remote
+  `Trollz1004/trolly-agent`. The public upstream monorepo is
+  `Trollz1004/ANTIGRAVITY` (`mission-control/`). Read only for this work: no
+  adult code, assets, prompts or keys.
+- **Her-Me (adult):** private `youandinotai/her-mes`. 21+ only.
+
+The router code is shared as source. The deployments, data and keys are not.
+
 ## Privacy, and the adult lane
 
 Gemini Decisions is a cloud call. It sends the input to Google. The adult lane
