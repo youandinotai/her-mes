@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -36,6 +37,23 @@ async function request(pathname, options = {}) {
 before(async () => {
   dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-admin-'));
   await fs.writeFile(path.join(dataDir, 'negative-prompts.json'), JSON.stringify({ negativePrompts: [sentinel] }));
+  const privateFile = path.join(dataDir, 'private-clear.png');
+  await fs.writeFile(privateFile, Buffer.from('synthetic-private-image'));
+  const store = await import('./store.mjs');
+  await store.initStore(dataDir);
+  store.getDb().assets = [{
+    id: 'nsfw-clear-fixture',
+    name: 'private.png',
+    mime: 'image/png',
+    bytes: 23,
+    source: 'upload',
+    lane: 'nsfw',
+    promptSha256: 'digest-only',
+    createdAt: new Date().toISOString(),
+    file: privateFile,
+    verdict: { status: 'clear', reason: sentinel, decidedAt: new Date().toISOString(), primary: null, mediator: null },
+  }];
+  await store.mutate(() => {});
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, ['server/index.mjs'], {
@@ -126,6 +144,83 @@ test('mannequin route serves only checked-in LOD assets', async () => {
     const result = await request(`/api/studio/mannequin/${name}`);
     assert.equal(result.response.status, 404, `${name} is not served`);
     assert.equal(result.text.includes(sentinel), false);
+  }
+});
+
+test('SFW sessions cannot enumerate or download NSFW assets', async () => {
+  const adult = await request('/api/session', {
+    method: 'POST',
+    body: JSON.stringify({ dob: '1990-01-01', lane: 'nsfw' }),
+  });
+  cookie = adult.response.headers.get('set-cookie').split(';', 1)[0];
+  const adultList = await request('/api/assets');
+  assert.equal(adultList.response.status, 200);
+  assert.equal(adultList.body.assets.some((asset) => asset.id === 'nsfw-clear-fixture'), true, JSON.stringify(adultList.body));
+  assert.equal(adultList.text.includes(sentinel), false, 'adult metadata redacts legacy verdict reasons');
+  const adultFile = await fetch(`${base}/api/assets/nsfw-clear-fixture/file`, { headers: { Cookie: cookie } });
+  assert.equal(adultFile.status, 200);
+
+  const sfw = await request('/api/session', {
+    method: 'POST',
+    body: JSON.stringify({ dob: '1990-01-01', lane: 'sfw' }),
+  });
+  cookie = sfw.response.headers.get('set-cookie').split(';', 1)[0];
+  const sfwList = await request('/api/assets');
+  assert.equal(sfwList.response.status, 200);
+  assert.equal(sfwList.body.assets.some((asset) => asset.id === 'nsfw-clear-fixture'), false);
+  assert.equal(sfwList.body.summary.total, 0);
+  const sfwFile = await request('/api/assets/nsfw-clear-fixture/file');
+  assert.equal(sfwFile.response.status, 404);
+  assert.equal(sfwFile.text.includes(sentinel), false);
+});
+
+test('adult provider tests reject redirects and redact provider errors', async () => {
+  let destinationRequests = 0;
+  const destination = http.createServer((req, res) => {
+    destinationRequests += 1;
+    res.end('{"data":[]}');
+  });
+  await new Promise((resolve) => destination.listen(0, '127.0.0.1', resolve));
+  const destinationUrl = `http://127.0.0.1:${destination.address().port}`;
+  const source = http.createServer((req, res) => {
+    if (req.url.includes('redirect')) {
+      res.writeHead(307, { Location: `${destinationUrl}/models` });
+      res.end();
+    } else {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end(sentinel);
+    }
+  });
+  await new Promise((resolve) => source.listen(0, '127.0.0.1', resolve));
+  const sourceUrl = `http://127.0.0.1:${source.address().port}`;
+  const previousCookie = cookie;
+  try {
+    const adult = await request('/api/session', {
+      method: 'POST',
+      body: JSON.stringify({ dob: '1990-01-01', lane: 'nsfw' }),
+    });
+    cookie = adult.response.headers.get('set-cookie').split(';', 1)[0];
+    const unlocked = await request('/api/admin/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ key: 'owner-test-key' }),
+    });
+    cookie = unlocked.response.headers.get('set-cookie').split(';', 1)[0];
+    for (const [label, baseUrl] of [['redirect', `${sourceUrl}/redirect/v1`], ['error', `${sourceUrl}/error/v1`]]) {
+      const provider = await request('/api/providers', {
+        method: 'POST',
+        body: JSON.stringify({ label, baseUrl, model: 'local-test' }),
+      });
+      assert.equal(provider.response.status, 201);
+      const result = await request(`/api/providers/${provider.body.provider.id}/test`, { method: 'POST' });
+      assert.equal(result.response.status, 502);
+      assert.equal(result.text.includes(sentinel), false);
+      assert.equal(result.text.includes(destinationUrl), false);
+    }
+    assert.equal(destinationRequests, 0);
+  } finally {
+    cookie = previousCookie;
+    await new Promise((resolve) => source.close(resolve));
+    await new Promise((resolve) => destination.close(resolve));
   }
 });
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isLoopbackUrl } from './localPolicy.mjs';
+import { fetchWithLane, isLoopbackUrl } from './localPolicy.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
@@ -32,22 +32,24 @@ function assertLocalStudioNode(lane) {
   }
 }
 
-async function call(pathname, { method = 'GET', body, timeout = 20000, lane } = {}) {
+async function call(pathname, { method = 'GET', body, timeout = 20000, lane = 'sfw' } = {}) {
   assertLocalStudioNode(lane);
   const token = readToken();
-  const headers = { 'x-studio-token': token };
+  const headers = { 'x-studio-token': token, 'x-studio-lane': lane === 'nsfw' ? 'nsfw' : 'sfw' };
   if (body) headers['Content-Type'] = 'application/json';
   let response;
   try {
-    response = await fetch(`${BASE}${pathname}`, {
+    response = await fetchWithLane(`${BASE}${pathname}`, {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(timeout),
-    });
+    }, lane);
   } catch (error) {
     throw new StudioError(
-      `Studio node is not reachable at ${BASE}. Start it with "python studio_node/server.py". (${error.message})`,
+      lane === 'nsfw'
+        ? 'The local studio node could not be reached.'
+        : `Studio node is not reachable at ${BASE}. Start it with "python studio_node/server.py". (${error.message})`,
       502,
       'NODE_DOWN',
     );
@@ -57,10 +59,14 @@ async function call(pathname, { method = 'GET', body, timeout = 20000, lane } = 
   try {
     data = raw ? JSON.parse(raw) : {};
   } catch {
-    data = { error: raw.slice(0, 300) };
+    data = { error: lane === 'nsfw' ? 'The local studio node returned invalid JSON.' : raw.slice(0, 300) };
   }
   if (!response.ok) {
-    throw new StudioError(data.error || `Studio node returned HTTP ${response.status}.`, response.status, 'NODE_ERROR');
+    throw new StudioError(
+      lane === 'nsfw' ? `The local studio node returned HTTP ${response.status}.` : data.error || `Studio node returned HTTP ${response.status}.`,
+      response.status,
+      'NODE_ERROR',
+    );
   }
   return data;
 }
@@ -73,7 +79,7 @@ export async function studioHealth(lane) {
     if (lane === 'nsfw' && !isLoopbackUrl(BASE)) {
       return { up: false, error: error.message };
     }
-    return { up: false, url: BASE, error: error.message };
+    return lane === 'nsfw' ? { up: false, error: error.message } : { up: false, url: BASE, error: error.message };
   }
 }
 
@@ -95,6 +101,7 @@ export async function convertFile({ name, mime, dataBase64, title, lane }) {
       name,
       mime,
       dataBase64,
+      lane: lane === 'nsfw' ? 'nsfw' : 'sfw',
       options: title ? { title } : {},
     },
     timeout: 300000,
@@ -113,22 +120,41 @@ export async function getStudioJob(id, lane) {
   return data.job;
 }
 
-export async function readStudioFile(name, lane) {
+async function readStudioArtifact(name, lane, pending) {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new StudioError('Bad file name.', 400, 'BAD_FILE');
   assertLocalStudioNode(lane);
   const token = readToken();
   let response;
   try {
-    response = await fetch(`${BASE}/files/${encodeURIComponent(name)}`, {
-      headers: { 'x-studio-token': token },
+    response = await fetchWithLane(`${BASE}/${pending ? 'pending' : 'files'}/${encodeURIComponent(name)}`, {
+      headers: { 'x-studio-token': token, 'x-studio-lane': lane === 'nsfw' ? 'nsfw' : 'sfw' },
       signal: AbortSignal.timeout(120000),
-    });
+    }, lane);
   } catch (error) {
-    throw new StudioError(`Studio node file fetch failed: ${error.message}`, 502, 'NODE_DOWN');
+    throw new StudioError(
+      lane === 'nsfw' ? 'The local studio artifact could not be read.' : `Studio node file fetch failed: ${error.message}`,
+      502,
+      'NODE_DOWN',
+    );
   }
   if (!response.ok) throw new StudioError('That artifact was not found on the studio node.', 404, 'NOT_FOUND');
   const buffer = Buffer.from(await response.arrayBuffer());
   return { buffer, name };
+}
+
+export async function readStudioFile(name, lane = 'sfw') {
+  return readStudioArtifact(name, lane, false);
+}
+
+export async function readPendingStudioFile(name, lane = 'sfw') {
+  return readStudioArtifact(name, lane, true);
+}
+
+export async function releaseStudioFiles(names, lane = 'sfw') {
+  if (!Array.isArray(names) || !names.length || names.some((name) => !/^[A-Za-z0-9._-]+$/.test(name))) {
+    throw new StudioError('Bad artifact release list.', 400, 'BAD_FILE');
+  }
+  return call('/release', { method: 'POST', body: { names, lane: lane === 'nsfw' ? 'nsfw' : 'sfw' }, timeout: 30000, lane });
 }
 
 export function studioBaseUrl() {

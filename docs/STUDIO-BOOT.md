@@ -86,6 +86,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-startup.ps1
   -RepoRoot (Get-Location) -NoBrowser
 ```
 
+To preserve deliberately selected web and compute ports, pass both through:
+
+```powershell
+powershell -File .\scripts\studio-startup.ps1 -Port 3101 -StudioPort 4311 -NoBrowser
+```
+
 This uses Task Scheduler's per-user **S4U** logon type, `StartWhenAvailable`,
 bounded task restart settings, and no embedded credentials. To also register a
 missed-start recovery task at boot, add `-AtBoot`; it forces `-NoBrowser` for

@@ -15,6 +15,7 @@ param(
   [switch]$AtBoot,
   [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
   [int]$Port = 0,
+  [int]$StudioPort = 0,
   [switch]$NoBrowser,
   [switch]$NoSupervise,
   [switch]$NoStudioNode,
@@ -52,6 +53,7 @@ $arguments = @(
   '-RepoRoot', (Quote-Argument $RepoRoot)
 )
 if ($Port -gt 0) { $arguments += @('-Port', [string]$Port) }
+if ($StudioPort -gt 0) { $arguments += @('-StudioPort', [string]$StudioPort) }
 foreach ($entry in @(
   @{ Name = 'NoBrowser'; Value = $NoBrowser },
   @{ Name = 'NoSupervise'; Value = $NoSupervise },

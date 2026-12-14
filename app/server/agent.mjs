@@ -14,7 +14,7 @@ import { guardText } from './content.mjs';
 import { createStudioJob } from './studioNode.mjs';
 import { generateImage } from './assets.mjs';
 import { ProviderError } from './errors.mjs';
-import { assertLocalProvider } from './localPolicy.mjs';
+import { assertLocalProvider, fetchWithLane } from './localPolicy.mjs';
 
 export { ProviderError } from './errors.mjs';
 
@@ -273,7 +273,7 @@ export async function executeTool(name, rawArgs, ctx) {
     return { ok: false, summary: 'Tool arguments were not valid JSON.' };
   }
 
-  const { worldId, lane } = ctx;
+  const { worldId, lane, owner = false } = ctx;
   if (!worldById(worldId)) return { ok: false, summary: 'No world is open.' };
 
   const blocked = guardText(JSON.stringify(args), lane);
@@ -562,31 +562,42 @@ function providerEndpoint(provider) {
   return `${base}/chat/completions`;
 }
 
-async function callProvider(provider, body, timeoutMs = 120000) {
+async function callProvider(provider, body, timeoutMs = 120000, lane = 'sfw') {
   const endpoint = providerEndpoint(provider);
   if (!endpoint) throw new ProviderError('This provider has no base URL yet.', 409);
   const headers = { 'Content-Type': 'application/json' };
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   let response;
   try {
-    response = await fetch(endpoint, {
+    response = await fetchWithLane(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
-    });
+    }, lane);
   } catch (error) {
-    throw new ProviderError(`Could not reach ${provider.label}: ${error.message}`, 502);
+    throw new ProviderError(
+      lane === 'nsfw' ? 'Could not reach the local model.' : `Could not reach ${provider.label}: ${error.message}`,
+      502,
+    );
   }
   const raw = await response.text();
   if (!response.ok) {
     const detail = raw.replace(/\s+/g, ' ').slice(0, 400);
-    throw new ProviderError(`${provider.label} returned HTTP ${response.status}: ${detail}`, 502);
+    throw new ProviderError(
+      lane === 'nsfw'
+        ? `The local model returned HTTP ${response.status}.`
+        : `${provider.label} returned HTTP ${response.status}: ${detail}`,
+      502,
+    );
   }
   try {
     return JSON.parse(raw);
   } catch {
-    throw new ProviderError(`${provider.label} did not return JSON. Check the base URL.`, 502);
+    throw new ProviderError(
+      lane === 'nsfw' ? 'The local model did not return JSON.' : `${provider.label} did not return JSON. Check the base URL.`,
+      502,
+    );
   }
 }
 
@@ -622,7 +633,7 @@ export async function runAgent({ provider, world, lane, messages, onStep, owner 
     let payload;
     try {
       assertLocalProvider(provider, lane, 'chat');
-      payload = await callProvider(provider, body);
+      payload = await callProvider(provider, body, 120000, lane);
     } catch (error) {
       if (toolsEnabled && /HTTP 4\d\d/.test(error.message) && step === 0) {
         toolsEnabled = false;
@@ -649,7 +660,7 @@ export async function runAgent({ provider, world, lane, messages, onStep, owner 
       const toolName = call?.function?.name || '';
       let result;
       try {
-        result = await executeTool(toolName, call?.function?.arguments, { worldId: world.id, lane });
+        result = await executeTool(toolName, call?.function?.arguments, { worldId: world.id, lane, owner });
       } catch (error) {
         result = { ok: false, summary: `Tool crashed: ${error.message}` };
       }

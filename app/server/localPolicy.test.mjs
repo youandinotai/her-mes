@@ -229,3 +229,212 @@ test('adult asset responses and audit output do not disclose prompt or negative-
     await server.close();
   }
 });
+
+test('local base64 and data URL image results are decoded and reviewed', async () => {
+  const { db } = await setupStore();
+  let imageCalls = 0;
+  const server = await fakeServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/v1/images/generations') {
+      imageCalls += 1;
+      const result = imageCalls === 1
+        ? { data: `data:image/png;base64,${PNG.toString('base64')}` }
+        : { base64: PNG.toString('base64') };
+      res.end(JSON.stringify({ data: [result] }));
+    } else {
+      res.end(JSON.stringify(chatPayload()));
+    }
+  });
+  try {
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.activeProviderId = 'local';
+    db.studio.judgePrimaryId = 'local';
+    db.studio.judgeMediatorId = 'local';
+    for (let index = 0; index < 2; index += 1) {
+      const asset = await generateImage({ prompt: 'A consensual 30-year-old adult portrait.', lane: 'nsfw' });
+      assert.equal(asset.status, 'clear');
+      assert.equal(asset.mime, 'image/png');
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+test('owner-authorized agent image tools reach the local image pipeline', async () => {
+  const { db } = await setupStore();
+  const server = await fakeServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/v1/images/generations') {
+      res.end(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }));
+    } else {
+      res.end(JSON.stringify(chatPayload()));
+    }
+  });
+  try {
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.activeProviderId = 'local';
+    db.studio.judgePrimaryId = 'local';
+    db.studio.judgeMediatorId = 'local';
+    const { executeTool } = await import('./agent.mjs');
+    const result = await executeTool('generate_image', { prompt: 'A consensual 30-year-old adult portrait.' }, {
+      worldId: db.worlds.find((world) => world.lane === 'nsfw').id,
+      lane: 'nsfw',
+      owner: true,
+    });
+    assert.equal(result.ok, true);
+    assert.match(result.summary, /passed both judges/);
+  } finally {
+    await server.close();
+  }
+});
+
+test('runAgent propagates owner authorization through a model tool call', async () => {
+  const { db } = await setupStore();
+  let imageCalls = 0;
+  let agentCalls = 0;
+  const server = await fakeServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/v1/images/generations') {
+        imageCalls += 1;
+        res.end(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }));
+        return;
+      }
+      if (Array.isArray(body.tools)) {
+        agentCalls += 1;
+        if (agentCalls === 1) {
+          res.end(JSON.stringify({ choices: [{ message: {
+            content: '',
+            tool_calls: [{ id: 'owner-image-call', type: 'function', function: {
+              name: 'generate_image',
+              arguments: JSON.stringify({ prompt: 'A consensual 30-year-old adult portrait.' }),
+            } }],
+          } }] }));
+        } else {
+          res.end(JSON.stringify({ choices: [{ message: { content: 'The local portrait is ready.' } }] }));
+        }
+        return;
+      }
+      res.end(JSON.stringify(chatPayload()));
+    });
+  });
+  try {
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.activeProviderId = 'local';
+    db.studio.judgePrimaryId = 'local';
+    db.studio.judgeMediatorId = 'local';
+    const steps = [];
+    const result = await runAgent({
+      provider: { label: 'Local agent', baseUrl: server.baseUrl, model: 'local-agent', apiKey: '' },
+      world: db.worlds.find((world) => world.lane === 'nsfw'),
+      lane: 'nsfw',
+      owner: true,
+      messages: [{ role: 'user', content: 'Create a portrait of a consenting 30-year-old adult.' }],
+      onStep: (step) => steps.push(step),
+    });
+    assert.equal(result.reply, 'The local portrait is ready.');
+    assert.equal(imageCalls, 1);
+    assert.equal(agentCalls, 2);
+    assert.equal(steps.length, 1);
+    assert.equal(steps[0].tool, 'generate_image');
+    assert.equal(steps[0].ok, true);
+  } finally {
+    await server.close();
+  }
+});
+
+test('adult image generation rejects cloud-tagged models before any request', async () => {
+  const { db } = await setupStore();
+  db.studio.image = { baseUrl: 'http://127.0.0.1:11434/v1', model: 'image-model:cloud', apiKey: 'private' };
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    throw new Error('a cloud-tagged image model must not be called');
+  };
+  await assert.rejects(
+    generateImage({ prompt: 'A consensual 30-year-old adult portrait.', lane: 'nsfw' }),
+    /local model|cloud/i,
+  );
+  assert.equal(calls, 0);
+});
+
+test('adult chat, generation, and judging never follow redirects to another host', async () => {
+  const { db } = await setupStore();
+  let destinationCalls = 0;
+  const destination = await fakeServer((req, res) => {
+    destinationCalls += 1;
+    res.end('{}');
+  });
+  const source = await fakeServer((req, res) => {
+    res.statusCode = 307;
+    res.setHeader('Location', `${destination.baseUrl}/landing`);
+    res.end();
+  });
+  try {
+    db.providers = [{ id: 'local', label: 'Local', baseUrl: source.baseUrl, model: 'local-vision', apiKey: 'secret' }];
+    db.activeProviderId = 'local';
+    db.studio.judgePrimaryId = 'local';
+    db.studio.judgeMediatorId = 'local';
+    db.studio.image = { baseUrl: source.baseUrl, model: 'local-image', apiKey: 'secret' };
+    await assert.rejects(runAgent({
+      provider: db.providers[0],
+      world: db.worlds.find((world) => world.lane === 'nsfw'),
+      lane: 'nsfw',
+      messages: [{ role: 'user', content: 'A consensual adult scene with a 30-year-old woman.' }],
+    }));
+    await assert.rejects(generateImage({ prompt: 'A consensual 30-year-old adult portrait.', lane: 'nsfw' }));
+    const verdict = await judgeImage({ buffer: PNG, mime: 'image/png', prompt: 'private adult prompt', lane: 'nsfw' });
+    assert.equal(verdict.status, 'held');
+    assert.equal(destinationCalls, 0);
+  } finally {
+    await source.close();
+    await destination.close();
+  }
+});
+
+test('adult provider and judge errors never echo a private sentinel', async () => {
+  const { db } = await setupStore();
+  const sentinel = 'PRIVATE_ECHO_NEVER_DISCLOSE_91c2';
+  const server = await fakeServer((req, res) => {
+    res.statusCode = 500;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ error: sentinel }));
+  });
+  try {
+    db.providers = [{ id: 'local', label: 'Local', baseUrl: server.baseUrl, model: 'local-vision', apiKey: 'secret' }];
+    db.activeProviderId = 'local';
+    db.studio.judgePrimaryId = 'local';
+    db.studio.judgeMediatorId = 'local';
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'secret' };
+    await assert.rejects(
+      runAgent({
+        provider: db.providers[0],
+        world: db.worlds.find((world) => world.lane === 'nsfw'),
+        lane: 'nsfw',
+        messages: [{ role: 'user', content: 'A consensual adult scene with a 30-year-old woman.' }],
+      }),
+      (error) => {
+        assert.equal(error.message.includes(sentinel), false);
+        return true;
+      },
+    );
+    await assert.rejects(
+      generateImage({ prompt: sentinel, lane: 'nsfw' }),
+      (error) => {
+        assert.equal(error.message.includes(sentinel), false);
+        return true;
+      },
+    );
+    const verdict = await judgeImage({ buffer: PNG, mime: 'image/png', prompt: sentinel, lane: 'nsfw' });
+    assert.equal(verdict.status, 'held');
+    assert.equal(JSON.stringify(verdict).includes(sentinel), false);
+  } finally {
+    await server.close();
+  }
+});

@@ -47,6 +47,12 @@ export function assertLocalImageResult(result, lane) {
   throw new AssetError('Adult image results must be local data or a loopback URL.', 502, 'adult_local_only');
 }
 
+export function fetchWithLane(url, options = {}, lane) {
+  // A local endpoint is trusted only for the current request. Never let it
+  // redirect an adult payload, image, or bearer token to another origin.
+  return fetch(url, lane === 'nsfw' ? { ...options, redirect: 'error' } : options);
+}
+
 /**
  * Read the operator's private list without ever including its contents in an
  * error, response, or log. Missing files simply mean no additional negatives.

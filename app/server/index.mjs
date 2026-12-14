@@ -13,14 +13,16 @@ import {
   serializeCookie,
 } from './auth.mjs';
 import { ProviderError, runAgent } from './agent.mjs';
-import { assertLocalProvider } from './localPolicy.mjs';
+import { assertLocalProvider, fetchWithLane } from './localPolicy.mjs';
 import { guardAgeText, guardText } from './content.mjs';
 import {
   convertFile,
   createStudioJob,
   getStudioJob,
   listStudioJobs,
+  readPendingStudioFile,
   readStudioFile,
+  releaseStudioFiles,
   studioHealth,
 } from './studioNode.mjs';
 import {
@@ -706,10 +708,15 @@ app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   try {
     assertLocalProvider(provider, laneOf(req), 'provider test');
-    const response = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) });
+    const response = await fetchWithLane(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) }, laneOf(req));
     const raw = await response.text();
     if (!response.ok) {
-      return fail(res, 502, `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`, 'TEST_FAILED');
+      return fail(
+        res,
+        502,
+        laneOf(req) === 'nsfw' ? `The local provider returned HTTP ${response.status}.` : `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`,
+        'TEST_FAILED',
+      );
     }
     let models = [];
     try {
@@ -724,7 +731,7 @@ app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
     res.json({ ok: true, models });
   } catch (error) {
     if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
-    fail(res, 502, `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
+    fail(res, 502, laneOf(req) === 'nsfw' ? 'Could not reach the local provider.' : `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
   }
 });
 
@@ -791,7 +798,7 @@ app.get('/api/studio/health', adultOnly, async (req, res) => {
       jobs = [];
     }
   }
-  res.json({ node, jobs: jobs.slice(0, 25), settings: studioSettings(), summary: quarantineSummary() });
+  res.json({ node, jobs: jobs.slice(0, 25), settings: studioSettings(), summary: quarantineSummary(laneOf(req)) });
 });
 
 app.get('/api/studio/jobs', adultOnly, async (req, res) => {
@@ -864,12 +871,12 @@ app.post('/api/studio/settings', adultOnly, ownerOnly, async (req, res) => {
 });
 
 app.get('/api/assets', adultOnly, (req, res) => {
-  res.json({ assets: listAssets(), summary: quarantineSummary() });
+  res.json({ assets: listAssets(laneOf(req)), summary: quarantineSummary(laneOf(req)) });
 });
 
 app.get('/api/assets/:id/file', adultOnly, async (req, res) => {
   try {
-    const file = await serveAsset(req.params.id, req.query.download === '1');
+    const file = await serveAsset(req.params.id, req.query.download === '1', laneOf(req));
     res.setHeader('Content-Type', file.mime);
     res.setHeader(
       'Content-Disposition',
@@ -892,34 +899,39 @@ app.post('/api/convert', adultOnly, async (req, res) => {
     return fail(res, 413, 'That file is too large. The converter accepts up to 36 MB.', 'FILE_TOO_BIG');
   }
   const lane = laneOf(req);
-  const fromImage = /^image\//i.test(mime);
-  const fromVideo = /^video\//i.test(mime);
   try {
-    if (fromImage) {
+    const result = await convertFile({ name, mime, dataBase64, title, lane });
+    const outputs = Array.isArray(result.outputs) ? result.outputs : [];
+    if (!outputs.length) return fail(res, 422, 'The converter produced no outputs.', 'OUTPUT_MISSING');
+    const inputKind = result.input?.kind;
+    if (!['text', 'image', 'video', 'glb', 'json'].includes(inputKind)) {
+      return fail(res, 422, 'The converter returned an unknown input kind.', 'INPUT_KIND_UNKNOWN');
+    }
+
+    if (inputKind === 'image') {
       const asset = await saveUpload({ name, mime, dataBase64, lane });
       if (asset.status !== 'clear') {
         return fail(res, 403, 'That image is held for review, so it was not converted.', 'HELD');
       }
     }
 
-    const result = await convertFile({ name, mime, dataBase64, title, lane });
-
-    if (fromVideo) {
-      const frame = (result.outputs || []).find((item) => item.kind === 'image');
-      if (frame) {
-        const file = await readStudioFile(frame.name, lane);
-        const asset = await saveUpload({
-          name: frame.name,
-          mime: frame.mime || 'image/png',
-          dataBase64: file.buffer.toString('base64'),
-          lane,
-        });
-        if (asset.status !== 'clear') {
-          return fail(res, 403, 'The video frame is held for review, so the outputs are not released.', 'HELD');
-        }
+    if (inputKind === 'video') {
+      const frame = outputs.find((item) => item.kind === 'image' && /\.png$/i.test(item.name));
+      if (!frame) return fail(res, 422, 'No video frame was produced for safety review.', 'FRAME_MISSING');
+      const file = await readPendingStudioFile(frame.name, lane);
+      const asset = await saveUpload({
+        name: frame.name,
+        mime: frame.mime || 'image/png',
+        dataBase64: file.buffer.toString('base64'),
+        lane,
+      });
+      if (asset.status !== 'clear') {
+        return fail(res, 403, 'The video frame is held for review, so the outputs are not released.', 'HELD');
       }
     }
 
+    await releaseStudioFiles(outputs.map((output) => output.name), lane);
+    result.outputs = outputs.map((output) => ({ ...output, pending: false }));
     res.status(201).json(result);
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
@@ -936,7 +948,7 @@ app.post('/api/assets/upload', adultOnly, async (req, res) => {
       dataBase64: req.body?.dataBase64,
       lane: laneOf(req),
     });
-    res.status(201).json({ asset, summary: quarantineSummary() });
+    res.status(201).json({ asset, summary: quarantineSummary(laneOf(req)) });
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
     fail(res, 500, error.message);
@@ -981,7 +993,7 @@ app.post('/api/images/generate', adultOnly, async (req, res) => {
       lane: laneOf(req),
       aspectRatio: clean(req.body?.aspectRatio, 12),
     });
-    res.status(201).json({ asset, summary: quarantineSummary() });
+    res.status(201).json({ asset, summary: quarantineSummary(laneOf(req)) });
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
     fail(res, 500, error.message);

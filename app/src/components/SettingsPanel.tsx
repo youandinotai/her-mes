@@ -409,7 +409,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
                 <CheckIcon size={14} /> Provider keys are stored server-side and returned masked only.
               </li>
               <li>
-                <CheckIcon size={14} /> All data stays in <code>app/data</code> on this machine.
+                <CheckIcon size={14} /> Studio records stay in <code>app/data</code>. Clean-lane prompts use your configured provider; adult traffic is loopback-only.
               </li>
             </ul>
           </section>

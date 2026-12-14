@@ -24,6 +24,7 @@ import threading
 import time
 import traceback
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -33,6 +34,7 @@ import mannequin as mannequin_pipeline
 VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parent
 ARTIFACTS = ROOT / "artifacts"
+PENDING = ROOT / "pending"
 SAFETY = ROOT / "safety"
 HOST = os.environ.get("STUDIO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("STUDIO_PORT", "4310"))
@@ -60,6 +62,57 @@ def token():
 
 
 TOKEN = token()
+LANE_MANIFEST = ".artifact-lanes.json"
+LANE_LOCK = threading.RLock()
+
+
+def normalize_lane(value):
+    return "nsfw" if value == "nsfw" else "sfw"
+
+
+def _read_lanes(root):
+    try:
+        value = json.loads((root / LANE_MANIFEST).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _write_lanes(root, lanes):
+    root.mkdir(parents=True, exist_ok=True)
+    temporary = root / (LANE_MANIFEST + ".%d.tmp" % os.getpid())
+    temporary.write_text(json.dumps(lanes, sort_keys=True), encoding="utf-8")
+    os.replace(str(temporary), str(root / LANE_MANIFEST))
+
+
+def _remember_lane(root, name, lane):
+    with LANE_LOCK:
+        lanes = _read_lanes(root)
+        if lanes is None:
+            raise ValueError("Artifact lane metadata is unavailable")
+        lanes[name] = normalize_lane(lane)
+        _write_lanes(root, lanes)
+
+
+def _forget_lane(root, name):
+    with LANE_LOCK:
+        lanes = _read_lanes(root)
+        if lanes is None:
+            raise ValueError("Artifact lane metadata is unavailable")
+        if name in lanes:
+            del lanes[name]
+            _write_lanes(root, lanes)
+
+
+def _artifact_lane(root, name):
+    with LANE_LOCK:
+        lanes = _read_lanes(root)
+        if lanes is None:
+            return None
+        lane = lanes.get(name)
+        return lane if lane in ("sfw", "nsfw") else None
 
 
 def slug(text, limit=40):
@@ -527,17 +580,22 @@ class JobRunner:
             "logs": [],
             "artifacts": [],
             "options": {k: v for k, v in (options or {}).items() if k in ("frames", "size")},
+            "lane": normalize_lane(world.get("lane") if isinstance(world, dict) else None),
         }
         with self.lock:
             self.jobs[job_id] = job
         self.queue.put((job_id, world or {}, options or {}))
         return job
 
-    def get(self, job_id):
-        return self.jobs.get(job_id)
+    def get(self, job_id, lane=None):
+        job = self.jobs.get(job_id)
+        if job is not None and lane is not None and job.get("lane", "sfw") != normalize_lane(lane):
+            return None
+        return job
 
-    def recent(self, limit=30):
-        items = sorted(self.jobs.values(), key=lambda j: j["createdAt"], reverse=True)
+    def recent(self, limit=30, lane=None):
+        items = [job for job in self.jobs.values() if lane is None or job.get("lane", "sfw") == normalize_lane(lane)]
+        items = sorted(items, key=lambda j: j["createdAt"], reverse=True)
         return items[:limit]
 
     def _update(self, job, **fields):
@@ -587,6 +645,7 @@ class JobRunner:
         }
         if extra:
             entry.update(extra)
+        _remember_lane(ARTIFACTS, name, job.get("lane"))
         with self.lock:
             job["artifacts"].append(entry)
         return entry
@@ -665,6 +724,7 @@ class JobRunner:
             spec_path = ARTIFACTS / ("%s-job-%s.json" % (slug(title), job["id"]))
             spec = {"kind": kind, "world": world, "options": options}
             spec_path.write_text(json.dumps(spec), encoding="utf-8")
+            _remember_lane(ARTIFACTS, spec_path.name, job.get("lane"))
             self._log(job, "blender: %s" % BLENDER)
             self._update(job, progress=30)
             script = ROOT / "blender_ops.py"
@@ -700,6 +760,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         sys.stderr.write("studio-node %s\n" % (fmt % args))
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except ConnectionError:
+            self.close_connection = True
 
     def _send(self, code, payload, content_type="application/json"):
         body = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
@@ -759,29 +825,113 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(500, "Converter failed: %s" % error)
 
         saved = []
-        for output in outputs:
-            filename = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(output["name"]))
-            target = ARTIFACTS / filename
-            target.write_bytes(output["bytes"])
-            saved.append(
-                {
-                    "name": filename,
-                    "kind": output.get("kind", "file"),
-                    "mime": output.get("mime", "application/octet-stream"),
-                    "bytes": len(output["bytes"]),
-                    "url": "/files/%s" % filename,
-                    "sha256": hashlib.sha256(output["bytes"]).hexdigest()[:16],
-                }
-            )
+        lane = normalize_lane(body.get("lane"))
+        conversion_id = uuid.uuid4().hex
+        PENDING.mkdir(parents=True, exist_ok=True)
+        try:
+            for output in outputs:
+                original_name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(str(output.get("name") or "")))
+                if not original_name or original_name in (".", ".."):
+                    raise ValueError("Converter returned an invalid artifact name")
+                filename = "%s-%s" % (conversion_id, original_name)
+                target = PENDING / filename
+                with target.open("xb") as handle:
+                    handle.write(output["bytes"])
+                _remember_lane(PENDING, filename, lane)
+                saved.append(
+                    {
+                        "name": filename,
+                        "kind": output.get("kind", "file"),
+                        "mime": output.get("mime", "application/octet-stream"),
+                        "bytes": len(output["bytes"]),
+                        "url": "/files/%s" % filename,
+                        "pending": True,
+                        "sha256": hashlib.sha256(output["bytes"]).hexdigest(),
+                    }
+                )
+        except Exception:
+            if os.environ.get("STUDIO_DEBUG"):
+                traceback.print_exc()
+            return self._error(500, "Could not store conversion outputs.")
         return self._send(
             201,
             {
+                "conversionId": conversion_id,
                 "input": {"name": name, "kind": converter.detect(name, mime), "bytes": len(data)},
                 "outputs": saved,
                 "notes": notes,
                 "world": world,
             },
         )
+
+    def _artifact_path(self, root, name):
+        if name == LANE_MANIFEST or (isinstance(name, str) and name.startswith(LANE_MANIFEST + ".")):
+            return None
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            return None
+        target = (root / name).resolve()
+        if target.parent != root.resolve() or not target.is_file():
+            return None
+        return target
+
+    def _release(self):
+        body = self._body()
+        names = body.get("names")
+        lane = normalize_lane(body.get("lane"))
+        if not isinstance(names, list) or not names or len(names) > 100 or any(not isinstance(name, str) for name in names):
+            return self._error(400, "Send the pending artifact names to release.")
+        if len(set(names)) != len(names):
+            return self._error(400, "Duplicate artifact names are not allowed.")
+        with LANE_LOCK:
+            pending_lanes = _read_lanes(PENDING)
+            released_lanes = _read_lanes(ARTIFACTS)
+            if pending_lanes is None or released_lanes is None:
+                return self._error(409, "Artifact lane metadata is unavailable.")
+            sources = []
+            for name in names:
+                source = self._artifact_path(PENDING, name)
+                target = ARTIFACTS / name if re.fullmatch(r"[A-Za-z0-9._-]+", name) else None
+                if source is None or target is None or pending_lanes.get(name) != lane:
+                    return self._error(404, "Pending artifact not found.")
+                if target.exists():
+                    return self._error(409, "An artifact with that name already exists.")
+                sources.append((source, target))
+
+            next_released = dict(released_lanes)
+            next_released.update({name: lane for name in names})
+            next_pending = dict(pending_lanes)
+            for name in names:
+                next_pending.pop(name, None)
+            attempted = []
+            try:
+                _write_lanes(ARTIFACTS, next_released)
+                for source, target in sources:
+                    attempted.append((source, target))
+                    shutil.move(str(source), str(target))
+                _write_lanes(PENDING, next_pending)
+            except Exception:
+                for source, target in reversed(attempted):
+                    try:
+                        if target.exists():
+                            if source.exists():
+                                target.unlink()
+                            else:
+                                shutil.move(str(target), str(source))
+                    except OSError:
+                        try:
+                            target.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                try:
+                    _write_lanes(ARTIFACTS, released_lanes)
+                except OSError:
+                    pass
+                try:
+                    _write_lanes(PENDING, pending_lanes)
+                except OSError:
+                    pass
+                return self._error(500, "Release failed; no artifacts were published.")
+            return self._send(200, {"released": names})
 
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -790,6 +940,7 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
+                    "service": "hermes-studio-node",
                     "version": VERSION,
                     "python": sys.version.split()[0],
                     "blender": blender_info(),
@@ -797,7 +948,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ollama": ollama_info(),
                     "gpu": gpu_info(),
                     "jobs": len(JOBS.jobs),
-                    "artifacts": len(list(ARTIFACTS.glob("*"))),
+                    "artifacts": len([item for item in ARTIFACTS.glob("*") if item.name != LANE_MANIFEST]),
                     "generator": "in-house GLB writer",
                     "vrm": "requires Blender + VRM addon + a rigged avatar",
                     "mannequin": mannequin_pipeline.brief(),
@@ -809,20 +960,25 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
         if path == "/jobs":
-            return self._send(200, {"jobs": JOBS.recent()})
+            return self._send(200, {"jobs": JOBS.recent(lane=normalize_lane(self.headers.get("x-studio-lane")))})
         if path == "/mannequin":
             return self._send(200, {"mannequin": mannequin_pipeline.report()})
         if path.startswith("/jobs/"):
-            job = JOBS.get(path.split("/")[-1])
+            job = JOBS.get(path.split("/")[-1], lane=normalize_lane(self.headers.get("x-studio-lane")))
             if not job:
                 return self._error(404, "Job not found.")
             return self._send(200, {"job": job})
-        if path.startswith("/files/"):
+        if path.startswith("/files/") or path.startswith("/pending/"):
+            if not self._authorised():
+                return self._error(401, "Bad studio token.")
+            pending = path.startswith("/pending/")
             name = path.split("/")[-1]
             if not re.match(r"^[A-Za-z0-9._-]+$", name):
                 return self._error(400, "Bad file name.")
-            target = (ARTIFACTS / name).resolve()
-            if target.parent != ARTIFACTS or not target.exists() or not target.is_file():
+            root = PENDING if pending else ARTIFACTS
+            target = self._artifact_path(root, name)
+            lane = normalize_lane(self.headers.get("x-studio-lane"))
+            if target is None or _artifact_lane(root, name) != lane:
                 return self._error(404, "File not found.")
             self._send(200, target.read_bytes(), "application/octet-stream")
             return
@@ -834,6 +990,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/convert":
             return self._convert()
+        if path == "/release":
+            return self._release()
         if path != "/jobs":
             return self._error(404, "Not found.")
         body = self._body()

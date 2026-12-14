@@ -119,7 +119,13 @@ function Test-ApiHealth {
 
 function Test-StudioNode {
   $result = Get-HttpResponse "http://127.0.0.1:$StudioPort/health"
-  return ($result.Status -eq 200 -and $result.Body -match '"ok"')
+  if ($result.Status -ne 200) { return $false }
+  try {
+    $payload = $result.Body | ConvertFrom-Json -ErrorAction Stop
+    return ($payload.ok -eq $true -and $payload.service -ceq 'hermes-studio-node')
+  } catch {
+    return $false
+  }
 }
 
 function Test-PortInUse([int]$Candidate) {
@@ -212,8 +218,7 @@ function Start-StudioNode {
     return
   }
   if (Test-PortInUse $StudioPort) {
-    Write-Log "studio node port $StudioPort is occupied; leaving its owner untouched"
-    return
+    throw "Studio node port $StudioPort is occupied by an unhealthy or unrelated service; leaving its owner untouched."
   }
   if ($DryRun) {
     Write-Log "DRY would start Python studio node on http://127.0.0.1:$StudioPort"
@@ -307,11 +312,13 @@ function Stop-OwnedChildren {
 
 $mutex = New-Object System.Threading.Mutex($false, 'Local\HerMeStudioBoot')
 $script:ExitCode = 0
+$script:MutexAcquired = $false
 try {
   if (-not $mutex.WaitOne(0)) {
     Write-Log 'another boot is already running in this session; exiting'
     $script:ExitCode = 0
   } else {
+    $script:MutexAcquired = $true
     Write-Log "boot begin root=$RepoRoot dry=$DryRun once=$Once"
     $Port = Find-FreePort
     if ($Build) {
@@ -379,6 +386,7 @@ try {
               Stop-Process -Id $script:StudioNode.Id -Force -ErrorAction SilentlyContinue
             }
             Start-StudioNode
+            if (-not (Test-StudioNode)) { throw 'Studio node failed its post-restart health check.' }
             Write-Log 'studio node healthy again after watchdog restart'
           }
           Save-State
@@ -391,8 +399,11 @@ try {
   Write-Log "boot failed: $($_.Exception.Message)"
   $script:ExitCode = 1
 } finally {
-  if ($Once) { Stop-OwnedChildren }
-  Save-State
-  if ($mutex) { try { $mutex.ReleaseMutex() } catch {} ; $mutex.Dispose() }
+  if ($script:MutexAcquired) {
+    if ($Once) { Stop-OwnedChildren }
+    Save-State
+    try { $mutex.ReleaseMutex() } catch {}
+  }
+  if ($mutex) { $mutex.Dispose() }
 }
 exit $script:ExitCode

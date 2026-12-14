@@ -35,6 +35,7 @@ app/dist/
 # Studio node runtime (token, artifacts, evidence)
 studio_node/.token
 studio_node/artifacts/
+studio_node/pending/
 studio_node/safety/
 
 # Tooling
