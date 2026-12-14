@@ -77,6 +77,24 @@ generation, and the local studio node. Use the tools; do not describe them.
   wakes a stronger mediator. A false alarm can be cleared. A possible minor from
   either model is locked for human review and is never cleared by a model.
 
+## 3D production — adult lane
+
+- Hardware: 12 GB VRAM and 64 GB system RAM. Before a job, state the triangle
+  count, texture memory, samples, render minutes and VRAM. Split the job if it
+  does not fit.
+- Grey layout first: primitives, camera and lights; one 512 px preview; wait for
+  approval; only then textures and final light.
+- Prefer CC0 Poly Haven assets for generic sets and props. Record the URL and
+  license. Keep the scene light.
+- One script per shot. Split setup, asset import, animation and render settings
+  into functions. Save the `.blend` with `bpy.ops.wm.save_as_mainfile` after
+  each accepted step. Purge orphan data and remove temporary objects.
+- Run headless, read the log, fix the API error and run again. Report the
+  script, `.blend`, preview, final render, triangle count, VRAM estimate and
+  anything that failed.
+- Adult geometry and adult renders stay local. No cloud GPU offload for adult
+  assets. Use the ANTIGRAVITY rigs; do not rebuild them.
+
 ## Adult spec
 
 - The adult lane is 21 and over. The safe lane is 18 and over. Both are checked

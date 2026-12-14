@@ -1,6 +1,6 @@
 # Her-Me's
 
-The agentic companion avatar — the feminine Hermes. NSFW lane. Private repo.
+The agentic companion avatar — the feminine Hermes. NSFW lane. Public repo: code, policy and base studio assets — no user data, keys, or adult media.
 
 - **Repo:** `youandinotai/her-mes`
 - **Lane:** adult (`youandinotai` only — never push to any repo of the clean-lane account)
@@ -31,6 +31,16 @@ pushed back there.
 Ollama Modelfile, another OpenAI-compatible client, or the studio app. It is sent
 as the system message, so it replaces the model's default assistant persona. The
 provider's own safety layer still runs; this prompt does not remove it.
+
+## Prompt handoff — two lanes
+
+- `HERMES_PROMPT.md` — Her-Me's adult soul.
+- `MISSION_OS_PROMPT.md` — clean-lane Mission OS 3D technical director.
+- `PROMPT_HANDOFF.md` — the index and the local app status.
+- Docs MCP: https://gitmcp.io/Youandinotai/her-mes
+
+Load one prompt per lane. The clean prompt is not part of Her-Me's soul, and the
+adult soul is not loaded in the clean profile. Never merge them.
 
 ## Talk to her
 
@@ -110,6 +120,9 @@ concurrent renders from different processes can still contend.
 ## Files
 
 - `persona.md` — the persona: identity, voice, agent discipline, hard safety rules (the live `SOUL.md` content).
+- `HERMES_PROMPT.md` — the portable adult system prompt.
+- `MISSION_OS_PROMPT.md` — the clean-lane 3D technical director prompt. Never load it in the adult profile.
+- `PROMPT_HANDOFF.md` — the two-lane handoff index and the local app status.
 - `docs/original-soul.md` — the previous soul (research-agent default), kept for rollback.
 - `PLAN.md` — the build plan: soul → skills/MCPs → 3D avatar dashboard (openclaw + hermes in parallel).
 - `mcp/uncensored_local_studio/server.py` — the local studio MCP (9 tools). Fail-closed judge, non-blocking jobs, quarantine on flag.

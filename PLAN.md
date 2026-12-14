@@ -381,6 +381,25 @@ capabilities that would 404.
       manifest, LOD1 artifact hash equals the upstream file, render fails with the
       Blender-missing message. Build passes.
 
+## Phase 8 — Prompt handoff and lane separation
+
+- [x] `HERMES_PROMPT.md` keeps the adult soul and adds adult-lane 3D production
+      rules: 12 GB VRAM / 64 GB RAM, grey layout, preview before textures, Poly
+      Haven CC0, saved `.blend`, cleanup, and local-only adult geometry.
+- [x] `MISSION_OS_PROMPT.md` is the clean-lane 3D technical director prompt. It
+      is separate from the adult soul and must not be loaded in the adult
+      profile.
+- [x] `PROMPT_HANDOFF.md` is the index: one prompt per lane, verify the local
+      Her-Me Agent Studio separation, never merge the lanes.
+- [x] Local app changes in `C:\STUDIO-4070TI\trolly-agent`: Her-Me Agent Studio
+      brand, first-run 21+ gate, Adult 21+ by default (including older verified
+      installs), Privacy PIN cover that survives a reload with no lock-screen
+      reset, and a separate Clean content mode.
+- [x] Verified: `npm run typecheck`, 28 focused tests, `npm run build`, and a
+      Playwright LAN run through gate → Adult 21+ → PIN cover → reload → unlock,
+      with the Privacy tab live and an older verified install opening in Adult.
+      The app changes are uncommitted in the Trolly lane.
+
 ## Lane
 
 `youandinotai` only. The clean-lane account owns the kids mission / clean lane, read-only from this lane.
