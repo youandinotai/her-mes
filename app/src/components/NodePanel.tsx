@@ -487,7 +487,7 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
           <header className="panel-head">
             <div>
               <p className="eyebrow">Image studio</p>
-              <h2>Grok cloud image</h2>
+              <h2>Local image studio</h2>
             </div>
             <span className="hint">judged twice</span>
           </header>
@@ -558,8 +558,8 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
           </div>
 
           <p className="settings-fine">
-            The Grok image option uses an xAI API key. The Grok website sign-in cannot be used by the API. The
-            key stays on this server.
+            Configure a local image endpoint in Settings. Adult-lane prompts, images, and judging stay on
+            loopback services; a missing local service fails closed. Any optional key stays on this server.
           </p>
         </section>
       </div>

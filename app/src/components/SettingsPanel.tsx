@@ -136,7 +136,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
           <p className="world-logline">
             {view === 'pet'
               ? 'A floating mascot with room mode, agent reactions and a cheaper path for chat lip sync. Paid when it ships; admin is unlocked now.'
-              : 'Two cloud models only: Kimi K3.1 Pro and MiniMax M3, both through Ollama. Add a local Ollama model if you want one. Keys stay on this server and never reach the browser.'}
+              : 'Configure clean-lane providers here. Adult-lane chat, judging, and image generation require loopback local services; missing services fail closed. Keys stay on this server and never reach the browser.'}
           </p>
         </div>
         {view === 'harness' && (

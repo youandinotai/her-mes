@@ -354,7 +354,13 @@ function loadLook(): LookDraft {
 function LookPhoto({ look, variant = 'full' }: { look: LookPreset; variant?: 'full' | 'thumb' }) {
   const [failed, setFailed] = useState(false);
   if (failed) {
-    return <div className={`look-fallback ${variant}`}>{look.name.slice(0, 1)}</div>;
+    return (
+      <div className={`look-fallback ${variant}`} role="img" aria-label={`${look.name} portrait is not installed`}>
+        <span className="look-fallback-mark" aria-hidden="true">{look.name.slice(0, 1)}</span>
+        <span>Portrait not installed</span>
+        <small>Local image unavailable</small>
+      </div>
+    );
   }
   return (
     <img
@@ -364,6 +370,32 @@ function LookPhoto({ look, variant = 'full' }: { look: LookPreset; variant?: 'fu
       loading="lazy"
       onError={() => setFailed(true)}
     />
+  );
+}
+
+function StoryArtwork({ story, locked = false }: { story: Story; locked?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  const showImage = Boolean(story.image) && !failed;
+  return (
+    <div className={`story-art ${showImage ? 'has-image' : ''}`} style={{ '--tone': story.tone } as CSSProperties}>
+      {showImage ? (
+        <img
+          className="story-art-img"
+          src={`/api/her-images/${story.image}`}
+          alt=""
+          loading="lazy"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <>
+          <span className="story-art-line" />
+          {story.image && <span className="story-art-missing">Artwork not installed</span>}
+        </>
+      )}
+      <span className="story-art-title">{story.title}</span>
+      <span className={`wardrobe-lane ${story.lane}`}>{story.lane === 'nsfw' ? '21+ NSFW' : 'SFW'}</span>
+      {locked && <span className="wardrobe-lock"><LockIcon size={13} /></span>}
+    </div>
   );
 }
 
@@ -824,16 +856,7 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
               const canStart = laneOpen && !isLocked;
               return (
                 <article className={`story-card ${story.lane}`} key={story.id}>
-                  <div className={`story-art ${story.image ? 'has-image' : ''}`} style={{ '--tone': story.tone } as CSSProperties}>
-                    {story.image ? (
-                      <img className="story-art-img" src={`/api/her-images/${story.image}`} alt="" loading="lazy" />
-                    ) : (
-                      <span className="story-art-line" />
-                    )}
-                    <span className="story-art-title">{story.title}</span>
-                    <span className={`wardrobe-lane ${story.lane}`}>{story.lane === 'nsfw' ? '21+ NSFW' : 'SFW'}</span>
-                    {isLocked && <span className="wardrobe-lock"><LockIcon size={13} /></span>}
-                  </div>
+                  <StoryArtwork story={story} locked={isLocked} />
                   <div className="story-body">
                     <p className="wardrobe-cat-label">{story.genre}</p>
                     <h3>{story.title}</h3>

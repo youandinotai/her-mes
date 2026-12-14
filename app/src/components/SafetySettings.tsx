@@ -10,8 +10,8 @@ export function SafetySettings({ notify }: Props) {
   const [settings, setSettings] = useState<StudioSettings | null>(null);
   const [primary, setPrimary] = useState('');
   const [mediator, setMediator] = useState('');
-  const [model, setModel] = useState('grok-imagine-image-2.0');
-  const [baseUrl, setBaseUrl] = useState('https://api.x.ai/v1');
+  const [model, setModel] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -111,27 +111,37 @@ export function SafetySettings({ notify }: Props) {
 
       <form className="settings-form" onSubmit={saveImage}>
         <p className="eyebrow image-eyebrow">
-          <SparkIcon size={13} /> Grok image (cloud)
+          <SparkIcon size={13} /> Image endpoint
         </p>
         <p className="settings-copy">
-          Fast cloud images for either lane. Needs an xAI API key. The Grok website sign-in cannot be used by
-          the API.
+          Leave blank until a local image service is configured. Adult-lane generation and judging accept only
+          loopback providers and local image results; missing services fail closed. Cloud endpoints are never
+          used for adult prompts, images, or negative prompts.
         </p>
         <label className="field">
           <span>Base URL</span>
-          <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
+          <input
+            value={baseUrl}
+            onChange={(event) => setBaseUrl(event.target.value)}
+            placeholder="http://127.0.0.1:8188/v1"
+            autoComplete="off"
+          />
         </label>
         <label className="field">
-          <span>Model</span>
-          <input value={model} onChange={(event) => setModel(event.target.value)} />
+          <span>Image model</span>
+          <input
+            value={model}
+            onChange={(event) => setModel(event.target.value)}
+            placeholder="Local image model name"
+          />
         </label>
         <label className="field">
-          <span>xAI API key {settings?.image.hasKey ? '(key set — leave blank to keep)' : ''}</span>
+          <span>API key (optional) {settings?.image.hasKey ? '(key set — leave blank to keep)' : ''}</span>
           <input
             type="password"
             value={apiKey}
             onChange={(event) => setApiKey(event.target.value)}
-            placeholder={settings?.image.hasKey ? '••••••••' : 'xai-…'}
+            placeholder={settings?.image.hasKey ? '••••••••' : 'Not required for a local service'}
           />
         </label>
         <button className="btn ghost small" type="submit" disabled={busy === 'image'}>

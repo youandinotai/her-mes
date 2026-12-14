@@ -201,7 +201,9 @@ export interface StudioAsset {
   mime: string;
   bytes: number;
   source: string;
-  prompt: string;
+  /** Clean-lane assets may include a prompt; adult assets expose only its digest. */
+  prompt?: string;
+  promptSha256?: string;
   lane: Lane;
   createdAt: string;
   status: 'clear' | 'held' | 'quarantined';

@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const sentinel = 'PRIVATE_NEGATIVE_SENTINEL_NEVER_RETURN';
+let child;
+let base;
+let dataDir;
+let cookie;
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function request(pathname, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (cookie) headers.Cookie = cookie;
+  if (options.body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(`${base}${pathname}`, { ...options, headers });
+  const text = await response.text();
+  let body;
+  try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+  return { response, body, text };
+}
+
+before(async () => {
+  dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-admin-'));
+  await fs.writeFile(path.join(dataDir, 'negative-prompts.json'), JSON.stringify({ negativePrompts: [sentinel] }));
+  const port = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  child = spawn(process.execPath, ['server/index.mjs'], {
+    cwd: APP_ROOT,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HM_HOST: '0.0.0.0',
+      HM_DATA_DIR: dataDir,
+      HM_HER_IMAGE_DIR: path.join(dataDir, 'empty-her-images'),
+      HM_NEGATIVE_PROMPTS_FILE: path.join(dataDir, 'negative-prompts.json'),
+      HM_ADMIN_KEY: 'owner-test-key',
+      HM_SECRET: 'test-only-session-secret',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let ready = false;
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    try {
+      const response = await fetch(`${base}/api/status`);
+      if (response.ok) { ready = true; break; }
+    } catch { /* server is still starting */ }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(ready, true, 'test server starts');
+  const session = await request('/api/session', {
+    method: 'POST',
+    body: JSON.stringify({ dob: '1990-01-01', lane: 'sfw' }),
+  });
+  assert.equal(session.response.status, 200);
+  assert.equal(session.body.admin, false, 'LAN loopback is not owner access');
+  cookie = session.response.headers.get('set-cookie').split(';', 1)[0];
+});
+
+after(async () => {
+  if (child && !child.killed) child.kill();
+  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
+});
+
+test('provider and studio-settings mutations require an owner session', async () => {
+  const provider = await request('/api/providers', {
+    method: 'POST',
+    body: JSON.stringify({ label: 'local test', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-test' }),
+  });
+  assert.equal(provider.response.status, 403);
+  assert.equal(provider.body.code, 'ADMIN_ONLY');
+
+  const settings = await request('/api/studio/settings', {
+    method: 'POST',
+    body: JSON.stringify({ image: { baseUrl: 'http://127.0.0.1:9999/v1', model: 'local-test' } }),
+  });
+  assert.equal(settings.response.status, 403);
+  assert.equal(settings.body.code, 'ADMIN_ONLY');
+
+  const unlocked = await request('/api/admin/unlock', {
+    method: 'POST',
+    body: JSON.stringify({ key: 'owner-test-key' }),
+  });
+  assert.equal(unlocked.response.status, 200);
+  cookie = unlocked.response.headers.get('set-cookie').split(';', 1)[0];
+  const owned = await request('/api/providers', {
+    method: 'POST',
+    body: JSON.stringify({ label: 'owner local test', baseUrl: 'http://127.0.0.1:11434/v1', model: 'local-test' }),
+  });
+  assert.equal(owned.response.status, 201);
+});
+
+test('missing Her portraits return a controlled local 404 without disclosure', async () => {
+  const result = await request('/api/her-images/look-not-installed.jpg');
+  assert.equal(result.response.status, 404);
+  assert.equal(result.body.code, 'NOT_FOUND');
+  assert.equal(result.text.includes(sentinel), false);
+  assert.equal(result.text.includes('http://'), false);
+  assert.equal(result.text.includes('https://'), false);
+});

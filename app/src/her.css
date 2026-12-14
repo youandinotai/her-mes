@@ -236,13 +236,29 @@
 .look-fallback {
   display: grid;
   place-items: center;
+  align-content: center;
+  gap: 7px;
   width: 100%;
   aspect-ratio: 4 / 5;
+  padding: 16px;
   border-radius: 8px;
   background: linear-gradient(160deg, #26262e, #0b0b0e);
+  color: var(--ink-dim);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.look-fallback .look-fallback-mark {
   color: var(--accent);
   font-size: 28px;
   font-weight: 800;
+}
+
+.look-fallback small {
+  color: var(--ink-mute);
+  font-size: 9px;
+  font-weight: 500;
 }
 
 .look-option-lane {
@@ -751,6 +767,18 @@
   object-fit: cover;
   opacity: 0.78;
   filter: saturate(0.82) contrast(1.05);
+}
+
+.story-art-missing {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 1;
+  max-width: 45%;
+  color: var(--ink-mute);
+  font-size: 9px;
+  line-height: 1.35;
+  text-align: right;
 }
 
 .story-art.has-image::after {

@@ -83,6 +83,13 @@ function adminOf(req, session = sessionOf(req)) {
   return OWNER_ALWAYS || session?.admin === true || isLocal(req);
 }
 
+function ownerOnly(req, res, next) {
+  if (!adminOf(req, req.session)) {
+    return fail(res, 403, 'Owner access is required for this setting.', 'ADMIN_ONLY');
+  }
+  next();
+}
+
 function adultOnly(req, res, next) {
   const session = sessionOf(req);
   if (!session || session.age < MIN_AGE) {
@@ -626,7 +633,7 @@ app.get('/api/providers', adultOnly, (req, res) => {
   });
 });
 
-app.post('/api/providers', adultOnly, async (req, res) => {
+app.post('/api/providers', adultOnly, ownerOnly, async (req, res) => {
   const label = clean(req.body?.label, 60);
   const baseUrl = clean(req.body?.baseUrl, 500);
   const model = clean(req.body?.model, 160);
@@ -644,7 +651,7 @@ app.post('/api/providers', adultOnly, async (req, res) => {
   res.status(201).json({ provider: publicProvider(provider, getDb().activeProviderId) });
 });
 
-app.patch('/api/providers/:id', adultOnly, async (req, res) => {
+app.patch('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
   for (const key of ['label', 'baseUrl', 'model']) {
@@ -659,7 +666,7 @@ app.patch('/api/providers/:id', adultOnly, async (req, res) => {
   res.json({ provider: publicProvider(provider, getDb().activeProviderId) });
 });
 
-app.delete('/api/providers/:id', adultOnly, async (req, res) => {
+app.delete('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   const db = getDb();
   if (!db.providers.some((p) => p.id === req.params.id)) {
     return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
@@ -671,7 +678,7 @@ app.delete('/api/providers/:id', adultOnly, async (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/providers/:id/activate', adultOnly, async (req, res) => {
+app.post('/api/providers/:id/activate', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
   if (!provider.baseUrl || !provider.model) {
@@ -683,7 +690,7 @@ app.post('/api/providers/:id/activate', adultOnly, async (req, res) => {
   res.json({ activeProviderId: provider.id });
 });
 
-app.post('/api/providers/:id/test', adultOnly, async (req, res) => {
+app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
   const base = (provider.baseUrl || '').replace(/\/+$/, '');
@@ -838,7 +845,7 @@ app.get('/api/studio/settings', adultOnly, (req, res) => {
   res.json(studioSettings());
 });
 
-app.post('/api/studio/settings', adultOnly, async (req, res) => {
+app.post('/api/studio/settings', adultOnly, ownerOnly, async (req, res) => {
   try {
     res.json(await saveStudioSettings(req.body || {}));
   } catch (error) {
