@@ -1,0 +1,118 @@
+import type {
+  Bundle,
+  ChatResult,
+  ConvertResult,
+  Character,
+  Lane,
+  LoreEntry,
+  Me,
+  Provider,
+  Quest,
+  SceneObject,
+  StudioAsset,
+  StudioHealth,
+  StudioJob,
+  StudioSettings,
+  World,
+} from './types';
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+  if (init.body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, { credentials: 'same-origin', ...init, headers });
+  const raw = await response.text();
+  let data: unknown = null;
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch {
+    data = raw;
+  }
+  if (!response.ok) {
+    const body = data as { error?: string; code?: string } | null;
+    throw new ApiError(body?.error || `Request failed (${response.status})`, response.status, body?.code);
+  }
+  return data as T;
+}
+
+const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) });
+const patch = (body: unknown) => ({ method: 'PATCH', body: JSON.stringify(body) });
+
+export type EntityKind = 'lore' | 'characters' | 'quests' | 'objects';
+
+export const api = {
+  me: () => request<Me>('/api/me'),
+  verify: (dob: string) => request<Me>('/api/session', post({ dob })),
+  setLane: (lane: Lane) => request<Me>('/api/lane', post({ lane })),
+  logout: () => request<{ ok: boolean }>('/api/logout', { method: 'POST' }),
+
+  worlds: () => request<{ worlds: World[] }>('/api/worlds'),
+  world: (id: string) => request<{ bundle: Bundle }>(`/api/worlds/${id}`),
+  importWorld: (body: { bundle?: unknown; text?: string; title?: string }) =>
+    request<{ bundle: Bundle }>('/api/worlds/import', post(body)),
+  createWorld: (body: { title: string; logline: string; genre: string; lane: Lane }) =>
+    request<{ world: World; bundle: Bundle }>('/api/worlds', post(body)),
+  patchWorld: (id: string, body: Partial<Pick<World, 'title' | 'logline' | 'genre'>>) =>
+    request<{ world: World }>(`/api/worlds/${id}`, patch(body)),
+  deleteWorld: (id: string) => request<{ ok: boolean }>(`/api/worlds/${id}`, { method: 'DELETE' }),
+
+  addEntity: <T extends LoreEntry | Character | Quest | SceneObject>(
+    kind: EntityKind,
+    worldId: string,
+    body: unknown,
+  ) => request<{ item: T; bundle: Bundle }>(`/api/worlds/${worldId}/${kind}`, post(body)),
+  patchEntity: <T extends LoreEntry | Character | Quest | SceneObject>(
+    kind: EntityKind,
+    id: string,
+    body: unknown,
+  ) => request<{ item: T; bundle: Bundle }>(`/api/${kind}/${id}`, patch(body)),
+  deleteEntity: (kind: EntityKind, id: string) =>
+    request<{ ok: boolean; bundle: Bundle }>(`/api/${kind}/${id}`, { method: 'DELETE' }),
+
+  providers: () => request<{ providers: Provider[]; activeProviderId: string | null }>('/api/providers'),
+  addProvider: (body: Partial<Provider> & { apiKey?: string }) =>
+    request<{ provider: Provider }>('/api/providers', post(body)),
+  patchProvider: (id: string, body: Partial<Provider> & { apiKey?: string | null }) =>
+    request<{ provider: Provider }>(`/api/providers/${id}`, patch(body)),
+  deleteProvider: (id: string) => request<{ ok: boolean }>(`/api/providers/${id}`, { method: 'DELETE' }),
+  activateProvider: (id: string) =>
+    request<{ activeProviderId: string }>(`/api/providers/${id}/activate`, { method: 'POST' }),
+  testProvider: (id: string) =>
+    request<{ ok: boolean; models: string[] }>(`/api/providers/${id}/test`, { method: 'POST' }),
+
+  chat: (
+    worldId: string,
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+    signal: AbortSignal,
+  ) => request<ChatResult>('/api/chat', { ...post({ worldId, messages }), signal }),
+
+  studioHealth: () => request<StudioHealth>('/api/studio/health'),
+  studioJobs: () => request<{ jobs: StudioJob[] }>('/api/studio/jobs'),
+  studioJob: (id: string) => request<{ job: StudioJob }>(`/api/studio/jobs/${id}`),
+  studioCreateJob: (worldId: string, kind: StudioJob['kind'], options: Record<string, unknown> = {}) =>
+    request<{ job: StudioJob }>('/api/studio/jobs', post({ worldId, kind, options })),
+  studioSettings: () => request<StudioSettings>('/api/studio/settings'),
+  saveStudioSettings: (body: Record<string, unknown>) =>
+    request<StudioSettings>('/api/studio/settings', post(body)),
+  generateImage: (worldId: string, prompt: string, aspectRatio: string) =>
+    request<{ asset: StudioAsset }>('/api/images/generate', post({ worldId, prompt, aspectRatio })),
+  assets: () =>
+    request<{
+      assets: StudioAsset[];
+      summary: { total: number; clear: number; held: number; quarantined: number };
+    }>('/api/assets'),
+  uploadAsset: (body: { name: string; mime: string; dataBase64: string }) =>
+    request<{ asset: StudioAsset }>('/api/assets/upload', post(body)),
+  convertFile: (body: { name: string; mime: string; dataBase64: string; title?: string }) =>
+    request<ConvertResult>('/api/convert', post(body)),
+};

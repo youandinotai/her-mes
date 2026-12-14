@@ -8,7 +8,14 @@ The agentic companion avatar — the feminine Hermes. NSFW lane. Private repo.
 
 ## What this is
 
-Her-Me's is the soul of the NSFW-lane Hermes agent. She's a full agent first (tools, MCPs, files, 3D, studio), a companion second — warm, confident, playful, flirty when the moment calls for it, never obnoxious, never one-note.
+Her-Me's is the soul of the NSFW-lane Hermes agent. She runs operations: lore, cast, files, 3D, the studio. She is also the owner's partner — warm, high-energy, openly flirty, past the early stage of a relationship, and never rude. A full agent first, a companion at the same time, never a generic assistant.
+
+## Prompt
+
+`HERMES_PROMPT.md` is the full system prompt for any model. Paste it into an
+Ollama Modelfile, another OpenAI-compatible client, or the studio app. It is sent
+as the system message, so it replaces the model's default assistant persona. The
+provider's own safety layer still runs; this prompt does not remove it.
 
 ## Talk to her
 
@@ -111,8 +118,76 @@ checklist and `skills/nsfw-local-studio/SKILL.md` for the procedure.
 
 3D runs through the `blender` MCP against the local Blender 5.3 install.
 
+## Studio app (browser)
+
+`app/` is the browser studio: an age-gated world book, cast, quest lab, live 3D
+blockout and an agent that drives all of it. The model chooses a tool, the server
+writes it to the world, the preview updates in the same response.
+
+```
+cd app
+npm install
+npm run build
+npm run studio       # web app + Python studio node
+```
+
+`npm run studio` starts both services. `npm start` starts only the web app.
+For hot reload, run `npm run dev:api` and `npm run dev` in two terminals.
+
+- **Age gate:** 21+ is checked on the server from a date of birth. Every read
+  and write needs the signed session; the adult lane is hidden from the safe
+  lane, and adult characters must be 21 or older.
+- **Models:** two cloud models only, both through Ollama — Kimi K3.1 Pro
+  (`kimi-k3.1-pro:cloud`) and MiniMax M3 (`minimax-m3:cloud`). Add a local Ollama
+  model if you want one. The stock `:cloud` tags are Ollama's own models, not
+  abliterated builds; point the model field at your own uncensored build if you
+  host one.
+- **3D:** three.js renders the world live. The Python studio node builds GLB
+  files in-house and drives Blender for renders.
+- **Export:** each world downloads as a design brief (Markdown), full world JSON,
+  or a GLB. JSON and text also import back into a world.
+- **Images:** Grok Imagine through the xAI API, then two vision judges.
+
+## Studio node (Python + Blender)
+
+`studio_node/` is the local compute service. It runs on the studio machine so the
+work uses that machine's CPU and GPU, not this VM.
+
+```
+python studio_node/server.py        # http://127.0.0.1:4310
+export BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe"
+```
+
+- **In-house GLB writer:** every world exports as a valid glTF 2.0 binary without
+  Blender. `avatar_glb` builds a named humanoid blockout the same way.
+- **Universal converter:** send text, Markdown, JSON, PNG, JPEG, WebP, GIF, MP4,
+  WebM, MOV, MKV or GLB. It writes world JSON, a lore-card SVG, a textured card
+  GLB, a book GLB and a Markdown brief. Images pass the judge before conversion;
+  video needs ffmpeg (the first frame becomes the card).
+- **Blender jobs:** `render_still`, `turntable` (MP4) and `vrm` run headless
+  through `blender_ops.py`. VRM needs a rigged armature and the VRM add-on; the
+  blockout has no bones, so VRM fails with that reason until you rig it. A GLB
+  export always works.
+- **Security:** the service binds to 127.0.0.1 and needs the token in
+  `studio_node/.token` (created on first run, gitignored). Adult jobs must carry
+  `ageVerified: true` from the gated app.
+- **Model setup:** run `ollama signin` on the studio node, then `ollama run
+  minimax-m3:cloud` and `ollama run kimi-k3.1-pro:cloud` once. The app's presets
+  point at `http://127.0.0.1:11434/v1`.
+- **Images:** set an xAI API key in Setup. The website sign-in cannot be used by
+  the API. The model defaults to `grok-imagine-image-2.0` at
+  `https://api.x.ai/v1`.
+- **Judges:** the first-pass judge runs only when needed; a non-clear answer
+  wakes the stronger mediator, which can clear a false alarm. A possible minor
+  from either model is locked for human review, never cleared by a model. The app
+  prepares the record and alerts in text only; it never files a report and never
+  deletes evidence. Retention is 365 days.
+
 ## Hard rules (from SOUL.md)
 
 - Adult work: always legal, always consensual, every depicted person 21+. No minors, no gore, no extreme violence.
 - Image safety: fail-closed local judge; a flagged image is never deleted or shown — archived and reported per protocol.
 - Lane: `youandinotai` pushes only. The clean-lane account owns the kids mission and the clean lane; those repos are read-only from here.
+- The studio app enforces the same rules in code: server-side 21+ gate, adult-lane
+  age floor on characters, a minor-term guard on adult prompts and writes, and a
+  lane lock that keeps adult worlds out of the safe lane.

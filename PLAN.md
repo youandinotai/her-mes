@@ -304,6 +304,68 @@ capabilities that would 404.
   runtime copy and still lacks only the local-studio routing sentence, because
   writes to it are approval-gated and that prompt timed out — not consent.
 
+## Phase 4 — Browser studio app
+
+- [x] `app/` — React + Vite front end, Express API, JSON store in `app/data`.
+- [x] Age gate at 21+, signed server session, safe and adult lanes, adult-lane
+      age floor on characters and a minor-term guard on prompts and writes.
+- [x] World book (lore, cast), game lab (quests, design brief, export) and a live
+      three.js blockout of objects plus cast.
+- [x] Agent harness: any OpenAI-compatible endpoint (Ollama, OmniRoute, OpenRouter,
+      xAI, custom), tool calls executed server-side against the open world.
+- [x] Eight tools: `create_lore_entry`, `create_character`, `create_quest`,
+      `create_scene_object`, `update_scene_object`, `search_world`, `update_world`,
+      `write_design_doc`.
+- [x] Verified: 21+ gate refuses under-21, safe lane hides the adult world, adult
+      lane refuses a 19-year-old character, minor-term prompt guard returns 422,
+      and one model turn drove two tools into the world and the 3D scene.
+
+## Phase 5 — Studio node, conversion and judges
+
+- [x] `studio_node/` Python service: health, job queue, token auth, artifacts.
+- [x] In-house glTF 2.0 GLB writer: world scene and named humanoid avatar, no
+      third-party libraries, no cloud.
+- [x] Blender headless path: scene build, PNG still, turntable MP4, VRM export
+      (VRM needs a rigged armature plus the add-on; the blockout has no bones).
+- [x] Only two cloud models: `kimi-k3.1-pro:cloud` and `minimax-m3:cloud` through
+      Ollama, plus one local Ollama slot. Legacy OpenAI/OpenRouter/xAI chat
+      presets are removed on load.
+- [x] Grok Imagine image option (xAI API key) for both lanes.
+- [x] Two-stage vision judge: a non-clear first pass wakes the mediator, the
+      mediator can clear a false alarm, and a minor flag from either model is
+      locked for human review. Evidence is 365-day, deny-served and never
+      auto-reported.
+- [x] Converters: world → GLB, avatar → GLB, renders, uploads, world JSON import,
+      text/markdown → lore import.
+- [x] Agent tools added: `build_world_glb`, `build_avatar_glb`, `render_scene`,
+      `render_turntable`, `generate_image`.
+- [x] Verified on this VM: GLB magic/version/length and node counts, avatar nodes,
+      token guard 401, Blender-missing failure text, GLB download through the web
+      app, primary-flag → mediator-clear (clear), minor flag → quarantine (403 on
+      file, meta with 365-day retention), image prompt guard 422, image generation
+      against a stub xAI endpoint, and the agent queuing a real job.
+
+## Phase 6 — Universal converter and portable prompt
+
+- [x] `studio_node/convert.py`: one file in, usable files out, standard library only.
+      Text and Markdown become world JSON, a lore-card SVG and a book GLB. PNG and
+      JPEG become an image copy, an SVG card and a textured card GLB (texture
+      embedded in the GLB). JSON becomes clean world JSON and a Markdown brief. GLB
+      becomes a world map of its nodes plus a brief. WebP and GIF make an SVG card.
+      Video takes the first frame with ffmpeg, then makes the card files; without
+      ffmpeg the job fails with that reason. Other file types are refused with 415.
+- [x] `POST /convert` on the node (token-guarded, up to 36 MB) and `POST /api/convert`
+      in the app. Images are judged before conversion; video frames are judged before
+      the outputs are released. A held file is not converted and no URL is returned.
+- [x] Node tab: "Convert any file" with output downloads, notes, and "Open as a world".
+- [x] `HERMES_PROMPT.md`: portable full-spec system prompt (identity, voice, work
+      rules, tools, converter, models, judges, adult spec, image safety, lane).
+- [x] Verified: text → 3 outputs through the app (9 lore entries, GLB magic `glTF`,
+      version 2, length matches); PNG → texture embedded in the card GLB with
+      `image/png`; JSON → world + brief; no token 401; unsupported type 415; video
+      without ffmpeg 409 with the install reason; image conversion held when the judge
+      is unavailable (fail-closed). Build passes.
+
 ## Lane
 
 `youandinotai` only. The clean-lane account owns the kids mission / clean lane, read-only from this lane.

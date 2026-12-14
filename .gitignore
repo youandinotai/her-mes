@@ -28,6 +28,15 @@ alerts.log
 *.pem
 *_meta.json
 
+# Studio app runtime data (sessions, provider keys, world db)
+app/data/
+app/dist/
+
+# Studio node runtime (token, artifacts, evidence)
+studio_node/.token
+studio_node/artifacts/
+studio_node/safety/
+
 # Tooling
 node_modules/
 __pycache__/

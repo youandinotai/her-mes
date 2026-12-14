@@ -1,0 +1,412 @@
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { api, ApiError } from '../api';
+import type { Lane, Me, Provider } from '../types';
+import { CheckIcon, LockIcon, PlusIcon, RefreshIcon, SparkIcon, TrashIcon, XIcon } from './Icons';
+import { SafetySettings } from './SafetySettings';
+
+type Props = {
+  me: Me;
+  providers: Provider[];
+  onRefresh: () => Promise<void>;
+  onLane: (lane: Lane) => Promise<void>;
+  onLogout: () => Promise<void>;
+  notify: (message: string) => void;
+};
+
+type Draft = { label: string; baseUrl: string; model: string; apiKey: string; kind: 'openai' | 'ollama' };
+
+export function SettingsPanel({ me, providers, onRefresh, onLane, onLogout, notify }: Props) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft>({ label: '', baseUrl: '', model: '', apiKey: '', kind: 'openai' });
+  const [showNew, setShowNew] = useState(false);
+  const [newDraft, setNewDraft] = useState<Draft>({
+    label: '',
+    baseUrl: '',
+    model: '',
+    apiKey: '',
+    kind: 'openai',
+  });
+  const [working, setWorking] = useState<string | null>(null);
+  const [tested, setTested] = useState<Record<string, string>>({});
+
+  const fail = (error: unknown) =>
+    notify(error instanceof ApiError ? error.message : 'That setting did not save.');
+
+  const startEdit = (provider: Provider) => {
+    setEditingId(provider.id);
+    setDraft({
+      label: provider.label,
+      baseUrl: provider.baseUrl,
+      model: provider.model,
+      apiKey: '',
+      kind: provider.kind,
+    });
+  };
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!editingId) return;
+    setWorking(editingId);
+    try {
+      await api.patchProvider(editingId, { ...draft, ...(draft.apiKey ? { apiKey: draft.apiKey } : {}) });
+      await onRefresh();
+      setEditingId(null);
+      notify('Provider saved.');
+    } catch (error) {
+      fail(error);
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    setWorking('new');
+    try {
+      await api.addProvider(newDraft);
+      await onRefresh();
+      setNewDraft({ label: '', baseUrl: '', model: '', apiKey: '', kind: 'openai' });
+      setShowNew(false);
+      notify('Provider added. Set it active to use it.');
+    } catch (error) {
+      fail(error);
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const activate = async (provider: Provider) => {
+    setWorking(provider.id);
+    try {
+      await api.activateProvider(provider.id);
+      await onRefresh();
+      notify(`${provider.label} is now the active model.`);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const test = async (provider: Provider) => {
+    setWorking(provider.id);
+    try {
+      const result = await api.testProvider(provider.id);
+      const summary = result.models.length
+        ? `Reachable. ${result.models.length} models, for example ${result.models.slice(0, 3).join(', ')}.`
+        : 'Reachable, but the endpoint listed no models.';
+      setTested((prev) => ({ ...prev, [provider.id]: summary }));
+      notify('Endpoint reachable.');
+    } catch (error) {
+      setTested((prev) => ({
+        ...prev,
+        [provider.id]: error instanceof ApiError ? error.message : 'The test failed.',
+      }));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const remove = async (provider: Provider) => {
+    if (!window.confirm(`Delete provider "${provider.label}"?`)) return;
+    try {
+      await api.deleteProvider(provider.id);
+      await onRefresh();
+      notify('Provider deleted.');
+    } catch (error) {
+      fail(error);
+    }
+  };
+
+  return (
+    <div className="page-scroll">
+      <section className="panel game-head">
+        <div>
+          <p className="eyebrow">Settings · harness</p>
+          <h1>Any model, one studio</h1>
+          <p className="world-logline">
+            Two cloud models only: Kimi K3.1 Pro and MiniMax M3, both through Ollama. Add a local Ollama model
+            if you want one. Keys stay on this server and never reach the browser.
+          </p>
+        </div>
+        <div className="game-head-actions">
+          <button className="btn ghost" type="button" onClick={() => void onRefresh()}>
+            <RefreshIcon /> Refresh
+          </button>
+          <button className="btn primary" type="button" onClick={() => setShowNew((open) => !open)}>
+            <PlusIcon /> Add endpoint
+          </button>
+        </div>
+      </section>
+
+      <div className="settings-grid">
+        <section className="panel book-panel">
+          <header className="panel-head">
+            <div>
+              <p className="eyebrow">Model providers</p>
+              <h2>{providers.length} configured</h2>
+            </div>
+          </header>
+
+          {showNew && (
+            <form className="inline-form" onSubmit={create}>
+              <div className="row">
+                <label className="field grow">
+                  <span>Name</span>
+                  <input
+                    value={newDraft.label}
+                    onChange={(event) => setNewDraft({ ...newDraft, label: event.target.value })}
+                    placeholder="My gateway"
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span>Kind</span>
+                  <select
+                    value={newDraft.kind}
+                    onChange={(event) =>
+                      setNewDraft({ ...newDraft, kind: event.target.value as 'openai' | 'ollama' })
+                    }
+                  >
+                    <option value="openai">OpenAI-compatible</option>
+                    <option value="ollama">Ollama</option>
+                  </select>
+                </label>
+              </div>
+              <label className="field">
+                <span>Base URL</span>
+                <input
+                  value={newDraft.baseUrl}
+                  onChange={(event) => setNewDraft({ ...newDraft, baseUrl: event.target.value })}
+                  placeholder="http://127.0.0.1:11434/v1"
+                  required
+                />
+              </label>
+              <div className="row">
+                <label className="field grow">
+                  <span>Model</span>
+                  <input
+                    value={newDraft.model}
+                    onChange={(event) => setNewDraft({ ...newDraft, model: event.target.value })}
+                    placeholder="llama3.1"
+                  />
+                </label>
+                <label className="field grow">
+                  <span>API key (optional)</span>
+                  <input
+                    type="password"
+                    value={newDraft.apiKey}
+                    onChange={(event) => setNewDraft({ ...newDraft, apiKey: event.target.value })}
+                    placeholder="sk-…"
+                  />
+                </label>
+              </div>
+              <button className="btn primary" type="submit" disabled={working === 'new'}>Add provider</button>
+            </form>
+          )}
+
+          <div className="provider-list">
+            {providers.map((provider) => (
+              <article className={`provider ${provider.active ? 'active' : ''}`} key={provider.id}>
+                <div className="provider-head">
+                  <span className={`radio ${provider.active ? 'on' : ''}`} aria-hidden="true" />
+                  <div className="provider-name">
+                    <strong>{provider.label}</strong>
+                    <span>
+                      {provider.baseUrl || 'no base URL'} · {provider.model || 'no model'} ·{' '}
+                      {provider.hasKey ? 'key set' : 'no key'}
+                    </span>
+                  </div>
+                  <div className="provider-actions">
+                    {provider.active ? (
+                      <span className="chip on">
+                        <CheckIcon size={12} /> Active
+                      </span>
+                    ) : (
+                      <button
+                        className="btn ghost small"
+                        type="button"
+                        onClick={() => activate(provider)}
+                        disabled={working === provider.id}
+                      >
+                        Use
+                      </button>
+                    )}
+                    <button
+                      className="btn ghost small"
+                      type="button"
+                      onClick={() => (editingId === provider.id ? setEditingId(null) : startEdit(provider))}
+                    >
+                      {editingId === provider.id ? <XIcon size={14} /> : 'Configure'}
+                    </button>
+                  </div>
+                </div>
+
+                {editingId === provider.id && (
+                  <form className="inline-form provider-form" onSubmit={save}>
+                    <div className="row">
+                      <label className="field grow">
+                        <span>Name</span>
+                        <input
+                          value={draft.label}
+                          onChange={(event) => setDraft({ ...draft, label: event.target.value })}
+                          required
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Kind</span>
+                        <select
+                          value={draft.kind}
+                          onChange={(event) => setDraft({ ...draft, kind: event.target.value as 'openai' | 'ollama' })}
+                        >
+                          <option value="openai">OpenAI-compatible</option>
+                          <option value="ollama">Ollama</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="field">
+                      <span>Base URL</span>
+                      <input
+                        value={draft.baseUrl}
+                        onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })}
+                        placeholder="https://api.openai.com/v1"
+                        required
+                      />
+                    </label>
+                    <div className="row">
+                      <label className="field grow">
+                        <span>Model</span>
+                        <input
+                          value={draft.model}
+                          onChange={(event) => setDraft({ ...draft, model: event.target.value })}
+                          placeholder="model name"
+                        />
+                      </label>
+                      <label className="field grow">
+                        <span>API key {provider.hasKey ? '(leave blank to keep)' : '(optional)'}</span>
+                        <input
+                          type="password"
+                          value={draft.apiKey}
+                          onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
+                          placeholder={provider.hasKey ? '••••••••' : 'sk-…'}
+                        />
+                      </label>
+                    </div>
+                    <div className="row">
+                      <button className="btn primary small" type="submit" disabled={working === provider.id}>
+                        Save
+                      </button>
+                      <button
+                        className="btn ghost small"
+                        type="button"
+                        onClick={() => test(provider)}
+                        disabled={working === provider.id}
+                      >
+                        Test endpoint
+                      </button>
+                      <button className="btn danger-ghost small" type="button" onClick={() => remove(provider)}>
+                        <TrashIcon /> Delete
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {tested[provider.id] && <p className="test-line">{tested[provider.id]}</p>}
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <div className="settings-side">
+          <SafetySettings notify={notify} />
+
+          <section className="panel book-panel">
+            <header className="panel-head">
+              <div>
+                <p className="eyebrow">Lane and age</p>
+                <h2>
+                  <LockIcon size={16} /> 21+ gate
+                </h2>
+              </div>
+            </header>
+            <p className="settings-copy">
+              Age check passed at {me.age}. The adult lane shows adult worlds and allows 21+ characters. The
+              safe lane hides adult worlds completely.
+            </p>
+            <div className="lane-switch large">
+              <button
+                type="button"
+                className={me.lane === 'sfw' ? 'on' : ''}
+                onClick={() => void onLane('sfw')}
+              >
+                Safe lane
+              </button>
+              <button
+                type="button"
+                className={me.lane === 'nsfw' ? 'on' : ''}
+                onClick={() => void onLane('nsfw')}
+              >
+                Adult 21+
+              </button>
+            </div>
+            <button className="btn danger-ghost" type="button" onClick={() => void onLogout()}>
+              Clear age check and sign out
+            </button>
+          </section>
+
+          <section className="panel book-panel">
+            <header className="panel-head">
+              <div>
+                <p className="eyebrow">Hard rules</p>
+                <h2>What the server enforces</h2>
+              </div>
+            </header>
+            <ul className="rules">
+              <li>
+                <CheckIcon size={14} /> Every write needs a session with a verified age of 21 or more.
+              </li>
+              <li>
+                <CheckIcon size={14} /> Adult lane: characters must be 21 or older. Under-21 is refused.
+              </li>
+              <li>
+                <CheckIcon size={14} /> Adult lane blocks known minor phrasings in lore, prompts and tool calls.
+              </li>
+              <li>
+                <CheckIcon size={14} /> Provider keys are stored server-side and returned masked only.
+              </li>
+              <li>
+                <CheckIcon size={14} /> All data stays in <code>app/data</code> on this machine.
+              </li>
+            </ul>
+          </section>
+
+          <section className="panel book-panel">
+            <header className="panel-head">
+              <div>
+                <p className="eyebrow">Tools</p>
+                <h2>
+                  <SparkIcon size={15} /> What the agent can do
+                </h2>
+              </div>
+            </header>
+            <ul className="tools-list">
+              <li><code>create_lore_entry</code><span>places, factions, items, events</span></li>
+              <li><code>create_character</code><span>cast with enforced ages</span></li>
+              <li><code>create_quest</code><span>acts, objectives, steps</span></li>
+              <li><code>create_scene_object</code><span>live 3D blockout nodes</span></li>
+              <li><code>update_scene_object</code><span>colour, scale, position</span></li>
+              <li><code>search_world</code><span>read the current world</span></li>
+              <li><code>update_world</code><span>title, genre, logline</span></li>
+              <li><code>write_design_doc</code><span>full design brief</span></li>
+            </ul>
+            <p className="settings-fine">
+              Any tool call is executed on the server against this world, then the reply and the new state come
+              back together. Nothing is described without being written.
+            </p>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

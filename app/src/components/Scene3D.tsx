@@ -1,0 +1,278 @@
+import { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { Character, SceneObject } from '../types';
+
+type Props = {
+  objects: SceneObject[];
+  characters: Character[];
+  accent: string;
+  selectedId: string | null;
+  onSelect?: (id: string | null) => void;
+};
+
+function geometryFor(shape: SceneObject['shape']): THREE.BufferGeometry {
+  switch (shape) {
+    case 'sphere':
+      return new THREE.SphereGeometry(0.72, 28, 20);
+    case 'cylinder':
+      return new THREE.CylinderGeometry(0.42, 0.62, 1.9, 24);
+    case 'torus':
+      return new THREE.TorusGeometry(0.72, 0.24, 20, 40);
+    case 'cone':
+      return new THREE.ConeGeometry(0.78, 1.9, 28);
+    case 'plane':
+      return new THREE.PlaneGeometry(2.1, 2.1);
+    default:
+      return new THREE.BoxGeometry(1.1, 1.1, 1.1);
+  }
+}
+
+function disposeTree(root: THREE.Object3D) {
+  root.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(material)) material.forEach((m) => m.dispose());
+    else material?.dispose();
+  });
+}
+
+export function Scene3D({ objects, characters, accent, selectedId, onSelect }: Props) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const worldGroup = useRef<THREE.Group | null>(null);
+  const meshById = useRef(new Map<string, THREE.Mesh>());
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const scene = new THREE.Scene();
+
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
+    camera.position.set(8.4, 5.6, 9.6);
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    } catch {
+      host.innerHTML = '<p class="canvas-fallback">This browser cannot show WebGL. The object list still works.</p>';
+      return;
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    renderer.domElement.setAttribute('aria-label', 'Live 3D scene preview');
+    host.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 1.1, 0);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.minDistance = 4;
+    controls.maxDistance = 24;
+    controls.maxPolarAngle = Math.PI * 0.485;
+    controls.autoRotate = !reduceMotion;
+    controls.autoRotateSpeed = 0.45;
+    controls.update();
+
+    scene.add(new THREE.HemisphereLight(0x9aa8bd, 0x08080a, 0.5));
+
+    const key = new THREE.DirectionalLight(0xffffff, 1.45);
+    key.position.set(5, 9, 6);
+    scene.add(key);
+
+    const rim = new THREE.PointLight(accent, 26, 26, 2);
+    rim.position.set(-6, 2.4, -5);
+    scene.add(rim);
+
+    const fill = new THREE.PointLight(0x5bb8c9, 12, 24, 2);
+    fill.position.set(6, 3.2, 6);
+    scene.add(fill);
+
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(9, 64),
+      new THREE.MeshStandardMaterial({ color: 0x0b0b0f, roughness: 0.82, metalness: 0.4 }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -0.02;
+    scene.add(floor);
+
+    const grid = new THREE.GridHelper(18, 18, 0x3a3a46, 0x1c1c24);
+    grid.position.y = 0.005;
+    (grid.material as THREE.Material).transparent = true;
+    (grid.material as THREE.Material).opacity = 0.55;
+    scene.add(grid);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(4.3, 4.34, 96),
+      new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.32, side: THREE.DoubleSide }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.01;
+    scene.add(ring);
+
+    const group = new THREE.Group();
+    scene.add(group);
+    worldGroup.current = group;
+
+    const clock = new THREE.Clock();
+    let frame = 0;
+    const animate = () => {
+      frame = requestAnimationFrame(animate);
+      const t = clock.getElapsedTime();
+      if (!reduceMotion) {
+        group.children.forEach((child, index) => {
+          if (child.userData.bob) {
+            child.position.y = child.userData.baseY + Math.sin(t * 0.9 + index * 1.7) * 0.035;
+          }
+        });
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    const resize = () => {
+      const width = host.clientWidth;
+      const height = host.clientHeight;
+      if (!width || !height) return;
+      renderer.setSize(width, height, false);
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(host);
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downAt = { x: 0, y: 0 };
+
+    const pick = (event: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(group.children, true);
+      for (const hit of hits) {
+        let node: THREE.Object3D | null = hit.object;
+        while (node && !node.userData.objectId) node = node.parent;
+        if (node?.userData.objectId) return node.userData.objectId as string;
+      }
+      return null;
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      downAt = { x: event.clientX, y: event.clientY };
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      const moved = Math.hypot(event.clientX - downAt.x, event.clientY - downAt.y);
+      if (moved > 6) return;
+      onSelectRef.current?.(pick(event));
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      renderer.domElement.style.cursor = pick(event) ? 'pointer' : 'grab';
+    };
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      controls.dispose();
+      disposeTree(scene);
+      renderer.dispose();
+      renderer.domElement.remove();
+      worldGroup.current = null;
+      meshById.current.clear();
+    };
+    // The scene is built once; data updates are applied by the effects below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const group = worldGroup.current;
+    if (!group) return;
+    for (const child of [...group.children]) {
+      group.remove(child);
+      disposeTree(child);
+    }
+    meshById.current.clear();
+
+    objects.forEach((object) => {
+      const material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(object.color),
+        roughness: 0.32,
+        metalness: 0.5,
+        emissive: new THREE.Color(object.color),
+        emissiveIntensity: 0.1,
+      });
+      const mesh = new THREE.Mesh(geometryFor(object.shape), material);
+      mesh.position.set(object.position[0], object.position[1], object.position[2]);
+      if (object.shape === 'plane') mesh.rotation.x = -Math.PI / 2;
+      mesh.scale.setScalar(object.scale);
+      mesh.userData.objectId = object.id;
+      group.add(mesh);
+      meshById.current.set(object.id, mesh);
+    });
+
+    const total = Math.max(characters.length, 1);
+    characters.forEach((character, index) => {
+      const angle = (index / total) * Math.PI * 2 - Math.PI / 2;
+      const radius = characters.length > 4 ? 4.1 : 3.3;
+      const figure = new THREE.Group();
+      figure.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+      figure.userData.baseY = 0;
+      figure.userData.bob = true;
+
+      const color = new THREE.Color(character.color);
+      const body = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.26, 0.8, 6, 16),
+        new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.4,
+          metalness: 0.35,
+          emissive: color,
+          emissiveIntensity: 0.08,
+        }),
+      );
+      body.position.y = 0.95;
+      figure.add(body);
+
+      const head = new THREE.Mesh(
+        new THREE.SphereGeometry(0.23, 22, 16),
+        new THREE.MeshStandardMaterial({ color: 0xdedee6, roughness: 0.62, metalness: 0.1 }),
+      );
+      head.position.y = 1.66;
+      figure.add(head);
+
+      const base = new THREE.Mesh(
+        new THREE.TorusGeometry(0.4, 0.014, 10, 48),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 }),
+      );
+      base.rotation.x = -Math.PI / 2;
+      base.position.y = 0.02;
+      figure.add(base);
+
+      group.add(figure);
+    });
+  }, [objects, characters]);
+
+  useEffect(() => {
+    meshById.current.forEach((mesh, id) => {
+      const material = mesh.material as THREE.MeshStandardMaterial;
+      material.emissiveIntensity = id === selectedId ? 0.85 : 0.1;
+    });
+  }, [selectedId, objects]);
+
+  return <div className="scene-host" ref={hostRef} />;
+}

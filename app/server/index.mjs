@@ -1,0 +1,877 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  MIN_AGE,
+  ageFromDob,
+  clearCookie,
+  createSession,
+  initAuth,
+  readSession,
+  serializeCookie,
+} from './auth.mjs';
+import { ProviderError, runAgent } from './agent.mjs';
+import { guardText } from './content.mjs';
+import {
+  convertFile,
+  createStudioJob,
+  getStudioJob,
+  listStudioJobs,
+  readStudioFile,
+  studioHealth,
+} from './studioNode.mjs';
+import {
+  AssetError,
+  generateImage,
+  listAssets,
+  quarantineSummary,
+  saveStudioSettings,
+  saveUpload,
+  serveAsset,
+  studioSettings,
+} from './assets.mjs';
+import {
+  buildBundle,
+  buildDesignDoc,
+  getDb,
+  initStore,
+  listWorlds,
+  mutate,
+  newId,
+  worldById,
+} from './store.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_ROOT = path.resolve(__dirname, '..');
+const DATA_DIR = process.env.HM_DATA_DIR || path.join(APP_ROOT, 'data');
+const PORT = Number(process.env.PORT || 3000);
+
+initAuth(DATA_DIR);
+await initStore(DATA_DIR);
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '50mb' }));
+
+const fail = (res, status, error, code) => res.status(status).json({ error, code });
+
+function sessionOf(req) {
+  return readSession(req);
+}
+
+function adultOnly(req, res, next) {
+  const session = sessionOf(req);
+  if (!session || session.age < MIN_AGE) {
+    return fail(res, 401, 'Age check required. The studio is 21+.', 'AGE_GATE');
+  }
+  req.session = session;
+  next();
+}
+
+function laneOf(req) {
+  return req.session?.lane === 'nsfw' ? 'nsfw' : 'sfw';
+}
+
+function clean(value, max = 500) {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function alertLine(line) {
+  try {
+    fs.appendFileSync(
+      path.join(DATA_DIR, 'alerts.log'),
+      `${new Date().toISOString()} ${line}\n`,
+      { mode: 0o600 },
+    );
+  } catch {
+    /* an alert that cannot be written must not take the request down */
+  }
+}
+
+function openWorld(req, res) {
+  const world = worldById(req.params.id || req.params.worldId);
+  if (!world) {
+    fail(res, 404, 'World not found.', 'NOT_FOUND');
+    return null;
+  }
+  if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') {
+    fail(res, 403, 'This world is in the adult lane. Switch lane to open it.', 'LANE_LOCKED');
+    return null;
+  }
+  return world;
+}
+
+function publicProvider(p, activeId) {
+  return {
+    id: p.id,
+    label: p.label,
+    baseUrl: p.baseUrl,
+    model: p.model,
+    kind: p.kind,
+    hasKey: Boolean(p.apiKey),
+    active: p.id === activeId,
+  };
+}
+
+/* ---------- session ---------- */
+
+app.get('/api/me', (req, res) => {
+  const session = sessionOf(req);
+  if (!session || session.age < MIN_AGE) {
+    return res.json({ verified: false, age: null, lane: 'sfw', nsfwUnlocked: false, minAge: MIN_AGE });
+  }
+  res.json({
+    verified: true,
+    age: session.age,
+    lane: session.lane === 'nsfw' ? 'nsfw' : 'sfw',
+    nsfwUnlocked: true,
+    minAge: MIN_AGE,
+  });
+});
+
+app.post('/api/session', (req, res) => {
+  const age = ageFromDob(clean(req.body?.dob, 10));
+  if (age === null) return fail(res, 400, 'Enter a real date of birth as YYYY-MM-DD.', 'BAD_DOB');
+  if (age < MIN_AGE) {
+    alertLine(`age-gate refused an account reporting ${age} years old`);
+    return fail(res, 403, `You must be ${MIN_AGE} or older to use this studio.`, 'TOO_YOUNG');
+  }
+  const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
+  const cookie = serializeCookie(createSession({ age, lane }));
+  res.setHeader('Set-Cookie', cookie);
+  res.json({ verified: true, age, lane, nsfwUnlocked: true, minAge: MIN_AGE });
+});
+
+app.post('/api/lane', adultOnly, (req, res) => {
+  const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
+  res.setHeader('Set-Cookie', serializeCookie(createSession({ age: req.session.age, lane })));
+  res.json({ verified: true, age: req.session.age, lane, nsfwUnlocked: true, minAge: MIN_AGE });
+});
+
+app.post('/api/logout', (req, res) => {
+  res.setHeader('Set-Cookie', clearCookie());
+  res.json({ ok: true });
+});
+
+/* ---------- worlds ---------- */
+
+app.get('/api/worlds', adultOnly, (req, res) => {
+  res.json({ worlds: listWorlds(laneOf(req)) });
+});
+
+app.post('/api/worlds', adultOnly, async (req, res) => {
+  const title = clean(req.body?.title, 120);
+  if (!title) return fail(res, 400, 'A world needs a title.', 'BAD_TITLE');
+  const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
+  if (lane === 'nsfw' && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'Switch to the adult lane before you create an adult world.', 'LANE_LOCKED');
+  }
+  const world = {
+    id: newId(),
+    title,
+    logline: clean(req.body?.logline, 600),
+    genre: clean(req.body?.genre, 80),
+    lane,
+    designDoc: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  await mutate((db) => db.worlds.push(world));
+  res.status(201).json({ world, bundle: buildBundle(world.id) });
+});
+
+app.post('/api/worlds/import', adultOnly, async (req, res) => {
+  const sessionLane = laneOf(req);
+  const bundle = req.body?.bundle;
+  const newWorld = {
+    id: newId(),
+    title: 'Imported world',
+    logline: '',
+    genre: '',
+    lane: sessionLane,
+    designDoc: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const lore = [];
+  const characters = [];
+  const quests = [];
+  const objects = [];
+
+  if (bundle && typeof bundle === 'object' && bundle.world) {
+    const lane = bundle.world.lane === 'nsfw' ? 'nsfw' : 'sfw';
+    if (lane === 'nsfw' && sessionLane !== 'nsfw') {
+      return fail(res, 403, 'Switch to the adult lane before you import an adult world.', 'LANE_LOCKED');
+    }
+    newWorld.title = clean(bundle.world.title, 120) || newWorld.title;
+    newWorld.logline = clean(bundle.world.logline, 600);
+    newWorld.genre = clean(bundle.world.genre, 80);
+    newWorld.lane = lane;
+    newWorld.designDoc = typeof bundle.world.designDoc === 'string' ? bundle.world.designDoc.slice(0, 60000) : '';
+
+    for (const entry of (Array.isArray(bundle.lore) ? bundle.lore : []).slice(0, 200)) {
+      const title = clean(entry?.title, 120);
+      const body = clean(entry?.body, 6000);
+      if (!title || !body) continue;
+      const blocked = guardText(`${title} ${body}`, lane);
+      if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
+      lore.push({
+        id: newId(),
+        worldId: newWorld.id,
+        kind: ['lore', 'faction', 'location', 'item', 'event'].includes(entry.kind) ? entry.kind : 'lore',
+        title,
+        body,
+        tags: Array.isArray(entry.tags) ? entry.tags.map((tag) => clean(tag, 40)).filter(Boolean).slice(0, 8) : [],
+        createdAt: newWorld.createdAt,
+      });
+    }
+    for (const character of (Array.isArray(bundle.characters) ? bundle.characters : []).slice(0, 120)) {
+      const name = clean(character?.name, 80);
+      const age = Number(character?.age);
+      if (!name || !Number.isInteger(age) || age < 18 || age > 120) continue;
+      if (lane === 'nsfw' && age < 21) {
+        return fail(res, 422, 'Adult world import refused: every character must be 21 or older.', 'AGE_RULE');
+      }
+      const blocked = guardText(`${name} ${character.summary || ''}`, lane);
+      if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
+      characters.push({
+        id: newId(),
+        worldId: newWorld.id,
+        name,
+        age,
+        role: clean(character.role, 120),
+        summary: clean(character.summary, 2000),
+        traits: Array.isArray(character.traits)
+          ? character.traits.map((tag) => clean(tag, 40)).filter(Boolean).slice(0, 8)
+          : [],
+        color: /^#[0-9a-f]{6}$/i.test(character.color || '') ? character.color : '#ff8a3d',
+        createdAt: newWorld.createdAt,
+      });
+    }
+    for (const quest of (Array.isArray(bundle.quests) ? bundle.quests : []).slice(0, 120)) {
+      const title = clean(quest?.title, 160);
+      const objective = clean(quest?.objective, 2000);
+      if (!title || !objective) continue;
+      quests.push({
+        id: newId(),
+        worldId: newWorld.id,
+        title,
+        act: clean(quest.act, 40) || 'Act I',
+        objective,
+        steps: Array.isArray(quest.steps) ? quest.steps.map((step) => clean(step, 300)).filter(Boolean).slice(0, 12) : [],
+        reward: clean(quest.reward, 200),
+        status: ['idea', 'active', 'done'].includes(quest.status) ? quest.status : 'idea',
+        createdAt: newWorld.createdAt,
+      });
+    }
+    for (const object of (Array.isArray(bundle.objects) ? bundle.objects : []).slice(0, 120)) {
+      const name = clean(object?.name, 120);
+      if (!name) continue;
+      const position = Array.isArray(object.position) ? object.position.map(Number) : [0, 0.5, 0];
+      objects.push({
+        id: newId(),
+        worldId: newWorld.id,
+        name,
+        shape: ['box', 'sphere', 'cylinder', 'torus', 'cone', 'plane'].includes(object.shape) ? object.shape : 'box',
+        color: /^#[0-9a-f]{6}$/i.test(object.color || '') ? object.color : '#ff8a3d',
+        position: [
+          Number.isFinite(position[0]) ? Math.max(-8, Math.min(8, position[0])) : 0,
+          Number.isFinite(position[1]) ? Math.max(0, Math.min(6, position[1])) : 0.5,
+          Number.isFinite(position[2]) ? Math.max(-8, Math.min(8, position[2])) : 0,
+        ],
+        rotation: [0, 0, 0],
+        scale: Number.isFinite(Number(object.scale)) ? Math.max(0.2, Math.min(3, Number(object.scale))) : 1,
+        note: clean(object.note, 300),
+        createdAt: newWorld.createdAt,
+      });
+    }
+  } else {
+    const text = typeof req.body?.text === 'string' ? req.body.text.slice(0, 200000) : '';
+    const title = clean(req.body?.title, 120) || 'Imported text';
+    if (!text.trim()) return fail(res, 400, 'Send a world JSON bundle or some text to import.', 'EMPTY_IMPORT');
+    newWorld.title = title;
+    const blocks = text.split(/\n\s*\n/).map((block) => block.trim()).filter(Boolean).slice(0, 60);
+    for (const block of blocks) {
+      const heading = /^#{1,4}\s+(.+)$/m.exec(block);
+      const lines = block.split('\n').filter((line) => line.trim());
+      const rawTitle = heading ? heading[1] : lines[0];
+      const body = block.replace(/^#{1,4}\s+.+$/m, '').trim() || block;
+      const entryTitle = (rawTitle || 'Note').replace(/^[-*\d.\s]+/, '').slice(0, 110);
+      if (!entryTitle) continue;
+      const blocked = guardText(`${entryTitle} ${body}`, sessionLane);
+      if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
+      lore.push({
+        id: newId(),
+        worldId: newWorld.id,
+        kind: 'lore',
+        title: entryTitle,
+        body: body.slice(0, 6000),
+        tags: ['imported'],
+        createdAt: newWorld.createdAt,
+      });
+    }
+  }
+
+  await mutate((db) => {
+    db.worlds.push(newWorld);
+    db.lore.push(...lore);
+    db.characters.push(...characters);
+    db.quests.push(...quests);
+    db.objects.push(...objects);
+  });
+  res.status(201).json({ bundle: buildBundle(newWorld.id) });
+});
+
+app.get('/api/worlds/:id', adultOnly, (req, res) => {
+  const world = openWorld(req, res);
+  if (!world) return;
+  res.json({ bundle: buildBundle(world.id) });
+});
+
+app.patch('/api/worlds/:id', adultOnly, async (req, res) => {
+  const world = openWorld(req, res);
+  if (!world) return;
+  if (typeof req.body?.title === 'string') world.title = clean(req.body.title, 120) || world.title;
+  if (typeof req.body?.logline === 'string') world.logline = clean(req.body.logline, 600);
+  if (typeof req.body?.genre === 'string') world.genre = clean(req.body.genre, 80);
+  world.updatedAt = new Date().toISOString();
+  await mutate(() => {});
+  res.json({ world });
+});
+
+app.delete('/api/worlds/:id', adultOnly, async (req, res) => {
+  const world = openWorld(req, res);
+  if (!world) return;
+  await mutate((db) => {
+    db.worlds = db.worlds.filter((w) => w.id !== world.id);
+    for (const key of ['lore', 'characters', 'quests', 'objects']) {
+      db[key] = db[key].filter((x) => x.worldId !== world.id);
+    }
+  });
+  res.json({ ok: true });
+});
+
+app.get('/api/worlds/:id/export', adultOnly, (req, res) => {
+  const world = openWorld(req, res);
+  if (!world) return;
+  const slug = world.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'world';
+  if (req.query.format === 'json') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${slug}.json"`);
+    return res.send(JSON.stringify(buildBundle(world.id), null, 2));
+  }
+  res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${slug}-design.md"`);
+  res.send(buildDesignDoc(world.id) || '');
+});
+
+/* ---------- entities ---------- */
+
+function entityRoute(key, make) {
+  app.post(`/api/worlds/:worldId/${key}`, adultOnly, async (req, res) => {
+    const world = openWorld(req, res);
+    if (!world) return;
+    const built = make(req.body || {}, world);
+    if (built.error) return fail(res, built.status || 400, built.error, built.code);
+    const blocked = guardText(JSON.stringify(built.value), laneOf(req));
+    if (blocked) {
+      alertLine(`adult-lane content guard refused a ${key} write`);
+      return fail(res, 422, blocked, 'CONTENT_GUARD');
+    }
+    await mutate((db) => {
+      db[key].push(built.value);
+      world.updatedAt = new Date().toISOString();
+    });
+    res.status(201).json({ item: built.value, bundle: buildBundle(world.id) });
+  });
+
+  app.patch(`/api/${key}/:itemId`, adultOnly, async (req, res) => {
+    const item = getDb()[key].find((x) => x.id === req.params.itemId);
+    if (!item) return fail(res, 404, 'Not found.', 'NOT_FOUND');
+    const world = worldById(item.worldId);
+    if (!world) return fail(res, 404, 'World not found.', 'NOT_FOUND');
+    if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
+    const built = make({ ...item, ...req.body }, world, item);
+    if (built.error) return fail(res, built.status || 400, built.error, built.code);
+    const blocked = guardText(JSON.stringify(built.value), laneOf(req));
+    if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
+    Object.assign(item, built.value);
+    world.updatedAt = new Date().toISOString();
+    await mutate(() => {});
+    res.json({ item, bundle: buildBundle(world.id) });
+  });
+
+  app.delete(`/api/${key}/:itemId`, adultOnly, async (req, res) => {
+    const item = getDb()[key].find((x) => x.id === req.params.itemId);
+    if (!item) return fail(res, 404, 'Not found.', 'NOT_FOUND');
+    const world = worldById(item.worldId);
+    if (world?.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
+    await mutate((db) => {
+      db[key] = db[key].filter((x) => x.id !== item.id);
+      if (world) world.updatedAt = new Date().toISOString();
+    });
+    res.json({ ok: true, bundle: world ? buildBundle(world.id) : null });
+  });
+}
+
+entityRoute('lore', (input, world, existing) => {
+  const title = clean(input.title, 120);
+  const body = clean(input.body, 6000);
+  if (!title) return { error: 'A lore entry needs a title.' };
+  if (!body) return { error: 'A lore entry needs a body.' };
+  return {
+    value: {
+      id: existing?.id || newId(),
+      worldId: world.id,
+      kind: ['lore', 'faction', 'location', 'item', 'event'].includes(input.kind) ? input.kind : 'lore',
+      title,
+      body,
+      tags: Array.isArray(input.tags)
+        ? input.tags.map((t) => clean(t, 40)).filter(Boolean).slice(0, 8)
+        : existing?.tags || [],
+      createdAt: existing?.createdAt || new Date().toISOString(),
+    },
+  };
+});
+
+entityRoute('characters', (input, world, existing) => {
+  const name = clean(input.name, 80);
+  const age = Number(input.age);
+  if (!name) return { error: 'A character needs a name.' };
+  if (!Number.isInteger(age) || age < 18 || age > 120) {
+    return { error: 'Age must be a whole number between 18 and 120.' };
+  }
+  if (world.lane === 'nsfw' && age < 21) {
+    return { error: 'Adult world: every character must be 21 or older.', status: 422, code: 'AGE_RULE' };
+  }
+  return {
+    value: {
+      id: existing?.id || newId(),
+      worldId: world.id,
+      name,
+      age,
+      role: clean(input.role, 120),
+      summary: clean(input.summary, 2000),
+      traits: Array.isArray(input.traits)
+        ? input.traits.map((t) => clean(t, 40)).filter(Boolean).slice(0, 8)
+        : existing?.traits || [],
+      color: /^#[0-9a-f]{6}$/i.test(input.color || '') ? input.color : existing?.color || '#ff8a3d',
+      createdAt: existing?.createdAt || new Date().toISOString(),
+    },
+  };
+});
+
+entityRoute('quests', (input, world, existing) => {
+  const title = clean(input.title, 160);
+  const objective = clean(input.objective, 2000);
+  if (!title) return { error: 'A quest needs a title.' };
+  if (!objective) return { error: 'A quest needs an objective.' };
+  return {
+    value: {
+      id: existing?.id || newId(),
+      worldId: world.id,
+      title,
+      act: clean(input.act, 40) || 'Act I',
+      objective,
+      steps: Array.isArray(input.steps)
+        ? input.steps.map((s) => clean(s, 300)).filter(Boolean).slice(0, 12)
+        : existing?.steps || [],
+      reward: clean(input.reward, 200),
+      status: ['idea', 'active', 'done'].includes(input.status) ? input.status : existing?.status || 'idea',
+      createdAt: existing?.createdAt || new Date().toISOString(),
+    },
+  };
+});
+
+entityRoute('objects', (input, world, existing) => {
+  const name = clean(input.name, 120);
+  if (!name) return { error: 'A 3D object needs a name.' };
+  const clamp = (v, min, max, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  const fallbackPosition = existing?.position || [0, 0.5, 0];
+  return {
+    value: {
+      id: existing?.id || newId(),
+      worldId: world.id,
+      name,
+      shape: ['box', 'sphere', 'cylinder', 'torus', 'cone', 'plane'].includes(input.shape)
+        ? input.shape
+        : existing?.shape || 'box',
+      color: /^#[0-9a-f]{6}$/i.test(input.color || '') ? input.color : existing?.color || '#ff8a3d',
+      position: [
+        clamp(input.x, -8, 8, fallbackPosition[0]),
+        clamp(input.y, 0, 6, fallbackPosition[1]),
+        clamp(input.z, -8, 8, fallbackPosition[2]),
+      ],
+      rotation: existing?.rotation || [0, 0, 0],
+      scale: clamp(input.scale, 0.2, 3, existing?.scale || 1),
+      note: typeof input.note === 'string' ? clean(input.note, 300) : existing?.note || '',
+      createdAt: existing?.createdAt || new Date().toISOString(),
+    },
+  };
+});
+
+/* ---------- providers ---------- */
+
+app.get('/api/providers', adultOnly, (req, res) => {
+  const db = getDb();
+  res.json({
+    providers: db.providers.map((p) => publicProvider(p, db.activeProviderId)),
+    activeProviderId: db.activeProviderId,
+  });
+});
+
+app.post('/api/providers', adultOnly, async (req, res) => {
+  const label = clean(req.body?.label, 60);
+  const baseUrl = clean(req.body?.baseUrl, 500);
+  const model = clean(req.body?.model, 160);
+  if (!label) return fail(res, 400, 'Give the provider a name.', 'BAD_PROVIDER');
+  if (!baseUrl) return fail(res, 400, 'A base URL is required, for example https://api.openai.com/v1.', 'BAD_PROVIDER');
+  const provider = {
+    id: newId(),
+    label,
+    baseUrl,
+    model,
+    kind: req.body?.kind === 'ollama' ? 'ollama' : 'openai',
+    apiKey: clean(req.body?.apiKey, 500),
+  };
+  await mutate((db) => db.providers.push(provider));
+  res.status(201).json({ provider: publicProvider(provider, getDb().activeProviderId) });
+});
+
+app.patch('/api/providers/:id', adultOnly, async (req, res) => {
+  const provider = getDb().providers.find((p) => p.id === req.params.id);
+  if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
+  for (const key of ['label', 'baseUrl', 'model']) {
+    if (typeof req.body?.[key] === 'string') provider[key] = clean(req.body[key], 500);
+  }
+  if (req.body?.kind === 'ollama' || req.body?.kind === 'openai') provider.kind = req.body.kind;
+  if (typeof req.body?.apiKey === 'string' && req.body.apiKey.trim()) {
+    provider.apiKey = req.body.apiKey.trim().slice(0, 500);
+  }
+  if (req.body?.apiKey === null) provider.apiKey = '';
+  await mutate(() => {});
+  res.json({ provider: publicProvider(provider, getDb().activeProviderId) });
+});
+
+app.delete('/api/providers/:id', adultOnly, async (req, res) => {
+  const db = getDb();
+  if (!db.providers.some((p) => p.id === req.params.id)) {
+    return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
+  }
+  await mutate(() => {
+    db.providers = db.providers.filter((p) => p.id !== req.params.id);
+    if (db.activeProviderId === req.params.id) db.activeProviderId = null;
+  });
+  res.json({ ok: true });
+});
+
+app.post('/api/providers/:id/activate', adultOnly, async (req, res) => {
+  const provider = getDb().providers.find((p) => p.id === req.params.id);
+  if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
+  if (!provider.baseUrl || !provider.model) {
+    return fail(res, 400, 'Set the base URL and model before you activate this provider.', 'INCOMPLETE');
+  }
+  await mutate((db) => {
+    db.activeProviderId = provider.id;
+  });
+  res.json({ activeProviderId: provider.id });
+});
+
+app.post('/api/providers/:id/test', adultOnly, async (req, res) => {
+  const provider = getDb().providers.find((p) => p.id === req.params.id);
+  if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
+  const base = (provider.baseUrl || '').replace(/\/+$/, '');
+  if (!base) return fail(res, 400, 'This provider has no base URL yet.', 'INCOMPLETE');
+  const headers = {};
+  if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+  try {
+    const response = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) });
+    const raw = await response.text();
+    if (!response.ok) {
+      return fail(res, 502, `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`, 'TEST_FAILED');
+    }
+    let models = [];
+    try {
+      const data = JSON.parse(raw);
+      models = (data.data || data.models || [])
+        .map((m) => m.id || m.name || m.model)
+        .filter(Boolean)
+        .slice(0, 25);
+    } catch {
+      /* a non-JSON /models answer still means the endpoint exists */
+    }
+    res.json({ ok: true, models });
+  } catch (error) {
+    fail(res, 502, `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
+  }
+});
+
+/* ---------- chat ---------- */
+
+app.post('/api/chat', adultOnly, async (req, res) => {
+  const world = worldById(req.body?.worldId);
+  if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');
+  if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
+  }
+
+  const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  const lastUser = [...messages].reverse().find((m) => m?.role === 'user');
+  const blocked = guardText(lastUser?.content, laneOf(req));
+  if (blocked) {
+    alertLine('adult-lane content guard refused a chat prompt');
+    return fail(res, 422, blocked, 'CONTENT_GUARD');
+  }
+
+  const db = getDb();
+  const provider = db.providers.find((p) => p.id === db.activeProviderId);
+  if (!provider) {
+    return fail(res, 409, 'No model is connected. Open Settings and activate a provider.', 'NO_PROVIDER');
+  }
+  if (!provider.model) {
+    return fail(res, 409, `${provider.label} has no model set. Add one in Settings.`, 'NO_MODEL');
+  }
+
+  try {
+    const result = await runAgent({
+      provider,
+      world,
+      lane: laneOf(req),
+      messages,
+    });
+    res.json({ ...result, provider: { label: provider.label, model: provider.model } });
+  } catch (error) {
+    if (error instanceof ProviderError) return fail(res, error.status, error.message, 'PROVIDER');
+    return fail(res, 500, `Agent run failed: ${error.message}`, 'AGENT');
+  }
+});
+
+/* ---------- studio node, assets, images ---------- */
+
+function jobWorld(worldId, lane) {
+  const bundle = buildBundle(worldId);
+  return {
+    ...bundle.world,
+    objects: bundle.objects,
+    characters: bundle.characters,
+    accent: lane === 'nsfw' ? '#ff5470' : '#57c5b6',
+  };
+}
+
+app.get('/api/studio/health', adultOnly, async (req, res) => {
+  const node = await studioHealth();
+  let jobs = [];
+  if (node.up) {
+    try {
+      jobs = await listStudioJobs();
+    } catch {
+      jobs = [];
+    }
+  }
+  res.json({ node, jobs: jobs.slice(0, 25), settings: studioSettings(), summary: quarantineSummary() });
+});
+
+app.get('/api/studio/jobs', adultOnly, async (req, res) => {
+  try {
+    res.json({ jobs: await listStudioJobs() });
+  } catch (error) {
+    fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
+  }
+});
+
+app.get('/api/studio/jobs/:id', adultOnly, async (req, res) => {
+  try {
+    res.json({ job: await getStudioJob(req.params.id) });
+  } catch (error) {
+    fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
+  }
+});
+
+app.post('/api/studio/jobs', adultOnly, async (req, res) => {
+  const world = worldById(req.body?.worldId);
+  if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');
+  if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
+  const kind = req.body?.kind;
+  if (!['scene_glb', 'avatar_glb', 'render_still', 'turntable', 'vrm'].includes(kind)) {
+    return fail(res, 400, 'Unknown studio job kind.', 'BAD_KIND');
+  }
+  try {
+    const job = await createStudioJob({
+      kind,
+      world: jobWorld(world.id, laneOf(req)),
+      options: req.body?.options || {},
+      ageVerified: true,
+    });
+    res.status(201).json({ job });
+  } catch (error) {
+    fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
+  }
+});
+
+app.get('/api/studio/files/:name', adultOnly, async (req, res) => {
+  try {
+    const file = await readStudioFile(req.params.name);
+    const ext = req.params.name.split('.').pop()?.toLowerCase();
+    const types = {
+      glb: 'model/gltf-binary',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      mp4: 'video/mp4',
+      vrm: 'model/gltf-binary',
+    };
+    res.setHeader('Content-Type', types[ext] || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.name}"`);
+    res.send(file.buffer);
+  } catch (error) {
+    fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
+  }
+});
+
+app.get('/api/studio/settings', adultOnly, (req, res) => {
+  res.json(studioSettings());
+});
+
+app.post('/api/studio/settings', adultOnly, async (req, res) => {
+  try {
+    res.json(await saveStudioSettings(req.body || {}));
+  } catch (error) {
+    fail(res, 400, error.message);
+  }
+});
+
+app.get('/api/assets', adultOnly, (req, res) => {
+  res.json({ assets: listAssets(), summary: quarantineSummary() });
+});
+
+app.get('/api/assets/:id/file', adultOnly, async (req, res) => {
+  try {
+    const file = await serveAsset(req.params.id, req.query.download === '1');
+    res.setHeader('Content-Type', file.mime);
+    res.setHeader(
+      'Content-Disposition',
+      `${file.download ? 'attachment' : 'inline'}; filename="${file.name.replace(/[^A-Za-z0-9._-]+/g, '-')}"`,
+    );
+    res.send(file.buffer);
+  } catch (error) {
+    if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
+    fail(res, 500, error.message);
+  }
+});
+
+app.post('/api/convert', adultOnly, async (req, res) => {
+  const name = clean(req.body?.name, 200) || 'file';
+  const mime = clean(req.body?.mime, 120);
+  const title = clean(req.body?.title, 120);
+  const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+  if (!dataBase64) return fail(res, 400, 'Send the file as dataBase64.', 'NO_FILE');
+  if (dataBase64.length > 48 * 1024 * 1024) {
+    return fail(res, 413, 'That file is too large. The converter accepts up to 36 MB.', 'FILE_TOO_BIG');
+  }
+  const lane = laneOf(req);
+  const fromImage = /^image\//i.test(mime);
+  const fromVideo = /^video\//i.test(mime);
+  try {
+    if (fromImage) {
+      const asset = await saveUpload({ name, mime, dataBase64, lane });
+      if (asset.status !== 'clear') {
+        return fail(res, 403, 'That image is held for review, so it was not converted.', 'HELD');
+      }
+    }
+
+    const result = await convertFile({ name, mime, dataBase64, title });
+
+    if (fromVideo) {
+      const frame = (result.outputs || []).find((item) => item.kind === 'image');
+      if (frame) {
+        const file = await readStudioFile(frame.name);
+        const asset = await saveUpload({
+          name: frame.name,
+          mime: frame.mime || 'image/png',
+          dataBase64: file.buffer.toString('base64'),
+          lane,
+        });
+        if (asset.status !== 'clear') {
+          return fail(res, 403, 'The video frame is held for review, so the outputs are not released.', 'HELD');
+        }
+      }
+    }
+
+    res.status(201).json(result);
+  } catch (error) {
+    if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
+    const status = error?.status || 502;
+    fail(res, status, error.message || 'The converter failed.', error?.code || 'CONVERT_FAILED');
+  }
+});
+
+app.post('/api/assets/upload', adultOnly, async (req, res) => {
+  try {
+    const asset = await saveUpload({
+      name: req.body?.name,
+      mime: req.body?.mime,
+      dataBase64: req.body?.dataBase64,
+      lane: laneOf(req),
+    });
+    res.status(201).json({ asset, summary: quarantineSummary() });
+  } catch (error) {
+    if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
+    fail(res, 500, error.message);
+  }
+});
+
+app.post('/api/images/generate', adultOnly, async (req, res) => {
+  const world = worldById(req.body?.worldId);
+  if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');
+  if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
+  try {
+    const asset = await generateImage({
+      prompt: clean(req.body?.prompt, 2000),
+      lane: laneOf(req),
+      aspectRatio: clean(req.body?.aspectRatio, 12),
+    });
+    res.status(201).json({ asset, summary: quarantineSummary() });
+  } catch (error) {
+    if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
+    fail(res, 500, error.message);
+  }
+});
+
+app.get('/api/status', (req, res) => {
+  const db = getDb();
+  const provider = db.providers.find((p) => p.id === db.activeProviderId);
+  res.json({
+    ok: true,
+    worlds: db.worlds.length,
+    provider: provider ? { label: provider.label, model: provider.model } : null,
+    minAge: MIN_AGE,
+  });
+});
+
+/* ---------- static app ---------- */
+
+const DIST = path.join(APP_ROOT, 'dist');
+if (fs.existsSync(DIST)) {
+  app.use(express.static(DIST, { index: false, maxAge: '1h' }));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/')) return next();
+    res.sendFile(path.join(DIST, 'index.html'));
+  });
+} else {
+  app.get('/', (req, res) => {
+    res
+      .status(200)
+      .type('text/plain')
+      .send('Her-Me\'s Studio API is running. Build the app with "npm run build", then restart.');
+  });
+}
+
+app.use((req, res) => fail(res, 404, 'Not found.', 'NOT_FOUND'));
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Her-Me's Studio on http://0.0.0.0:${PORT}  (data: ${DATA_DIR})`);
+});

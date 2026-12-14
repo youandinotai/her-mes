@@ -1,0 +1,30 @@
+{
+  "name": "her-mes-studio",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Her-Me's Studio - adult-gated agentic lore book, world builder, game lab and 3D preview.",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "start": "node server/index.mjs",
+    "studio": "node scripts/studio.mjs",
+    "dev:api": "PORT=3001 node server/index.mjs",
+    "dev": "vite",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/three": "^0.170.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}
