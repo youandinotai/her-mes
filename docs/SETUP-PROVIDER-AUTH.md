@@ -48,6 +48,11 @@ becomes code.
 - **OpenCode** is a possible provider and harness. He also says the DeepSeek
   harness in OpenCode is browser based and has already built a lot of the repo
   and URL features. Keep the two claims apart.
+- **Panda Router** (`aicodeking/PandaOrchestrator`, used by PandaCode) is the
+  model router he wants in front of the harness. It runs a 31 MB ONNX profiler on
+  the CPU, scores about 65 model cards, and returns a model name and an
+  escalation ladder in 10 to 25 ms. It has an HTTP API, a CLI, a Python API and
+  an MCP `route_task` tool. Nothing leaves the machine.
 - **Ollama** stays the local path: the two cloud models through the Ollama host,
   and local models on the 4070 Ti 12 GB and the 3070 8 GB.
 - He says Hermes has a skill named **hermes agent authoring** and can edit his
@@ -62,6 +67,10 @@ becomes code.
 - **Agent:** `runAgent` in `app/server/agent.mjs` posts to
   `/chat/completions`. OpenCode needs an OpenAI-compatible base URL, or a small
   adapter.
+- **Panda Router:** it is not a chat endpoint. It returns a model name and the
+  harness runs that model. Call `/route` (default `panda-router-serve --port
+  8765`) or the MCP `route_task`, then send the task to the picked provider. Do
+  not add it as an OpenAI-compatible base URL.
 - **Token storage:** a browser sign-in gives a token with expiry, refresh and
   revoke. The store has no shape for that yet. Adding it is real work, not a new
   text field.
@@ -83,6 +92,7 @@ becomes code.
 3. Can OpenCode serve an OpenAI-compatible endpoint, or does it need an adapter?
 4. Does the Hermes subscription give an API token, or only a logged-in session?
 5. Which host owns OmniRoute now?
+6. Which node runs `panda-router-serve`, and on which port?
 
 ## Check after the work
 
