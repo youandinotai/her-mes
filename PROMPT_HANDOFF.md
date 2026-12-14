@@ -3,6 +3,14 @@
 Repo docs MCP: https://gitmcp.io/Youandinotai/her-mes
 
 Setup provider sign-in: `docs/SETUP-PROVIDER-AUTH.md`.
+
+Lane homes on this node:
+
+- Clean sandbox: `C:\Users\joshi\.freebuff\worktrees\0bb60ce7\6ad542a01095b498e55b47f81ea7269de3bd57d7b49f9b74`
+  (a Trolly Agent clone, branch `freebuff/antigravity-sandbox-evaluation-workbench-setup`).
+- Adult install: `C:\STUDIO-4070TI\trolly-agent`, described below.
+
+They share code as source. They do not share data, keys or installs.
 Skills and agents: `docs/SKILLS-HANDOFF.md`.
 Decision model: `docs/DECISION-MODEL.md`.
 AI Studio decision prompt: `docs/AI-STUDIO-PROMPT.md`.

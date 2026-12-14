@@ -14,12 +14,12 @@ first, then PLAN. Do not build until I approve the plan.
 THE PRODUCT
 Two lanes, one decision core.
 - Lane A: Mission Control 3D. Clean. SFW only. 3D scene, world build, code.
-  It is the Antigravity Sandbox project on this computer: the Trolly Agent
-  worktree at
-  C:\Users\joshi\.freebuff\worktrees\0bb60ce7\6ad542a01095b498e55b47f81ea7269de3bd57d7b49f9b74,
-  branch freebuff/antigravity-sandbox-evaluation-workbench-setup, remote
-  Trollz1004/trolly-agent. The public upstream monorepo is
-  Trollz1004/ANTIGRAVITY, in mission-control/. Treat both as read only here.
+  It is the Antigravity Sandbox: a second working copy of the Trolly Agent
+  code, branch freebuff/antigravity-sandbox-evaluation-workbench-setup, remote
+  Trollz1004/trolly-agent. The adult studio is a different copy of the same
+  code. The public upstream monorepo is Trollz1004/ANTIGRAVITY
+  (mission-control/). Local commits in the sandbox are fine. Never push to the
+  public upstream.
 - Lane B: Her-Me adult studio. NSFW allowed, 21+ only. Private repo:
   youandinotai/her-mes.
 The lane is an input and a hard constraint. The same core serves both.
@@ -35,22 +35,27 @@ WHY TWO SEPARATE VERSIONS
 
 THE CYCLE FOR EVERY TASK
 1. Ingest: user text, any images, lane, open world, provider list, skill list.
-2. Decision pass 1: task type, difficulty, needs vision, needs deep reasoning,
-   skill or agency-agent role, model, fallback ladder, lane_ok, age_ok.
-3. Image judgement: every image, SFW or NSFW. Return probabilities for:
-   apparent age 21+, minor present (a hard legal block), explicit content,
-   policy fit for the lane, and a one-line description.
-4. Decision pass 2 on the same model: combine pass 1 and the image verdicts.
+2. Lane fit: score the same task for Lane A and Lane B. The caller says which
+   lane it came from, but the service checks both and refuses a task that fits
+   neither.
+3. Decision pass 1: task type, difficulty, needs vision, needs deep reasoning,
+   skill or agency-agent role, model, fallback ladder, lane_fit_a, lane_fit_b,
+   age_ok.
+4. Image judgement: every image, SFW or NSFW, judged once and used for both
+   lanes. Return probabilities for: apparent age 21+, minor present (a hard
+   legal block), explicit content, policy fit for each lane, and a one-line
+   description.
+5. Decision pass 2 on the same model: combine pass 1 and the image verdicts.
    Return the final A or B route, or a refusal, with a reason and confidences.
    This second pass is the final answer for the task.
-5. Execute: the chosen skill or agent and model run the task.
-6. Compliance: record, archive, notify.
+6. Execute: the chosen skill or agent and model run the task.
+7. Compliance: record, archive, notify.
 
 THE QUESTIONS
 Use the Decisions API types: noul (yes/no), choice, score.
-Pass 1: lane_check, task_type, difficulty 1-10 with a rubric, needs_vision,
-needs_deep_reasoning, skill (from my list), model (from my list), ladder_size,
-age_ok.
+Pass 1: lane_check, lane_fit_a, lane_fit_b, task_type, difficulty 1-10 with a
+rubric, needs_vision, needs_deep_reasoning, skill (from my list), model (from
+my list), ladder_size, age_ok.
 Pass 2: accept_route, lane_match, image_age_ok, image_minor_present,
 image_explicit, image_policy_ok, final_skill, final_model, refusal_reason.
 Every question has a fixed option list. Never ask for free text.
@@ -62,7 +67,9 @@ RULES
 - If age_ok, image_age_ok or lane_match is under 0.9, refuse. Do not route.
 - If a minor is present with any probability above 0.5 (adjustable), refuse and
   alert.
-- Adult input never goes to a cloud model. The adult lane uses the local path.
+- Adult input never goes to a cloud model. For Lane B, send a stripped brief
+  only (task type, difficulty, flags; no explicit text, no images), or run the
+  decision locally. If neither holds, refuse.
 - A refusal is never silent. It writes a record and notifies the owner.
 
 COMPLIANCE (must be in the build)
@@ -74,8 +81,11 @@ COMPLIANCE (must be in the build)
   failure, or a route that changed after the image judgement.
 - A lawful-path guard: refuse illegal, non-consensual or minor content. Do not
   offer a workaround, a rewrite or a "test" version.
-- Negative prompts live in my local file. Load them as a filter. Do not invent
-  new ones and do not print them.
+- The same record, refusal and alert rules apply to Hermes and to Buffy, not
+  only to this service.
+- Negative prompts live in my local file. I will paste the list into this
+  chat. Write it to a local JSON file, load it as a filter, and never print it
+  in output, logs or errors.
 
 PLANNING FIRST
 Before you build, return a plan with:
@@ -112,9 +122,18 @@ in plain form; log a hash and the verdicts.
 
 The owner is testing whether the AI Studio coder agent can help design the
 decision layer against `gemini-decision-1`. Two lanes share one core: Mission
-Control 3D (clean, the Antigravity Sandbox worktree on this node, read only) and
-Her-Me (21+ adult, private `youandinotai/her-mes`). Every image, SFW or NSFW, is judged
-and fed back into the same decision model for the final A or B route. Each task
+Control 3D (clean) and Her-Me (21+ adult). Their homes on this node:
+
+- Clean sandbox: `C:\Users\joshi\.freebuff\worktrees\0bb60ce7\6ad542a01095b498e55b47f81ea7269de3bd57d7b49f9b74`,
+  branch `freebuff/antigravity-sandbox-evaluation-workbench-setup`.
+- Adult install: `C:\STUDIO-4070TI\trolly-agent`, the same code in its adult
+  configuration.
+- Adult repo: `youandinotai/her-mes`.
+
+The clean sandbox is a second working copy, not a second product.
+
+Every image, SFW or NSFW, is judged and fed back into the same decision model
+for the final A or B route. Each task
 writes a compliance record, a refusal writes its own record, and the owner is
 alerted. The 21+ rule is separate from the minor block.
 

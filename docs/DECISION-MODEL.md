@@ -47,15 +47,16 @@ So the platform needs two layers, not one:
 - Two budgets: a fast route (about 200 ms) and a deep plan (1 to 3 s on the
   4070 Ti).
 
-## Two lanes, two repos
+## Where the lanes live
 
-- **Mission Control 3D (clean):** the Antigravity Sandbox project on this node,
-  at `C:\Users\joshi\.freebuff\worktrees\0bb60ce7\6ad542a01095b498e55b47f81ea7269de3bd57d7b49f9b74`,
+- **Clean sandbox (Mission Control 3D):**
+  `C:\Users\joshi\.freebuff\worktrees\0bb60ce7\6ad542a01095b498e55b47f81ea7269de3bd57d7b49f9b74`,
   branch `freebuff/antigravity-sandbox-evaluation-workbench-setup`, remote
-  `Trollz1004/trolly-agent`. The public upstream monorepo is
-  `Trollz1004/ANTIGRAVITY` (`mission-control/`). Read only for this work: no
-  adult code, assets, prompts or keys.
-- **Her-Me (adult):** private `youandinotai/her-mes`. 21+ only.
+  `Trollz1004/trolly-agent`. Local commits are fine. The public upstream is
+  `Trollz1004/ANTIGRAVITY` (`mission-control/`); never push to it.
+- **Adult install:** `C:\STUDIO-4070TI\trolly-agent`, the same Trolly Agent
+  code in its adult configuration, described in `PROMPT_HANDOFF.md`.
+- **Adult repo:** private `youandinotai/her-mes`. 21+ only.
 
 The router code is shared as source. The deployments, data and keys are not.
 
