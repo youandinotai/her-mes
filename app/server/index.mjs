@@ -13,6 +13,7 @@ import {
   serializeCookie,
 } from './auth.mjs';
 import { ProviderError, runAgent } from './agent.mjs';
+import { assertLocalProvider } from './localPolicy.mjs';
 import { guardAgeText, guardText } from './content.mjs';
 import {
   convertFile,
@@ -704,6 +705,7 @@ app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
   const headers = {};
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   try {
+    assertLocalProvider(provider, laneOf(req), 'provider test');
     const response = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) });
     const raw = await response.text();
     if (!response.ok) {
@@ -721,6 +723,7 @@ app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
     }
     res.json({ ok: true, models });
   } catch (error) {
+    if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
     fail(res, 502, `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
   }
 });
@@ -779,11 +782,11 @@ function jobWorld(worldId, lane) {
 }
 
 app.get('/api/studio/health', adultOnly, async (req, res) => {
-  const node = await studioHealth();
+  const node = await studioHealth(laneOf(req));
   let jobs = [];
   if (node.up) {
     try {
-      jobs = await listStudioJobs();
+      jobs = await listStudioJobs(laneOf(req));
     } catch {
       jobs = [];
     }
@@ -793,7 +796,7 @@ app.get('/api/studio/health', adultOnly, async (req, res) => {
 
 app.get('/api/studio/jobs', adultOnly, async (req, res) => {
   try {
-    res.json({ jobs: await listStudioJobs() });
+    res.json({ jobs: await listStudioJobs(laneOf(req)) });
   } catch (error) {
     fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
   }
@@ -801,7 +804,7 @@ app.get('/api/studio/jobs', adultOnly, async (req, res) => {
 
 app.get('/api/studio/jobs/:id', adultOnly, async (req, res) => {
   try {
-    res.json({ job: await getStudioJob(req.params.id) });
+    res.json({ job: await getStudioJob(req.params.id, laneOf(req)) });
   } catch (error) {
     fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
   }
@@ -821,6 +824,7 @@ app.post('/api/studio/jobs', adultOnly, async (req, res) => {
       world: jobWorld(world.id, laneOf(req)),
       options: req.body?.options || {},
       ageVerified: true,
+      lane: laneOf(req),
     });
     res.status(201).json({ job });
   } catch (error) {
@@ -830,7 +834,7 @@ app.post('/api/studio/jobs', adultOnly, async (req, res) => {
 
 app.get('/api/studio/files/:name', adultOnly, async (req, res) => {
   try {
-    const file = await readStudioFile(req.params.name);
+    const file = await readStudioFile(req.params.name, laneOf(req));
     const ext = req.params.name.split('.').pop()?.toLowerCase();
     const types = {
       glb: 'model/gltf-binary',
@@ -898,12 +902,12 @@ app.post('/api/convert', adultOnly, async (req, res) => {
       }
     }
 
-    const result = await convertFile({ name, mime, dataBase64, title });
+    const result = await convertFile({ name, mime, dataBase64, title, lane });
 
     if (fromVideo) {
       const frame = (result.outputs || []).find((item) => item.kind === 'image');
       if (frame) {
-        const file = await readStudioFile(frame.name);
+        const file = await readStudioFile(frame.name, lane);
         const asset = await saveUpload({
           name: frame.name,
           mime: frame.mime || 'image/png',

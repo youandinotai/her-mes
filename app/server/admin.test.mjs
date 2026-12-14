@@ -128,3 +128,32 @@ test('mannequin route serves only checked-in LOD assets', async () => {
     assert.equal(result.text.includes(sentinel), false);
   }
 });
+
+test('adult provider tests reject remote endpoints before fetching them', async () => {
+  const previousCookie = cookie;
+  try {
+    const adult = await request('/api/session', {
+      method: 'POST',
+      body: JSON.stringify({ dob: '1990-01-01', lane: 'nsfw' }),
+    });
+    assert.equal(adult.response.status, 200);
+    cookie = adult.response.headers.get('set-cookie').split(';', 1)[0];
+    const unlocked = await request('/api/admin/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ key: 'owner-test-key' }),
+    });
+    assert.equal(unlocked.response.status, 200);
+    cookie = unlocked.response.headers.get('set-cookie').split(';', 1)[0];
+    const provider = await request('/api/providers', {
+      method: 'POST',
+      body: JSON.stringify({ label: 'remote test', baseUrl: 'https://cloud.example/v1', model: 'remote-model' }),
+    });
+    assert.equal(provider.response.status, 201);
+    const result = await request(`/api/providers/${provider.body.provider.id}/test`, { method: 'POST' });
+    assert.equal(result.response.status, 400);
+    assert.equal(result.body.code, 'adult_local_only');
+    assert.equal(result.text.includes('cloud.example'), false);
+  } finally {
+    cookie = previousCookie;
+  }
+});

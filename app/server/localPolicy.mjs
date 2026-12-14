@@ -19,7 +19,7 @@ export function isLoopbackUrl(value) {
 }
 
 function policyError(purpose, message) {
-  return purpose === 'chat' || purpose === 'agent'
+  return purpose === 'chat' || purpose === 'agent' || purpose.startsWith('provider')
     ? new ProviderError(message, 400, 'adult_local_only')
     : new AssetError(message, 400, 'adult_local_only');
 }

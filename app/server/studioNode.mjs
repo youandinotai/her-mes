@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isLoopbackUrl } from './localPolicy.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
@@ -25,7 +26,14 @@ function readToken() {
   }
 }
 
-async function call(pathname, { method = 'GET', body, timeout = 20000 } = {}) {
+function assertLocalStudioNode(lane) {
+  if (lane === 'nsfw' && !isLoopbackUrl(BASE)) {
+    throw new StudioError('Adult studio work requires a loopback studio node on this machine.', 400, 'adult_local_only');
+  }
+}
+
+async function call(pathname, { method = 'GET', body, timeout = 20000, lane } = {}) {
+  assertLocalStudioNode(lane);
   const token = readToken();
   const headers = { 'x-studio-token': token };
   if (body) headers['Content-Type'] = 'application/json';
@@ -57,26 +65,30 @@ async function call(pathname, { method = 'GET', body, timeout = 20000 } = {}) {
   return data;
 }
 
-export async function studioHealth() {
+export async function studioHealth(lane) {
   try {
-    const data = await call('/health', { timeout: 4000 });
+    const data = await call('/health', { timeout: 4000, lane });
     return { up: true, url: BASE, ...data };
   } catch (error) {
+    if (lane === 'nsfw' && !isLoopbackUrl(BASE)) {
+      return { up: false, error: error.message };
+    }
     return { up: false, url: BASE, error: error.message };
   }
 }
 
-export async function createStudioJob({ kind, world, options = {}, ageVerified = false }) {
+export async function createStudioJob({ kind, world, options = {}, ageVerified = false, lane }) {
   if (!ALLOWED.has(kind)) throw new StudioError('Unknown studio job.', 400, 'BAD_KIND');
   const data = await call('/jobs', {
     method: 'POST',
     body: { kind, world, options, ageVerified },
     timeout: 20000,
+    lane,
   });
   return data.job;
 }
 
-export async function convertFile({ name, mime, dataBase64, title }) {
+export async function convertFile({ name, mime, dataBase64, title, lane }) {
   return call('/convert', {
     method: 'POST',
     body: {
@@ -86,22 +98,24 @@ export async function convertFile({ name, mime, dataBase64, title }) {
       options: title ? { title } : {},
     },
     timeout: 300000,
+    lane,
   });
 }
 
-export async function listStudioJobs() {
-  const data = await call('/jobs', { timeout: 8000 });
+export async function listStudioJobs(lane) {
+  const data = await call('/jobs', { timeout: 8000, lane });
   return data.jobs || [];
 }
 
-export async function getStudioJob(id) {
+export async function getStudioJob(id, lane) {
   if (!/^[A-Za-z0-9-]+$/.test(id)) throw new StudioError('Bad job id.', 400, 'BAD_ID');
-  const data = await call(`/jobs/${id}`, { timeout: 8000 });
+  const data = await call(`/jobs/${id}`, { timeout: 8000, lane });
   return data.job;
 }
 
-export async function readStudioFile(name) {
+export async function readStudioFile(name, lane) {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new StudioError('Bad file name.', 400, 'BAD_FILE');
+  assertLocalStudioNode(lane);
   const token = readToken();
   let response;
   try {

@@ -480,7 +480,7 @@ export async function executeTool(name, rawArgs, ctx) {
         }
       }
       try {
-        const job = await createStudioJob({ kind: jobKind, world: worldPayload, options, ageVerified: true });
+        const job = await createStudioJob({ kind: jobKind, world: worldPayload, options, ageVerified: true, lane });
         return {
           ok: true,
           summary: `Queued ${jobKind.replace(/_/g, ' ')} as ${job.id}. The Node tab shows progress and the download.`,
