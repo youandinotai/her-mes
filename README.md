@@ -125,6 +125,7 @@ concurrent renders from different processes can still contend.
 - `MISSION_OS_PROMPT.md` — the clean-lane 3D technical director prompt. Never load it in the adult profile.
 - `PROMPT_HANDOFF.md` — the two-lane handoff index and the local app status.
 - `docs/original-soul.md` — the previous soul (research-agent default), kept for rollback.
+- `docs/OPEN-BOOK.md` — AI-assisted authorship, accountability, learning from failures, compliance intent, and the repository preservation rule.
 - `PLAN.md` — the build plan: soul → skills/MCPs → 3D avatar dashboard (openclaw + hermes in parallel).
 - `mcp/uncensored_local_studio/server.py` — the local studio MCP (9 tools). Fail-closed judge, non-blocking jobs, quarantine on flag.
 - `skills/nsfw-local-studio/SKILL.md` — the skill that drives the studio (submitted → poll → deliver).
