@@ -13,13 +13,16 @@ import {
   serializeCookie,
 } from './auth.mjs';
 import { ProviderError, runAgent } from './agent.mjs';
-import { guardText } from './content.mjs';
+import { assertLocalProvider, fetchWithLane } from './localPolicy.mjs';
+import { guardAgeText, guardText } from './content.mjs';
 import {
   convertFile,
   createStudioJob,
   getStudioJob,
   listStudioJobs,
+  readPendingStudioFile,
   readStudioFile,
+  releaseStudioFiles,
   studioHealth,
 } from './studioNode.mjs';
 import {
@@ -46,6 +49,13 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.HM_DATA_DIR || path.join(APP_ROOT, 'data');
+const HER_IMAGE_DIR = process.env.HM_HER_IMAGE_DIR || path.join(DATA_DIR, 'her-images');
+const MANNEQUIN_DIR = path.resolve(APP_ROOT, '..', 'studio_node', 'vendor', 'antigravity', 'mannequin');
+const MANNEQUIN_FILES = new Map([
+  ['lod0', 'mannequin-lod0.glb'],
+  ['lod1', 'mannequin-lod1.glb'],
+  ['lod2', 'mannequin-lod2.glb'],
+]);
 const PORT = Number(process.env.PORT || 3000);
 
 initAuth(DATA_DIR);
@@ -56,9 +66,37 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '50mb' }));
 
 const fail = (res, status, error, code) => res.status(status).json({ error, code });
+const OWNER_ALWAYS = process.env.HM_ADMIN === '1';
+const LAN_MODE = process.env.HM_LAN === '1';
+const HOST = process.env.HM_HOST || (LAN_MODE ? '0.0.0.0' : '127.0.0.1');
+const LOOPBACK_ONLY = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
 
 function sessionOf(req) {
   return readSession(req);
+}
+
+/**
+ * Owner on this machine only. A loopback peer can also be a tunnel, so this
+ * check is off when the server listens beyond loopback, and it refuses any
+ * request that carries proxy headers.
+ */
+function isLocal(req) {
+  if (!LOOPBACK_ONLY) return false;
+  if (req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.headers.forwarded) return false;
+  const raw = req.socket?.remoteAddress || req.ip || '';
+  return raw === '127.0.0.1' || raw === '::1' || raw === '::ffff:127.0.0.1';
+}
+
+/** Owner access: local request, HM_ADMIN=1, or a session that already holds it. */
+function adminOf(req, session = sessionOf(req)) {
+  return OWNER_ALWAYS || session?.admin === true || isLocal(req);
+}
+
+function ownerOnly(req, res, next) {
+  if (!adminOf(req, req.session)) {
+    return fail(res, 403, 'Owner access is required for this setting.', 'ADMIN_ONLY');
+  }
+  next();
 }
 
 function adultOnly(req, res, next) {
@@ -120,14 +158,25 @@ function publicProvider(p, activeId) {
 app.get('/api/me', (req, res) => {
   const session = sessionOf(req);
   if (!session || session.age < MIN_AGE) {
-    return res.json({ verified: false, age: null, lane: 'sfw', nsfwUnlocked: false, minAge: MIN_AGE });
+    return res.json({
+      verified: false,
+      age: null,
+      lane: 'sfw',
+      nsfwUnlocked: false,
+      minAge: MIN_AGE,
+      admin: false,
+      plan: 'preview',
+    });
   }
+  const admin = adminOf(req, session);
   res.json({
     verified: true,
     age: session.age,
     lane: session.lane === 'nsfw' ? 'nsfw' : 'sfw',
     nsfwUnlocked: true,
     minAge: MIN_AGE,
+    admin,
+    plan: admin ? 'admin' : 'preview',
   });
 });
 
@@ -139,20 +188,83 @@ app.post('/api/session', (req, res) => {
     return fail(res, 403, `You must be ${MIN_AGE} or older to use this studio.`, 'TOO_YOUNG');
   }
   const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
-  const cookie = serializeCookie(createSession({ age, lane }));
+  const adminKey = clean(req.body?.adminKey, 200);
+  const keyedOwner = Boolean(process.env.HM_ADMIN_KEY && adminKey && adminKey === process.env.HM_ADMIN_KEY);
+  const admin = OWNER_ALWAYS || isLocal(req) || keyedOwner;
+  if (keyedOwner) alertLine('owner admin key accepted at sign-in');
+  const cookie = serializeCookie(createSession({ age, lane, admin }));
   res.setHeader('Set-Cookie', cookie);
-  res.json({ verified: true, age, lane, nsfwUnlocked: true, minAge: MIN_AGE });
+  res.json({
+    verified: true,
+    age,
+    lane,
+    nsfwUnlocked: true,
+    minAge: MIN_AGE,
+    admin,
+    plan: admin ? 'admin' : 'preview',
+  });
 });
 
 app.post('/api/lane', adultOnly, (req, res) => {
   const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
-  res.setHeader('Set-Cookie', serializeCookie(createSession({ age: req.session.age, lane })));
-  res.json({ verified: true, age: req.session.age, lane, nsfwUnlocked: true, minAge: MIN_AGE });
+  const admin = adminOf(req, req.session);
+  res.setHeader('Set-Cookie', serializeCookie(createSession({ age: req.session.age, lane, admin })));
+  res.json({
+    verified: true,
+    age: req.session.age,
+    lane,
+    nsfwUnlocked: true,
+    minAge: MIN_AGE,
+    admin,
+    plan: admin ? 'admin' : 'preview',
+  });
+});
+
+app.post('/api/admin/unlock', adultOnly, (req, res) => {
+  const expected = process.env.HM_ADMIN_KEY;
+  if (!expected) {
+    return fail(
+      res,
+      409,
+      'No owner key is set. Start the server with HM_ADMIN=1, or set HM_ADMIN_KEY.',
+      'NO_ADMIN_KEY',
+    );
+  }
+  if (clean(req.body?.key, 200) !== expected) {
+    alertLine('owner admin unlock refused: wrong key');
+    return fail(res, 403, 'That owner key is not correct.', 'BAD_ADMIN_KEY');
+  }
+  const admin = true;
+  res.setHeader(
+    'Set-Cookie',
+    serializeCookie(createSession({ age: req.session.age, lane: req.session.lane, admin })),
+  );
+  alertLine('owner admin unlock accepted');
+  res.json({ admin, plan: 'admin' });
 });
 
 app.post('/api/logout', (req, res) => {
   res.setHeader('Set-Cookie', clearCookie());
   res.json({ ok: true });
+});
+
+/* ---------- Her preset images ---------- */
+
+const HER_IMAGE_NAME = /^(look|nsfw|story)-[a-z0-9-]+\.(jpg|jpeg|png|webp)$/;
+
+app.get('/api/her-images/:file', adultOnly, (req, res) => {
+  const file = path.basename(req.params.file || '');
+  if (!HER_IMAGE_NAME.test(file)) return fail(res, 404, 'Image not found.', 'NOT_FOUND');
+  if (file.startsWith('nsfw-') && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'This image is in the adult lane. Switch lane to open it.', 'LANE_LOCKED');
+  }
+  const root = path.resolve(HER_IMAGE_DIR);
+  const full = path.resolve(root, file);
+  if (!full.startsWith(root + path.sep) || !fs.existsSync(full)) {
+    return fail(res, 404, 'Image not found.', 'NOT_FOUND');
+  }
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.sendFile(full);
 });
 
 /* ---------- worlds ---------- */
@@ -168,11 +280,18 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
   if (lane === 'nsfw' && laneOf(req) !== 'nsfw') {
     return fail(res, 403, 'Switch to the adult lane before you create an adult world.', 'LANE_LOCKED');
   }
+  const logline = clean(req.body?.logline, 600);
+  const genre = clean(req.body?.genre, 80);
+  const blocked = guardText(`${title} ${logline} ${genre}`, lane) || guardAgeText(`${title} ${logline} ${genre}`);
+  if (blocked) {
+    alertLine('content guard refused a world create');
+    return fail(res, 422, blocked, 'CONTENT_GUARD');
+  }
   const world = {
     id: newId(),
     title,
-    logline: clean(req.body?.logline, 600),
-    genre: clean(req.body?.genre, 80),
+    logline,
+    genre,
     lane,
     designDoc: '',
     createdAt: new Date().toISOString(),
@@ -210,12 +329,16 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
     newWorld.genre = clean(bundle.world.genre, 80);
     newWorld.lane = lane;
     newWorld.designDoc = typeof bundle.world.designDoc === 'string' ? bundle.world.designDoc.slice(0, 60000) : '';
+    const worldBlocked =
+      guardText(`${newWorld.title} ${newWorld.logline} ${newWorld.genre}`, lane) ||
+      guardAgeText(`${newWorld.title} ${newWorld.logline} ${newWorld.genre}`);
+    if (worldBlocked) return fail(res, 422, worldBlocked, 'CONTENT_GUARD');
 
     for (const entry of (Array.isArray(bundle.lore) ? bundle.lore : []).slice(0, 200)) {
       const title = clean(entry?.title, 120);
       const body = clean(entry?.body, 6000);
       if (!title || !body) continue;
-      const blocked = guardText(`${title} ${body}`, lane);
+      const blocked = guardText(`${title} ${body}`, lane) || guardAgeText(`${title} ${body}`);
       if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
       lore.push({
         id: newId(),
@@ -230,11 +353,8 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
     for (const character of (Array.isArray(bundle.characters) ? bundle.characters : []).slice(0, 120)) {
       const name = clean(character?.name, 80);
       const age = Number(character?.age);
-      if (!name || !Number.isInteger(age) || age < 18 || age > 120) continue;
-      if (lane === 'nsfw' && age < 21) {
-        return fail(res, 422, 'Adult world import refused: every character must be 21 or older.', 'AGE_RULE');
-      }
-      const blocked = guardText(`${name} ${character.summary || ''}`, lane);
+      if (!name || !Number.isInteger(age) || age < 21 || age > 120) continue;
+      const blocked = guardText(`${name} ${character.summary || ''}`, lane) || guardAgeText(`${name} ${character.summary || ''}`);
       if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
       characters.push({
         id: newId(),
@@ -300,7 +420,7 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
       const body = block.replace(/^#{1,4}\s+.+$/m, '').trim() || block;
       const entryTitle = (rawTitle || 'Note').replace(/^[-*\d.\s]+/, '').slice(0, 110);
       if (!entryTitle) continue;
-      const blocked = guardText(`${entryTitle} ${body}`, sessionLane);
+      const blocked = guardText(`${entryTitle} ${body}`, sessionLane) || guardAgeText(`${entryTitle} ${body}`);
       if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
       lore.push({
         id: newId(),
@@ -375,7 +495,7 @@ function entityRoute(key, make) {
     if (!world) return;
     const built = make(req.body || {}, world);
     if (built.error) return fail(res, built.status || 400, built.error, built.code);
-    const blocked = guardText(JSON.stringify(built.value), laneOf(req));
+    const blocked = guardText(JSON.stringify(built.value), laneOf(req)) || guardAgeText(JSON.stringify(built.value));
     if (blocked) {
       alertLine(`adult-lane content guard refused a ${key} write`);
       return fail(res, 422, blocked, 'CONTENT_GUARD');
@@ -395,7 +515,7 @@ function entityRoute(key, make) {
     if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
     const built = make({ ...item, ...req.body }, world, item);
     if (built.error) return fail(res, built.status || 400, built.error, built.code);
-    const blocked = guardText(JSON.stringify(built.value), laneOf(req));
+    const blocked = guardText(JSON.stringify(built.value), laneOf(req)) || guardAgeText(JSON.stringify(built.value));
     if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
     Object.assign(item, built.value);
     world.updatedAt = new Date().toISOString();
@@ -440,11 +560,8 @@ entityRoute('characters', (input, world, existing) => {
   const name = clean(input.name, 80);
   const age = Number(input.age);
   if (!name) return { error: 'A character needs a name.' };
-  if (!Number.isInteger(age) || age < 18 || age > 120) {
-    return { error: 'Age must be a whole number between 18 and 120.' };
-  }
-  if (world.lane === 'nsfw' && age < 21) {
-    return { error: 'Adult world: every character must be 21 or older.', status: 422, code: 'AGE_RULE' };
+  if (!Number.isInteger(age) || age < 21 || age > 120) {
+    return { error: 'Every character must be 21 or older.', status: 422, code: 'AGE_RULE' };
   }
   return {
     value: {
@@ -525,7 +642,7 @@ app.get('/api/providers', adultOnly, (req, res) => {
   });
 });
 
-app.post('/api/providers', adultOnly, async (req, res) => {
+app.post('/api/providers', adultOnly, ownerOnly, async (req, res) => {
   const label = clean(req.body?.label, 60);
   const baseUrl = clean(req.body?.baseUrl, 500);
   const model = clean(req.body?.model, 160);
@@ -543,7 +660,7 @@ app.post('/api/providers', adultOnly, async (req, res) => {
   res.status(201).json({ provider: publicProvider(provider, getDb().activeProviderId) });
 });
 
-app.patch('/api/providers/:id', adultOnly, async (req, res) => {
+app.patch('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
   for (const key of ['label', 'baseUrl', 'model']) {
@@ -558,7 +675,7 @@ app.patch('/api/providers/:id', adultOnly, async (req, res) => {
   res.json({ provider: publicProvider(provider, getDb().activeProviderId) });
 });
 
-app.delete('/api/providers/:id', adultOnly, async (req, res) => {
+app.delete('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   const db = getDb();
   if (!db.providers.some((p) => p.id === req.params.id)) {
     return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
@@ -570,7 +687,7 @@ app.delete('/api/providers/:id', adultOnly, async (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/providers/:id/activate', adultOnly, async (req, res) => {
+app.post('/api/providers/:id/activate', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
   if (!provider.baseUrl || !provider.model) {
@@ -582,7 +699,7 @@ app.post('/api/providers/:id/activate', adultOnly, async (req, res) => {
   res.json({ activeProviderId: provider.id });
 });
 
-app.post('/api/providers/:id/test', adultOnly, async (req, res) => {
+app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
   const base = (provider.baseUrl || '').replace(/\/+$/, '');
@@ -590,10 +707,16 @@ app.post('/api/providers/:id/test', adultOnly, async (req, res) => {
   const headers = {};
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   try {
-    const response = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) });
+    assertLocalProvider(provider, laneOf(req), 'provider test');
+    const response = await fetchWithLane(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) }, laneOf(req));
     const raw = await response.text();
     if (!response.ok) {
-      return fail(res, 502, `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`, 'TEST_FAILED');
+      return fail(
+        res,
+        502,
+        laneOf(req) === 'nsfw' ? `The local provider returned HTTP ${response.status}.` : `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`,
+        'TEST_FAILED',
+      );
     }
     let models = [];
     try {
@@ -607,7 +730,8 @@ app.post('/api/providers/:id/test', adultOnly, async (req, res) => {
     }
     res.json({ ok: true, models });
   } catch (error) {
-    fail(res, 502, `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
+    if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+    fail(res, 502, laneOf(req) === 'nsfw' ? 'Could not reach the local provider.' : `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
   }
 });
 
@@ -622,7 +746,7 @@ app.post('/api/chat', adultOnly, async (req, res) => {
 
   const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
   const lastUser = [...messages].reverse().find((m) => m?.role === 'user');
-  const blocked = guardText(lastUser?.content, laneOf(req));
+  const blocked = guardText(lastUser?.content, laneOf(req)) || guardAgeText(lastUser?.content);
   if (blocked) {
     alertLine('adult-lane content guard refused a chat prompt');
     return fail(res, 422, blocked, 'CONTENT_GUARD');
@@ -643,6 +767,7 @@ app.post('/api/chat', adultOnly, async (req, res) => {
       world,
       lane: laneOf(req),
       messages,
+      owner: adminOf(req),
     });
     res.json({ ...result, provider: { label: provider.label, model: provider.model } });
   } catch (error) {
@@ -664,21 +789,21 @@ function jobWorld(worldId, lane) {
 }
 
 app.get('/api/studio/health', adultOnly, async (req, res) => {
-  const node = await studioHealth();
+  const node = await studioHealth(laneOf(req));
   let jobs = [];
   if (node.up) {
     try {
-      jobs = await listStudioJobs();
+      jobs = await listStudioJobs(laneOf(req));
     } catch {
       jobs = [];
     }
   }
-  res.json({ node, jobs: jobs.slice(0, 25), settings: studioSettings(), summary: quarantineSummary() });
+  res.json({ node, jobs: jobs.slice(0, 25), settings: studioSettings(), summary: quarantineSummary(laneOf(req)) });
 });
 
 app.get('/api/studio/jobs', adultOnly, async (req, res) => {
   try {
-    res.json({ jobs: await listStudioJobs() });
+    res.json({ jobs: await listStudioJobs(laneOf(req)) });
   } catch (error) {
     fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
   }
@@ -686,7 +811,7 @@ app.get('/api/studio/jobs', adultOnly, async (req, res) => {
 
 app.get('/api/studio/jobs/:id', adultOnly, async (req, res) => {
   try {
-    res.json({ job: await getStudioJob(req.params.id) });
+    res.json({ job: await getStudioJob(req.params.id, laneOf(req)) });
   } catch (error) {
     fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
   }
@@ -706,6 +831,7 @@ app.post('/api/studio/jobs', adultOnly, async (req, res) => {
       world: jobWorld(world.id, laneOf(req)),
       options: req.body?.options || {},
       ageVerified: true,
+      lane: laneOf(req),
     });
     res.status(201).json({ job });
   } catch (error) {
@@ -715,7 +841,7 @@ app.post('/api/studio/jobs', adultOnly, async (req, res) => {
 
 app.get('/api/studio/files/:name', adultOnly, async (req, res) => {
   try {
-    const file = await readStudioFile(req.params.name);
+    const file = await readStudioFile(req.params.name, laneOf(req));
     const ext = req.params.name.split('.').pop()?.toLowerCase();
     const types = {
       glb: 'model/gltf-binary',
@@ -736,7 +862,7 @@ app.get('/api/studio/settings', adultOnly, (req, res) => {
   res.json(studioSettings());
 });
 
-app.post('/api/studio/settings', adultOnly, async (req, res) => {
+app.post('/api/studio/settings', adultOnly, ownerOnly, async (req, res) => {
   try {
     res.json(await saveStudioSettings(req.body || {}));
   } catch (error) {
@@ -745,12 +871,12 @@ app.post('/api/studio/settings', adultOnly, async (req, res) => {
 });
 
 app.get('/api/assets', adultOnly, (req, res) => {
-  res.json({ assets: listAssets(), summary: quarantineSummary() });
+  res.json({ assets: listAssets(laneOf(req)), summary: quarantineSummary(laneOf(req)) });
 });
 
 app.get('/api/assets/:id/file', adultOnly, async (req, res) => {
   try {
-    const file = await serveAsset(req.params.id, req.query.download === '1');
+    const file = await serveAsset(req.params.id, req.query.download === '1', laneOf(req));
     res.setHeader('Content-Type', file.mime);
     res.setHeader(
       'Content-Disposition',
@@ -767,40 +893,50 @@ app.post('/api/convert', adultOnly, async (req, res) => {
   const name = clean(req.body?.name, 200) || 'file';
   const mime = clean(req.body?.mime, 120);
   const title = clean(req.body?.title, 120);
+  const provenance = clean(req.body?.provenance, 240);
+  const license = clean(req.body?.license, 120);
+  const tags = Array.isArray(req.body?.tags)
+    ? req.body.tags.map((tag) => clean(tag, 48)).filter(Boolean).slice(0, 32)
+    : [];
   const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
   if (!dataBase64) return fail(res, 400, 'Send the file as dataBase64.', 'NO_FILE');
   if (dataBase64.length > 48 * 1024 * 1024) {
     return fail(res, 413, 'That file is too large. The converter accepts up to 36 MB.', 'FILE_TOO_BIG');
   }
   const lane = laneOf(req);
-  const fromImage = /^image\//i.test(mime);
-  const fromVideo = /^video\//i.test(mime);
   try {
-    if (fromImage) {
+    const result = await convertFile({ name, mime, dataBase64, title, provenance, license, tags, lane });
+    const outputs = Array.isArray(result.outputs) ? result.outputs : [];
+    if (!outputs.length) return fail(res, 422, 'The converter produced no outputs.', 'OUTPUT_MISSING');
+    const inputKind = result.input?.kind;
+    if (!['text', 'image', 'video', 'glb', 'json'].includes(inputKind)) {
+      return fail(res, 422, 'The converter returned an unknown input kind.', 'INPUT_KIND_UNKNOWN');
+    }
+
+    if (inputKind === 'image') {
       const asset = await saveUpload({ name, mime, dataBase64, lane });
       if (asset.status !== 'clear') {
         return fail(res, 403, 'That image is held for review, so it was not converted.', 'HELD');
       }
     }
 
-    const result = await convertFile({ name, mime, dataBase64, title });
-
-    if (fromVideo) {
-      const frame = (result.outputs || []).find((item) => item.kind === 'image');
-      if (frame) {
-        const file = await readStudioFile(frame.name);
-        const asset = await saveUpload({
-          name: frame.name,
-          mime: frame.mime || 'image/png',
-          dataBase64: file.buffer.toString('base64'),
-          lane,
-        });
-        if (asset.status !== 'clear') {
-          return fail(res, 403, 'The video frame is held for review, so the outputs are not released.', 'HELD');
-        }
+    if (inputKind === 'video') {
+      const frame = outputs.find((item) => item.kind === 'image' && /\.png$/i.test(item.name));
+      if (!frame) return fail(res, 422, 'No video frame was produced for safety review.', 'FRAME_MISSING');
+      const file = await readPendingStudioFile(frame.name, lane);
+      const asset = await saveUpload({
+        name: frame.name,
+        mime: frame.mime || 'image/png',
+        dataBase64: file.buffer.toString('base64'),
+        lane,
+      });
+      if (asset.status !== 'clear') {
+        return fail(res, 403, 'The video frame is held for review, so the outputs are not released.', 'HELD');
       }
     }
 
+    await releaseStudioFiles(outputs.map((output) => output.name), lane);
+    result.outputs = outputs.map((output) => ({ ...output, pending: false }));
     res.status(201).json(result);
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
@@ -817,24 +953,52 @@ app.post('/api/assets/upload', adultOnly, async (req, res) => {
       dataBase64: req.body?.dataBase64,
       lane: laneOf(req),
     });
-    res.status(201).json({ asset, summary: quarantineSummary() });
+    res.status(201).json({ asset, summary: quarantineSummary(laneOf(req)) });
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
     fail(res, 500, error.message);
   }
 });
 
+/**
+ * Public image prompts. A user without owner access can only ask for these,
+ * and the server always uses this table, never the request body.
+ */
+const IMAGE_PRESETS = new Map([
+  ['solar', { lane: 'sfw', prompt: 'Photoreal full-length studio portrait of a 21+ woman, long gold ponytail, black satin slip dress, warm daylight, 35mm lens, natural skin.' }],
+  ['ink', { lane: 'sfw', prompt: 'Photoreal portrait of a 21+ woman with a short black bob, soft studio light, dark backdrop, 50mm lens, natural skin.' }],
+  ['cocoa', { lane: 'sfw', prompt: 'Photoreal portrait of a 21+ woman with long brunette waves, black top and pink pencil skirt, daylight studio, 50mm lens.' }],
+  ['copper', { lane: 'sfw', prompt: 'Photoreal portrait of a 21+ woman with a copper red bob, green velvet dress, warm lamp light, 50mm lens.' }],
+  ['noir', { lane: 'sfw', prompt: 'Photoreal low-key portrait of a 21+ woman in a black turtleneck, one soft key light, dark grey backdrop, 85mm lens.' }],
+  ['gala', { lane: 'sfw', prompt: 'Photoreal full-length portrait of a 21+ woman in a white top, black skirt and heels, evening event light, 35mm lens.' }],
+  ['daylight', { lane: 'sfw', prompt: 'Photoreal mirror selfie of a 21+ woman in a green cardigan, bright room, window daylight, phone camera look.' }],
+  ['ember', { lane: 'nsfw', prompt: 'Photoreal boudoir study of a 21+ woman, nude back, warm ember lamp light, 21+ adult content, 50mm lens.' }],
+  ['dusk', { lane: 'nsfw', prompt: 'Photoreal boudoir portrait of a 21+ woman by a window at dusk, soft blue light, 21+ adult content, 50mm lens.' }],
+]);
+
 app.post('/api/images/generate', adultOnly, async (req, res) => {
   const world = worldById(req.body?.worldId);
   if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');
   if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
+  const owner = adminOf(req);
+  const preset = IMAGE_PRESETS.get(clean(req.body?.presetId, 80));
+  if (!owner && !preset) {
+    return fail(res, 403, 'Custom image prompts are admin-only. Pick a preset.', 'ADMIN_ONLY');
+  }
+  if (preset && preset.lane === 'nsfw' && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'This preset is in the adult lane. Switch lane to use it.', 'LANE_LOCKED');
+  }
+  const prompt = (owner ? clean(req.body?.prompt, 2000) : '') || preset?.prompt || '';
+  if (!prompt) return fail(res, 400, 'An image prompt is required.', 'PROMPT_REQUIRED');
+  const ageBlocked = guardAgeText(prompt);
+  if (ageBlocked) return fail(res, 422, ageBlocked, 'AGE_RULE');
   try {
     const asset = await generateImage({
-      prompt: clean(req.body?.prompt, 2000),
+      prompt,
       lane: laneOf(req),
       aspectRatio: clean(req.body?.aspectRatio, 12),
     });
-    res.status(201).json({ asset, summary: quarantineSummary() });
+    res.status(201).json({ asset, summary: quarantineSummary(laneOf(req)) });
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
     fail(res, 500, error.message);
@@ -849,6 +1013,20 @@ app.get('/api/status', (req, res) => {
     worlds: db.worlds.length,
     provider: provider ? { label: provider.label, model: provider.model } : null,
     minAge: MIN_AGE,
+  });
+});
+
+/* ---------- verified local mannequin assets ---------- */
+
+app.get('/api/studio/mannequin/:lod', adultOnly, (req, res) => {
+  const filename = MANNEQUIN_FILES.get(req.params.lod);
+  if (!filename) return fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
+  const file = path.join(MANNEQUIN_DIR, filename);
+  if (!fs.existsSync(file)) return fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.type('model/gltf-binary');
+  res.sendFile(file, (error) => {
+    if (error && !res.headersSent) fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
   });
 });
 
@@ -872,6 +1050,10 @@ if (fs.existsSync(DIST)) {
 
 app.use((req, res) => fail(res, 404, 'Not found.', 'NOT_FOUND'));
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Her-Me's Studio on http://0.0.0.0:${PORT}  (data: ${DATA_DIR})`);
+app.listen(PORT, HOST, () => {
+  console.log(`Her-Me's Studio on http://${HOST}:${PORT}  (data: ${DATA_DIR})`);
+  if (OWNER_ALWAYS) console.log('Owner admin mode: every paid feature is unlocked for every verified session.');
+  if (!LOOPBACK_ONLY) {
+    console.log('LAN mode is on: loopback is not owner access. Set HM_ADMIN=1 or HM_ADMIN_KEY for the owner.');
+  }
 });

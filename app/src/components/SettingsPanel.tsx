@@ -4,10 +4,18 @@ import { api, ApiError } from '../api';
 import type { Lane, Me, Provider } from '../types';
 import { CheckIcon, LockIcon, PlusIcon, RefreshIcon, SparkIcon, TrashIcon, XIcon } from './Icons';
 import { SafetySettings } from './SafetySettings';
+import { PetPanel } from './PetPanel';
+import type { PetConfig } from '../pets';
+
+export type SettingsView = 'harness' | 'pet';
 
 type Props = {
   me: Me;
   providers: Provider[];
+  pet: PetConfig;
+  onPet: (next: PetConfig) => void;
+  view: SettingsView;
+  onView: (view: SettingsView) => void;
   onRefresh: () => Promise<void>;
   onLane: (lane: Lane) => Promise<void>;
   onLogout: () => Promise<void>;
@@ -16,7 +24,7 @@ type Props = {
 
 type Draft = { label: string; baseUrl: string; model: string; apiKey: string; kind: 'openai' | 'ollama' };
 
-export function SettingsPanel({ me, providers, onRefresh, onLane, onLogout, notify }: Props) {
+export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefresh, onLane, onLogout, notify }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>({ label: '', baseUrl: '', model: '', apiKey: '', kind: 'openai' });
   const [showNew, setShowNew] = useState(false);
@@ -123,23 +131,48 @@ export function SettingsPanel({ me, providers, onRefresh, onLane, onLogout, noti
     <div className="page-scroll">
       <section className="panel game-head">
         <div>
-          <p className="eyebrow">Settings · harness</p>
-          <h1>Any model, one studio</h1>
+          <p className="eyebrow">Settings · {view === 'pet' ? 'pet' : 'harness'}</p>
+          <h1>{view === 'pet' ? 'The pet that moves' : 'Any model, one studio'}</h1>
           <p className="world-logline">
-            Two cloud models only: Kimi K3.1 Pro and MiniMax M3, both through Ollama. Add a local Ollama model
-            if you want one. Keys stay on this server and never reach the browser.
+            {view === 'pet'
+              ? 'A floating mascot with room mode, agent reactions and a cheaper path for chat lip sync. Paid when it ships; admin is unlocked now.'
+              : 'Configure clean-lane providers here. Adult-lane chat, judging, and image generation require loopback local services; missing services fail closed. Keys stay on this server and never reach the browser.'}
           </p>
         </div>
-        <div className="game-head-actions">
-          <button className="btn ghost" type="button" onClick={() => void onRefresh()}>
-            <RefreshIcon /> Refresh
-          </button>
-          <button className="btn primary" type="button" onClick={() => setShowNew((open) => !open)}>
-            <PlusIcon /> Add endpoint
-          </button>
-        </div>
+        {view === 'harness' && (
+          <div className="game-head-actions">
+            <button className="btn ghost" type="button" onClick={() => void onRefresh()}>
+              <RefreshIcon /> Refresh
+            </button>
+            <button className="btn primary" type="button" onClick={() => setShowNew((open) => !open)}>
+              <PlusIcon /> Add endpoint
+            </button>
+          </div>
+        )}
       </section>
 
+      <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'harness'}
+          className={view === 'harness' ? 'on' : ''}
+          onClick={() => onView('harness')}
+        >
+          Harness
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'pet'}
+          className={view === 'pet' ? 'on' : ''}
+          onClick={() => onView('pet')}
+        >
+          Pet <span>{me.admin ? 'unlocked' : 'paid'}</span>
+        </button>
+      </div>
+
+      {view === 'harness' && (
       <div className="settings-grid">
         <section className="panel book-panel">
           <header className="panel-head">
@@ -376,7 +409,7 @@ export function SettingsPanel({ me, providers, onRefresh, onLane, onLogout, noti
                 <CheckIcon size={14} /> Provider keys are stored server-side and returned masked only.
               </li>
               <li>
-                <CheckIcon size={14} /> All data stays in <code>app/data</code> on this machine.
+                <CheckIcon size={14} /> Studio records stay in <code>app/data</code>. Clean-lane prompts use your configured provider; adult traffic is loopback-only.
               </li>
             </ul>
           </section>
@@ -407,6 +440,9 @@ export function SettingsPanel({ me, providers, onRefresh, onLane, onLogout, noti
           </section>
         </div>
       </div>
+      )}
+
+      {view === 'pet' && <PetPanel me={me} pet={pet} onPet={onPet} />}
     </div>
   );
 }

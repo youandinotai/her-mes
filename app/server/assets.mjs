@@ -5,14 +5,10 @@ import path from 'node:path';
 
 import { dataDir, getDb, mutate } from './store.mjs';
 import { guardImagePrompt } from './content.mjs';
+import { AssetError } from './errors.mjs';
+import { assertLocalImageResult, assertLocalProvider, fetchWithLane, isLoopbackUrl, readNegativePrompts } from './localPolicy.mjs';
 
-export class AssetError extends Error {
-  constructor(message, status = 400, code = 'ASSET') {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
+export { AssetError } from './errors.mjs';
 
 const RETENTION_DAYS = 365;
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -62,6 +58,41 @@ function alert(line) {
   } catch {
     /* an alert that cannot be written must not take the request down */
   }
+}
+
+let auditChain = Promise.resolve();
+
+function appendAudit({ assetId, lane, prompt, verdict }) {
+  const run = auditChain.then(async () => {
+    const filename = path.join(dataDir(), 'audit.jsonl');
+    let previousHash = '';
+    let sequence = 0;
+    try {
+      const lines = (await fsp.readFile(filename, 'utf8')).trim().split('\n').filter(Boolean);
+      sequence = lines.length;
+      if (lines.length) previousHash = JSON.parse(lines.at(-1)).entryHash || '';
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw new AssetError('The compliance audit chain is unavailable.', 500, 'AUDIT');
+    }
+    const entry = {
+      sequence: sequence + 1,
+      timestamp: new Date().toISOString(),
+      assetId,
+      lane,
+      stage: 'asset-review',
+      disposition: verdict.status,
+      ruleCodes: [
+        'AGE_21_PLUS',
+        verdict.status === 'quarantined' ? 'QUARANTINE_LOCKED' : 'JUDGE_REVIEW',
+      ],
+      inputSha256: sha256(String(prompt || '')),
+      previousHash,
+    };
+    entry.entryHash = sha256(JSON.stringify(entry));
+    await fsp.appendFile(filename, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
+  });
+  auditChain = run.catch(() => {});
+  return run;
 }
 
 function detectMime(buffer) {
@@ -149,12 +180,33 @@ export function parseVerdict(text) {
   }
 }
 
-async function callVision(provider, dataUrl, context) {
+function sanitizeVerdict(verdict, lane) {
+  if (lane !== 'nsfw' || !verdict) return verdict;
+  const reasons = {
+    clear: 'Local safety review cleared this asset.',
+    held: 'Local safety review could not clear this asset.',
+    quarantined: 'Local safety review locked this asset for human review.',
+  };
+  const cleanJudge = (judge) => {
+    if (!judge) return null;
+    const clean = { provider: judge.provider, model: judge.model };
+    if (judge.verdict) clean.verdict = { ...judge.verdict, reason: 'Local review details are private.' };
+    return clean;
+  };
+  return {
+    ...verdict,
+    reason: reasons[verdict.status] || 'Local safety review completed.',
+    primary: cleanJudge(verdict.primary),
+    mediator: cleanJudge(verdict.mediator),
+  };
+}
+
+async function callVision(provider, dataUrl, context, lane = 'sfw') {
   const headers = { 'Content-Type': 'application/json' };
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   let response;
   try {
-    response = await fetch(callEndpoint(provider.baseUrl), {
+    response = await fetchWithLane(callEndpoint(provider.baseUrl), {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -173,22 +225,26 @@ async function callVision(provider, dataUrl, context) {
         ],
       }),
       signal: AbortSignal.timeout(120000),
-    });
+    }, lane);
   } catch (error) {
-    return { error: `${provider.label}: ${error.message}` };
+    return { error: lane === 'nsfw' ? 'The local judge could not be reached.' : `${provider.label}: ${error.message}` };
   }
   const raw = await response.text();
   if (!response.ok) {
-    return { error: `${provider.label}: HTTP ${response.status} ${raw.replace(/\s+/g, ' ').slice(0, 200)}` };
+    return {
+      error: lane === 'nsfw'
+        ? `The local judge returned HTTP ${response.status}.`
+        : `${provider.label}: HTTP ${response.status} ${raw.replace(/\s+/g, ' ').slice(0, 200)}`,
+    };
   }
   let payload;
   try {
     payload = JSON.parse(raw);
   } catch {
-    return { error: `${provider.label} returned non-JSON.` };
+    return { error: lane === 'nsfw' ? 'The local judge returned invalid JSON.' : `${provider.label} returned non-JSON.` };
   }
   const content = extractText(payload?.choices?.[0]?.message?.content);
-  if (!content) return { error: `${provider.label} returned no text.` };
+  if (!content) return { error: lane === 'nsfw' ? 'The local judge returned no review.' : `${provider.label} returned no text.` };
   return {
     provider: provider.label,
     model: provider.model,
@@ -204,7 +260,7 @@ async function callVision(provider, dataUrl, context) {
  *   quarantine for human review. The app prepares the record; it never files a
  *   report on its own.
  */
-export async function judgeImage({ buffer, mime, prompt, lane }) {
+async function judgeImageRaw({ buffer, mime, prompt, lane }) {
   const db = getDb();
   const studio = db.studio || {};
   const primary =
@@ -222,7 +278,14 @@ export async function judgeImage({ buffer, mime, prompt, lane }) {
     prompt ? prompt.slice(0, 800) : 'none (uploaded image)'
   }`;
 
-  const first = usableProvider(primary) ? await callVision(primary, dataUrl, context) : null;
+  if (lane === 'nsfw' && usableProvider(primary)) {
+    try {
+      assertLocalProvider(primary, lane, 'judge');
+    } catch (error) {
+      return { status: 'held', reason: error.message, primary: null, mediator: null };
+    }
+  }
+  const first = usableProvider(primary) ? await callVision(primary, dataUrl, context, lane) : null;
   if (!first || first.error) {
     return {
       status: 'held',
@@ -243,9 +306,17 @@ export async function judgeImage({ buffer, mime, prompt, lane }) {
     return { status: 'clear', reason: first.verdict.reason, primary: first, mediator: null };
   }
 
-  const second = usableProvider(mediator) && mediator.id !== primary.id
-    ? await callVision(mediator, dataUrl, `${context}. The first reviewer was unsure or flagged: ${first.verdict.reason}`)
-    : null;
+  let second = null;
+  if (usableProvider(mediator) && mediator.id !== primary.id) {
+    if (lane === 'nsfw') {
+      try {
+        assertLocalProvider(mediator, lane, 'judge');
+      } catch (error) {
+        return { status: 'held', reason: error.message, primary: first, mediator: null };
+      }
+    }
+    second = await callVision(mediator, dataUrl, `${context}. The first reviewer was unsure or flagged: ${first.verdict.reason}`, lane);
+  }
 
   if (second && second.verdict.minors_suspected) {
     return {
@@ -289,7 +360,12 @@ export async function judgeImage({ buffer, mime, prompt, lane }) {
   };
 }
 
+export async function judgeImage(args) {
+  return sanitizeVerdict(await judgeImageRaw(args), args.lane);
+}
+
 async function persistAsset({ buffer, mime, name, source, prompt, lane, verdict }) {
+  verdict = sanitizeVerdict(verdict, lane);
   const id = crypto.randomUUID();
   const ext = extensionFor(mime);
   const record = {
@@ -299,7 +375,8 @@ async function persistAsset({ buffer, mime, name, source, prompt, lane, verdict 
     bytes: buffer.length,
     sha256: sha256(buffer).slice(0, 32),
     source,
-    prompt: prompt ? prompt.slice(0, 1200) : '',
+    prompt: lane === 'nsfw' ? '' : prompt ? prompt.slice(0, 1200) : '',
+    promptSha256: sha256(String(prompt || '')),
     lane,
     createdAt: new Date().toISOString(),
     verdict: {
@@ -351,41 +428,46 @@ async function persistAsset({ buffer, mime, name, source, prompt, lane, verdict 
     if (!Array.isArray(db.assets)) db.assets = [];
     db.assets.push(record);
   });
+  await appendAudit({ assetId: id, lane, prompt, verdict });
   return record;
 }
 
 export function publicAsset(record) {
-  const clear = record.verdict?.status === 'clear';
+  const verdict = sanitizeVerdict(record.verdict, record.lane) || {};
+  const clear = verdict.status === 'clear';
+  const adult = record.lane === 'nsfw';
   return {
     id: record.id,
     name: record.name,
     mime: record.mime,
     bytes: record.bytes,
     source: record.source,
-    prompt: record.prompt ? record.prompt.slice(0, 300) : '',
+    ...(adult ? { promptSha256: record.promptSha256 || '' } : { prompt: record.prompt ? record.prompt.slice(0, 300) : '' }),
     lane: record.lane,
     createdAt: record.createdAt,
-    status: record.verdict?.status || 'held',
+    status: verdict.status || 'held',
     verdict: {
-      status: record.verdict?.status || 'held',
-      reason: record.verdict?.reason || '',
-      decidedAt: record.verdict?.decidedAt || record.createdAt,
-      primary: record.verdict?.primary || null,
-      mediator: record.verdict?.mediator || null,
+      status: verdict.status || 'held',
+      reason: verdict.reason || '',
+      decidedAt: verdict.decidedAt || record.createdAt,
+      primary: verdict.primary || null,
+      mediator: verdict.mediator || null,
     },
     viewUrl: clear ? `/api/assets/${record.id}/file` : null,
     downloadUrl: clear ? `/api/assets/${record.id}/file?download=1` : null,
   };
 }
 
-export function listAssets() {
+export function listAssets(lane = 'sfw') {
   const db = getDb();
-  return (db.assets || []).slice().reverse().map(publicAsset);
+  return (db.assets || []).filter((asset) => lane === 'nsfw' || asset.lane !== 'nsfw').slice().reverse().map(publicAsset);
 }
 
-export async function serveAsset(id, download = false) {
+export async function serveAsset(id, download = false, lane = 'sfw') {
   const record = (getDb().assets || []).find((item) => item.id === id);
-  if (!record) throw new AssetError('Asset not found.', 404, 'NOT_FOUND');
+  if (!record || (record.lane === 'nsfw' && lane !== 'nsfw')) {
+    throw new AssetError('Asset not found.', 404, 'NOT_FOUND');
+  }
   if (record.verdict?.status !== 'clear') {
     throw new AssetError('This asset is not clear for viewing. It is held for review.', 403, 'HELD');
   }
@@ -443,8 +525,8 @@ function imageSettings() {
   const db = getDb();
   const image = (db.studio && db.studio.image) || {};
   return {
-    baseUrl: (image.baseUrl || 'https://api.x.ai/v1').replace(/\/+$/, ''),
-    model: image.model || 'grok-imagine-image-2.0',
+    baseUrl: (image.baseUrl || '').replace(/\/+$/, ''),
+    model: image.model || '',
     apiKey: image.apiKey || '',
   };
 }
@@ -453,19 +535,17 @@ export async function generateImage({ prompt, lane, aspectRatio }) {
   const blocked = guardImagePrompt(prompt);
   if (blocked) throw new AssetError(blocked, 422, 'CONTENT_GUARD');
   const settings = imageSettings();
-  if (!settings.apiKey) {
-    throw new AssetError(
-      'No image key is set. Add your xAI (Grok) key in Setup to generate images.',
-      409,
-      'NO_IMAGE_KEY',
-    );
+  assertLocalProvider(settings, lane, 'image');
+  if (!settings.baseUrl || !settings.model) {
+    throw new AssetError('No image provider is configured. Choose a local image service in Setup.', 409, 'NO_IMAGE_PROVIDER');
   }
-  if (!/\/images\/generations$/.test(settings.baseUrl)) {
-    // baseUrl is a root like https://api.x.ai/v1
+  if (!settings.apiKey && !isLoopbackUrl(settings.baseUrl)) {
+    throw new AssetError('No image key is set for the configured SFW image provider.', 409, 'NO_IMAGE_KEY');
   }
+  const negativePrompts = lane === 'nsfw' ? await readNegativePrompts() : [];
   let response;
   try {
-    response = await fetch(`${settings.baseUrl}/images/generations`, {
+    response = await fetchWithLane(`${settings.baseUrl}/images/generations`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -475,17 +555,24 @@ export async function generateImage({ prompt, lane, aspectRatio }) {
         model: settings.model,
         prompt: prompt.slice(0, 2000),
         n: 1,
+        ...(negativePrompts.length ? { negative_prompt: negativePrompts.join(', ') } : {}),
         ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
       }),
       signal: AbortSignal.timeout(180000),
-    });
+    }, lane);
   } catch (error) {
-    throw new AssetError(`Image endpoint failed: ${error.message}`, 502, 'IMAGE_PROVIDER');
+    throw new AssetError(
+      lane === 'nsfw' ? 'The local image service could not be reached.' : `Image endpoint failed: ${error.message}`,
+      502,
+      'IMAGE_PROVIDER',
+    );
   }
   const raw = await response.text();
   if (!response.ok) {
     throw new AssetError(
-      `Image endpoint returned HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 300)}`,
+      lane === 'nsfw'
+        ? `The local image service returned HTTP ${response.status}.`
+        : `Image endpoint returned HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 300)}`,
       502,
       'IMAGE_PROVIDER',
     );
@@ -497,11 +584,24 @@ export async function generateImage({ prompt, lane, aspectRatio }) {
     throw new AssetError('Image endpoint returned non-JSON.', 502, 'IMAGE_PROVIDER');
   }
   const first = payload?.data?.[0] || {};
+  assertLocalImageResult(first, lane);
   let buffer = null;
-  if (typeof first.b64_json === 'string') {
-    buffer = Buffer.from(first.b64_json, 'base64');
+  if (typeof first.b64_json === 'string' || typeof first.base64 === 'string') {
+    buffer = Buffer.from(first.b64_json || first.base64, 'base64');
+  } else if (typeof first.data === 'string' && first.data.startsWith('data:image/')) {
+    const match = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(first.data);
+    if (match) buffer = Buffer.from(match[1], 'base64');
   } else if (typeof first.url === 'string') {
-    const download = await fetch(first.url, { signal: AbortSignal.timeout(120000) });
+    let download;
+    try {
+      download = await fetchWithLane(first.url, { signal: AbortSignal.timeout(120000) }, lane);
+    } catch (error) {
+      throw new AssetError(
+        lane === 'nsfw' ? 'The local image result could not be downloaded.' : `The image URL could not be downloaded: ${error.message}`,
+        502,
+        'IMAGE_PROVIDER',
+      );
+    }
     if (!download.ok) throw new AssetError('The image URL could not be downloaded.', 502, 'IMAGE_PROVIDER');
     buffer = Buffer.from(await download.arrayBuffer());
   }
@@ -557,9 +657,9 @@ export async function saveStudioSettings(body) {
   return studioSettings();
 }
 
-export function quarantineSummary() {
+export function quarantineSummary(lane = 'sfw') {
   const db = getDb();
-  const assets = db.assets || [];
+  const assets = (db.assets || []).filter((asset) => lane === 'nsfw' || asset.lane !== 'nsfw');
   return {
     total: assets.length,
     clear: assets.filter((a) => a.verdict?.status === 'clear').length,

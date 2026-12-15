@@ -13,6 +13,10 @@ import {
 import { guardText } from './content.mjs';
 import { createStudioJob } from './studioNode.mjs';
 import { generateImage } from './assets.mjs';
+import { ProviderError } from './errors.mjs';
+import { assertLocalProvider, fetchWithLane } from './localPolicy.mjs';
+
+export { ProviderError } from './errors.mjs';
 
 const SOUL_PATH =
   process.env.HERMES_SOUL ||
@@ -75,12 +79,12 @@ export const TOOLS = [
     function: {
       name: 'create_character',
       description:
-        'Add a character to the cast. Age is required and is checked: 21 or older in the adult lane, 18 or older in the safe lane.',
+        'Add a character to the cast. Age is required and is checked: every character must be 21 or older.',
       parameters: {
         type: 'object',
         properties: {
           name: { type: 'string' },
-          age: { type: 'integer', minimum: 18, maximum: 120 },
+          age: { type: 'integer', minimum: 21, maximum: 120 },
           role: { type: 'string' },
           summary: { type: 'string', description: 'Who they are and what they want, in two or three sentences.' },
           traits: { type: 'array', items: { type: 'string' } },
@@ -269,7 +273,7 @@ export async function executeTool(name, rawArgs, ctx) {
     return { ok: false, summary: 'Tool arguments were not valid JSON.' };
   }
 
-  const { worldId, lane } = ctx;
+  const { worldId, lane, owner = false } = ctx;
   if (!worldById(worldId)) return { ok: false, summary: 'No world is open.' };
 
   const blocked = guardText(JSON.stringify(args), lane);
@@ -300,11 +304,8 @@ export async function executeTool(name, rawArgs, ctx) {
       const nameValue = text(args.name, 80);
       const age = Number(args.age);
       if (!nameValue) return { ok: false, summary: 'A character name is required.' };
-      if (!Number.isInteger(age) || age < 18 || age > 120) {
-        return { ok: false, summary: 'Age must be a whole number between 18 and 120.' };
-      }
-      if (lane === 'nsfw' && age < 21) {
-        return { ok: false, summary: 'Adult lane blocked: every character must be 21 or older.' };
+      if (!Number.isInteger(age) || age < 21 || age > 120) {
+        return { ok: false, summary: 'Every character must be 21 or older.' };
       }
       const character = {
         id: newId(),
@@ -479,7 +480,7 @@ export async function executeTool(name, rawArgs, ctx) {
         }
       }
       try {
-        const job = await createStudioJob({ kind: jobKind, world: worldPayload, options, ageVerified: true });
+        const job = await createStudioJob({ kind: jobKind, world: worldPayload, options, ageVerified: true, lane });
         return {
           ok: true,
           summary: `Queued ${jobKind.replace(/_/g, ' ')} as ${job.id}. The Node tab shows progress and the download.`,
@@ -490,6 +491,9 @@ export async function executeTool(name, rawArgs, ctx) {
     }
 
     case 'generate_image': {
+      if (!owner) {
+        return { ok: false, summary: 'Custom image prompts are admin-only. Use the Her tab presets.' };
+      }
       const prompt = text(args.prompt, 2000);
       if (!prompt) return { ok: false, summary: 'An image prompt is required.' };
       try {
@@ -558,38 +562,42 @@ function providerEndpoint(provider) {
   return `${base}/chat/completions`;
 }
 
-export class ProviderError extends Error {
-  constructor(message, status = 502) {
-    super(message);
-    this.status = status;
-  }
-}
-
-async function callProvider(provider, body, timeoutMs = 120000) {
+async function callProvider(provider, body, timeoutMs = 120000, lane = 'sfw') {
   const endpoint = providerEndpoint(provider);
   if (!endpoint) throw new ProviderError('This provider has no base URL yet.', 409);
   const headers = { 'Content-Type': 'application/json' };
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   let response;
   try {
-    response = await fetch(endpoint, {
+    response = await fetchWithLane(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
-    });
+    }, lane);
   } catch (error) {
-    throw new ProviderError(`Could not reach ${provider.label}: ${error.message}`, 502);
+    throw new ProviderError(
+      lane === 'nsfw' ? 'Could not reach the local model.' : `Could not reach ${provider.label}: ${error.message}`,
+      502,
+    );
   }
   const raw = await response.text();
   if (!response.ok) {
     const detail = raw.replace(/\s+/g, ' ').slice(0, 400);
-    throw new ProviderError(`${provider.label} returned HTTP ${response.status}: ${detail}`, 502);
+    throw new ProviderError(
+      lane === 'nsfw'
+        ? `The local model returned HTTP ${response.status}.`
+        : `${provider.label} returned HTTP ${response.status}: ${detail}`,
+      502,
+    );
   }
   try {
     return JSON.parse(raw);
   } catch {
-    throw new ProviderError(`${provider.label} did not return JSON. Check the base URL.`, 502);
+    throw new ProviderError(
+      lane === 'nsfw' ? 'The local model did not return JSON.' : `${provider.label} did not return JSON. Check the base URL.`,
+      502,
+    );
   }
 }
 
@@ -601,7 +609,7 @@ function cleanHistory(messages) {
     .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }));
 }
 
-export async function runAgent({ provider, world, lane, messages, onStep }) {
+export async function runAgent({ provider, world, lane, messages, onStep, owner = false }) {
   const history = [
     { role: 'system', content: systemPrompt(world, lane) },
     ...cleanHistory(messages),
@@ -624,7 +632,8 @@ export async function runAgent({ provider, world, lane, messages, onStep }) {
 
     let payload;
     try {
-      payload = await callProvider(provider, body);
+      assertLocalProvider(provider, lane, 'chat');
+      payload = await callProvider(provider, body, 120000, lane);
     } catch (error) {
       if (toolsEnabled && /HTTP 4\d\d/.test(error.message) && step === 0) {
         toolsEnabled = false;
@@ -651,7 +660,7 @@ export async function runAgent({ provider, world, lane, messages, onStep }) {
       const toolName = call?.function?.name || '';
       let result;
       try {
-        result = await executeTool(toolName, call?.function?.arguments, { worldId: world.id, lane });
+        result = await executeTool(toolName, call?.function?.arguments, { worldId: world.id, lane, owner });
       } catch (error) {
         result = { ok: false, summary: `Tool crashed: ${error.message}` };
       }

@@ -1,5 +1,5 @@
 export type Lane = 'sfw' | 'nsfw';
-export type Tab = 'studio' | 'world' | 'game' | 'node' | 'settings';
+export type Tab = 'studio' | 'her' | 'world' | 'game' | 'node' | 'settings';
 export type Shape = 'box' | 'sphere' | 'cylinder' | 'torus' | 'cone' | 'plane';
 export type LoreKind = 'lore' | 'faction' | 'location' | 'item' | 'event';
 export type QuestStatus = 'idea' | 'active' | 'done';
@@ -10,6 +10,8 @@ export interface Me {
   lane: Lane;
   nsfwUnlocked: boolean;
   minAge: number;
+  admin: boolean;
+  plan: 'admin' | 'preview';
 }
 
 export interface World {
@@ -199,7 +201,9 @@ export interface StudioAsset {
   mime: string;
   bytes: number;
   source: string;
-  prompt: string;
+  /** Clean-lane assets may include a prompt; adult assets expose only its digest. */
+  prompt?: string;
+  promptSha256?: string;
   lane: Lane;
   createdAt: string;
   status: 'clear' | 'held' | 'quarantined';

@@ -8,8 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "start": "node server/index.mjs",
     "studio": "node scripts/studio.mjs",
-    "dev:api": "PORT=3001 node server/index.mjs",
+    "dev:api": "node scripts/dev-api.mjs",
     "dev": "vite",
+    "dev:lan": "vite --host 0.0.0.0",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

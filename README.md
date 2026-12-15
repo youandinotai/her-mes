@@ -104,6 +104,7 @@ run can't silently test pre-fix code.
 
 ```
 bash tests/run_e2e.sh test_save_fallback.py   # ~1s, no GPU - save contract + fallback
+bash tests/run_e2e.sh test_age_gate.py         # 21+ prompt/character gate patterns
 bash tests/run_e2e.sh test_generation_lock.py  # ~1s, no GPU - concurrent jobs serialize
 bash tests/run_e2e.sh e2e_studio_test.py       # ~72s - one real render, end to end
 bash tests/run_e2e.sh verify_fixes.py         # ~72s - age/bypass gates + LLM-down contract
@@ -161,20 +162,63 @@ npm run studio       # web app + Python studio node
 
 `npm run studio` starts both services. `npm start` starts only the web app.
 For hot reload, run `npm run dev:api` and `npm run dev` in two terminals.
+`dev:api` uses the cross-platform `app/scripts/dev-api.mjs` wrapper and defaults
+to port 3001 without Unix-only shell assignment.
+
+### Windows startup and power-loss recovery
+
+From the repository root, inspect the startup plan without launching anything:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-boot.ps1 `
+  -RepoRoot (Get-Location) -DryRun -NoBrowser -NoStudioNode
+```
+
+Start the local Express and Python services with real health checks and a
+bounded watchdog:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-boot.ps1 `
+  -RepoRoot (Get-Location) -Build
+```
+
+The supervisor binds services to loopback, skips occupied ports without killing
+their owners, probes `/api/studio/health` and Python `/health`, and writes logs
+and state under `%LOCALAPPDATA%\HerMeStudio`. An exact JSON `AGE_GATE` response
+from the protected Express health route means the service is alive but still
+requires the normal 21+ gate; it does not bypass authentication.
+
+For passwordless per-user recovery, after the dry-run and smoke test pass:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-startup.ps1 `
+  -RepoRoot (Get-Location) -NoBrowser
+```
+
+This registers a Task Scheduler S4U logon task with `StartWhenAvailable` and no
+stored password. Add `-AtBoot` for a separate missed-start boot task. Remove
+only these tasks with `scripts/studio-startup.ps1 -Uninstall`. The companion
+`scripts/studio-autologon.ps1` is read-only: it does not change automatic
+Windows logon, lock-screen policy, or passwords.
+
+ComfyUI, Pinokio, and Freebuff remain disabled unless their explicit switches
+and local paths are supplied. See [docs/STUDIO-BOOT.md](docs/STUDIO-BOOT.md) for
+smoke tests, optional integrations, task inspection/removal, and the limits of
+power-loss verification. A real reboot is still required to prove recovery
+after power loss.
 
 - **Age gate:** 21+ is checked on the server from a date of birth. Every read
   and write needs the signed session; the adult lane is hidden from the safe
   lane, and adult characters must be 21 or older.
-- **Models:** two cloud models only, both through Ollama — Kimi K3.1 Pro
-  (`kimi-k3.1-pro:cloud`) and MiniMax M3 (`minimax-m3:cloud`). Add a local Ollama
-  model if you want one. The stock `:cloud` tags are Ollama's own models, not
-  abliterated builds; point the model field at your own uncensored build if you
-  host one.
+- **Models:** the adult lane accepts only a loopback provider and a locally
+  hosted model. Stock `:cloud` tags are rejected even behind a loopback Ollama
+  URL because they can proxy to a cloud model. Clean-lane provider settings are
+  separate; missing local adult services fail closed.
 - **3D:** three.js renders the world live. The Python studio node builds GLB
   files in-house and drives Blender for renders.
 - **Export:** each world downloads as a design brief (Markdown), full world JSON,
   or a GLB. JSON and text also import back into a world.
-- **Images:** Grok Imagine through the xAI API, then two vision judges.
+- **Images:** adult-lane generation and judging are loopback-only and fail closed when no local service is configured. Cloud image endpoints, cloud models, and remote adult result URLs are rejected before transmission. SFW image providers remain configurable.
 
 ## Studio node (Python + Blender)
 
@@ -202,14 +246,21 @@ export BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe
 - **Model setup:** run `ollama signin` on the studio node, then `ollama run
   minimax-m3:cloud` and `ollama run kimi-k3.1-pro:cloud` once. The app's presets
   point at `http://127.0.0.1:11434/v1`.
-- **Images:** set an xAI API key in Setup. The website sign-in cannot be used by
-  the API. The model defaults to `grok-imagine-image-2.0` at
-  `https://api.x.ai/v1`.
+- **Images:** configure a local image endpoint and model in Setup for the adult
+  lane. No adult image key or cloud endpoint is seeded. Local services may use
+  an empty key; a remote SFW provider still needs its own key. Adult generation
+  also reads optional negative prompts from `app/data/negative-prompts.json`
+  (copy `app/negative-prompts.example.json`). That file is gitignored, is never
+  printed or returned, and is sent only to the configured loopback image service.
 - **Judges:** the first-pass judge runs only when needed; a non-clear answer
-  wakes the stronger mediator, which can clear a false alarm. A possible minor
-  from either model is locked for human review, never cleared by a model. The app
-  prepares the record and alerts in text only; it never files a report and never
-  deletes evidence. Retention is 365 days.
+  wakes the stronger mediator, which can clear a false alarm. Adult judges must
+  be local HTTP loopback services with local (not `:cloud`) models; missing or
+  unreachable judges hold the asset. A possible minor from either model is
+  locked for human review, never cleared by a model. The app prepares the record
+  and alerts in text only; it never files a report and never deletes evidence.
+  Retention is 365 days. `app/data/audit.jsonl` is an append-only SHA-256
+  hash chain containing digests, rule codes and statuses, never raw adult prompts
+  or negative prompts.
 
 ## Hard rules (from SOUL.md)
 
