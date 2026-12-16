@@ -56,7 +56,7 @@ const MANNEQUIN_FILES = new Map([
   ['lod1', 'mannequin-lod1.glb'],
   ['lod2', 'mannequin-lod2.glb'],
 ]);
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || 3101);
 
 initAuth(DATA_DIR);
 await initStore(DATA_DIR);

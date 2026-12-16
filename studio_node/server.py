@@ -37,7 +37,7 @@ ARTIFACTS = ROOT / "artifacts"
 PENDING = ROOT / "pending"
 SAFETY = ROOT / "safety"
 HOST = os.environ.get("STUDIO_HOST", "127.0.0.1")
-PORT = int(os.environ.get("STUDIO_PORT", "4310"))
+PORT = int(os.environ.get("STUDIO_PORT", "4311"))
 TOKEN_FILE = ROOT / ".token"
 _BLENDER_ROOT = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Blender Foundation"
 BLENDER_CANDIDATES = sorted(_BLENDER_ROOT.glob("Blender */blender.exe"), reverse=True)

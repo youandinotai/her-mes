@@ -29,28 +29,20 @@ param(
   [switch]$Quiet,
   [switch]$DryRun,
   [switch]$Once,
-  [int]$StudioPort = 4310,
+  [int]$StudioPort = 0,
   [int]$WatchdogIntervalSeconds = 15,
   [int]$MaxRestarts = 8,
   [int]$RestartDelaySeconds = 3
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'studio-env.ps1')
 $script:Api = $null
 $script:ApiOwned = $false
 $script:StudioNode = $null
 $script:StudioNodeOwned = $false
 $script:ExternalChildren = @()
 $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
-
-if ($env:STUDIO_PORT -and -not $PSBoundParameters.ContainsKey('StudioPort')) {
-  $StudioPort = [int]$env:STUDIO_PORT
-}
-if ($Port -lt 0 -or $Port -gt 65535) { throw 'Port must be between 0 and 65535.' }
-if ($StudioPort -lt 1 -or $StudioPort -gt 65535) { throw 'StudioPort must be a valid TCP port.' }
-if ($WatchdogIntervalSeconds -lt 1) { throw 'WatchdogIntervalSeconds must be at least 1.' }
-if ($MaxRestarts -lt 0) { throw 'MaxRestarts cannot be negative.' }
-if ($RestartDelaySeconds -lt 0) { throw 'RestartDelaySeconds cannot be negative.' }
 
 $RepoRoot = [IO.Path]::GetFullPath($RepoRoot)
 $localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
@@ -62,6 +54,38 @@ $LogDir = if ($env:HM_STUDIO_STATE_DIR) {
 $LogFile = Join-Path $LogDir 'boot.log'
 $StateFile = Join-Path $LogDir 'state.json'
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+
+$runtimeEnv = Read-HerMeEnv -Path (Join-Path $LogDir 'studio.env')
+foreach ($name in $runtimeEnv.Keys) {
+  if ($null -eq [Environment]::GetEnvironmentVariable($name)) {
+    [Environment]::SetEnvironmentVariable($name, [string]$runtimeEnv[$name])
+  }
+}
+$defaults = [ordered]@{
+  PORT = '3101'
+  STUDIO_PORT = '4311'
+  STUDIO_NODE_URL = 'http://127.0.0.1:4311'
+  OMNIROUTE_URL = 'http://127.0.0.1:20128'
+  OLLAMA_URL = 'http://127.0.0.1:11434'
+  HOSTNAME = '127.0.0.1'
+}
+foreach ($name in $defaults.Keys) {
+  if ($null -eq [Environment]::GetEnvironmentVariable($name)) {
+    [Environment]::SetEnvironmentVariable($name, $defaults[$name])
+  }
+}
+
+if (-not $PSBoundParameters.ContainsKey('StudioPort')) {
+  $StudioPort = [int]$env:STUDIO_PORT
+}
+if (-not $PSBoundParameters.ContainsKey('Port') -and $Port -eq 0 -and $env:PORT) {
+  $Port = [int]$env:PORT
+}
+if ($Port -lt 0 -or $Port -gt 65535) { throw 'Port must be between 0 and 65535.' }
+if ($StudioPort -lt 1 -or $StudioPort -gt 65535) { throw 'StudioPort must be a valid TCP port.' }
+if ($WatchdogIntervalSeconds -lt 1) { throw 'WatchdogIntervalSeconds must be at least 1.' }
+if ($MaxRestarts -lt 0) { throw 'MaxRestarts cannot be negative.' }
+if ($RestartDelaySeconds -lt 0) { throw 'RestartDelaySeconds cannot be negative.' }
 
 function Write-Log([string]$Message) {
   $line = '{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
@@ -139,7 +163,7 @@ function Test-PortInUse([int]$Candidate) {
 }
 
 function Find-FreePort {
-  $candidate = if ($Port -gt 0) { $Port } else { 3000 }
+  $candidate = if ($Port -gt 0) { $Port } else { 3101 }
   for ($i = 0; $i -lt 100; $i++) {
     $script:Port = $candidate
     if (Test-ApiHealth) {

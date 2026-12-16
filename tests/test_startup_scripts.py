@@ -6,6 +6,7 @@ whose script exits by itself. The boot script's -Once mode cleans up only those
 children. No scheduled task is registered by this suite.
 """
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -23,6 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOT = ROOT / "scripts" / "studio-boot.ps1"
 STARTUP = ROOT / "scripts" / "studio-startup.ps1"
 AUTOLOGON = ROOT / "scripts" / "studio-autologon.ps1"
+ENV_EXAMPLE = ROOT / ".env.example"
+ENV_LOADER = ROOT / "scripts" / "studio-env.ps1"
+ENV_IMPORTER = ROOT / "scripts" / "import-local-env.ps1"
 POWERSHELL = shutil.which("powershell.exe") or shutil.which("powershell")
 
 
@@ -123,15 +128,20 @@ setTimeout(() => process.exit(0), Number(process.env.HM_FAKE_EXIT_MS || 800));
             encoding="utf-8",
         )
 
-    def run_boot(self, *args, env=None, timeout=35, with_node=False):
+    def run_boot(self, *args, env=None, timeout=35, with_node=False, auto_port=True):
         self.require_scripts()
         child_env = os.environ.copy()
+        for name in (
+            "PORT", "STUDIO_PORT", "STUDIO_NODE_URL", "OMNIROUTE_URL",
+            "OLLAMA_URL", "HOSTNAME", "HM_HOST", "STUDIO_HOST",
+        ):
+            child_env.pop(name, None)
         child_env["LOCALAPPDATA"] = str(self.state)
         child_env["HM_STUDIO_STATE_DIR"] = str(self.state / "HerMeStudio")
         child_env["HM_FAKE_EXIT_MS"] = "800"
         child_env.update(env or {})
         args = list(args)
-        if "-Port" not in args:
+        if auto_port and "-Port" not in args:
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 args.extend(["-Port", str(sock.getsockname()[1])])
@@ -176,6 +186,41 @@ setTimeout(() => process.exit(0), Number(process.env.HM_FAKE_EXIT_MS || 800));
 
     def boot_log(self):
         return (self.state / "HerMeStudio" / "boot.log").read_text(encoding="utf-8-sig")
+
+    def run_powershell(self, *args, timeout=20):
+        self.assertIsNotNone(POWERSHELL, "Windows PowerShell is required")
+        return subprocess.run(
+            [
+                POWERSHELL,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                *map(str, args),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+
+    @staticmethod
+    def free_port():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    @staticmethod
+    def parse_env(path):
+        values = {}
+        for raw in path.read_text(encoding="utf-8-sig").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            name, separator, value = line.partition("=")
+            if not separator:
+                raise AssertionError("env fixture contains a line without an equals sign")
+            values[name.strip()] = value.strip()
+        return values
 
     def test_scripts_have_real_health_and_passwordless_contracts(self):
         self.require_scripts()
@@ -378,6 +423,266 @@ function Start-ScheduledTask { param([string]$TaskName) }
         self.assertIn("watchdog restart", log)
         self.assertIn("maxrestarts", BOOT.read_text(encoding="utf-8").lower())
         self.assertIn("restartdelayseconds", BOOT.read_text(encoding="utf-8").lower())
+
+    def test_env_example_has_only_placeholders_and_literal_loopback_defaults(self):
+        self.assertTrue(ENV_EXAMPLE.is_file(), ".env.example is missing")
+        text = ENV_EXAMPLE.read_text(encoding="utf-8-sig")
+        values = self.parse_env(ENV_EXAMPLE)
+        expected = {
+            "PORT": "3101",
+            "STUDIO_PORT": "4311",
+            "STUDIO_NODE_URL": "http://127.0.0.1:4311",
+            "OMNIROUTE_URL": "http://127.0.0.1:20128",
+            "OLLAMA_URL": "http://127.0.0.1:11434",
+            "HOSTNAME": "127.0.0.1",
+        }
+        secret_names = {"OMNIROUTE_API_KEY", "HM_ADMIN_KEY", "STUDIO_TOKEN"}
+        self.assertEqual(set(values), set(expected) | secret_names)
+        for name, expected_value in expected.items():
+            self.assertEqual(values[name], expected_value, name)
+        for name in secret_names:
+            value = values[name]
+            self.assertTrue(
+                value == "" or (value.startswith("<") and value.endswith(">")),
+                f"{name} must be an empty or angle-bracket placeholder",
+            )
+        lowered = text.lower()
+        for forbidden in ("localhost", "t5500", "192.168."):
+            self.assertNotIn(forbidden, lowered)
+
+    def test_python_service_defaults_are_private_and_literal(self):
+        tree = ast.parse((ROOT / "studio_node" / "server.py").read_text(encoding="utf-8"))
+        assignments = [
+            node for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id in {"HOST", "PORT", "OLLAMA"} for target in node.targets)
+        ]
+        self.assertEqual(len(assignments), 3)
+        module = ast.fix_missing_locations(ast.Module(body=assignments, type_ignores=[]))
+        namespace = {"os": types.SimpleNamespace(environ={})}
+        exec(compile(module, "studio_node/server.py", "exec"), namespace)
+        self.assertEqual(namespace["HOST"], "127.0.0.1")
+        self.assertEqual(namespace["PORT"], 4311)
+        self.assertEqual(namespace["OLLAMA"], "http://127.0.0.1:11434")
+
+    def test_env_loader_parses_simple_values_and_rejects_invalid_names(self):
+        self.assertTrue(ENV_LOADER.is_file(), "studio-env.ps1 is missing")
+        source = self.base / "valid.env"
+        source.write_text(
+            "# comment only\n\nPORT=3101\nOMNIROUTE_URL=http://127.0.0.1:20128\nVALUE_WITH_EQUALS=left=right\n",
+            encoding="utf-8",
+        )
+        harness = self.base / "read-env-harness.ps1"
+        harness.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+. $args[0]
+$values = Read-HerMeEnv -Path $args[1]
+[pscustomobject]@{
+  Count = $values.Count
+  Port = $values['PORT']
+  OmniRoute = $values['OMNIROUTE_URL']
+  Equals = $values['VALUE_WITH_EQUALS']
+} | ConvertTo-Json -Compress
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+        result = self.run_powershell("-File", harness, ENV_LOADER, source)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "Count": 3,
+                "Port": "3101",
+                "OmniRoute": "http://127.0.0.1:20128",
+                "Equals": "left=right",
+            },
+        )
+
+        invalid = self.base / "invalid.env"
+        invalid.write_text("VALID_NAME=ok\nINVALID-NAME=synthetic-value-never-print\n", encoding="utf-8")
+        silent_harness = self.base / "invalid-env-harness.ps1"
+        silent_harness.write_text(
+            "$ErrorActionPreference = 'Stop'\n. $args[0]\nRead-HerMeEnv -Path $args[1] | Out-Null\n",
+            encoding="utf-8",
+        )
+        result = self.run_powershell("-File", silent_harness, ENV_LOADER, invalid)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid environment variable name", result.stderr + result.stdout)
+        self.assertFalse(
+            "synthetic-value-never-print" in result.stderr + result.stdout,
+            "the loader error disclosed an environment value",
+        )
+
+    def test_importer_filters_sources_generates_secrets_and_sets_owner_only_acls(self):
+        self.assertTrue(ENV_IMPORTER.is_file(), "import-local-env.ps1 is missing")
+        source = self.base / "owner-source.env"
+        source.write_text(
+            "OMNIROUTE_API_KEY=synthetic-omniroute-key\n"
+            "OPENAI_API_KEY=synthetic-cloud-key\n"
+            "NEGATIVE_PROMPT=synthetic-private-prompt\n"
+            "HM_ADMIN_KEY=synthetic-source-admin-key\n"
+            "STUDIO_TOKEN=synthetic-source-studio-token\n"
+            "PORT=3999\n",
+            encoding="utf-8",
+        )
+        original_source = source.read_bytes()
+        destination = self.base / "protected" / "nested" / "studio.env"
+        result = self.run_powershell(
+            "-File", ENV_IMPORTER,
+            "-SourcePath", source,
+            "-DestinationPath", destination,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(source.read_bytes(), original_source, "the source file was changed")
+        self.assertEqual(result.stdout.strip(), "", "the importer emitted output")
+        self.assertEqual(result.stderr.strip(), "", "the importer emitted errors")
+
+        values = self.parse_env(destination)
+        expected_defaults = {
+            "PORT": "3101",
+            "STUDIO_PORT": "4311",
+            "STUDIO_NODE_URL": "http://127.0.0.1:4311",
+            "OMNIROUTE_URL": "http://127.0.0.1:20128",
+            "OLLAMA_URL": "http://127.0.0.1:11434",
+            "HOSTNAME": "127.0.0.1",
+        }
+        for name, expected_value in expected_defaults.items():
+            self.assertEqual(values[name], expected_value, name)
+        self.assertEqual(values["OMNIROUTE_API_KEY"], "synthetic-omniroute-key")
+        self.assertNotIn("OPENAI_API_KEY", values)
+        self.assertNotIn("NEGATIVE_PROMPT", values)
+        self.assertNotEqual(values["HM_ADMIN_KEY"], "synthetic-source-admin-key")
+        self.assertNotEqual(values["STUDIO_TOKEN"], "synthetic-source-studio-token")
+        self.assertNotEqual(values["HM_ADMIN_KEY"], values["STUDIO_TOKEN"])
+        for name in ("HM_ADMIN_KEY", "STUDIO_TOKEN"):
+            self.assertGreaterEqual(len(values[name]), 32, f"{name} was not generated with enough entropy")
+        output = result.stdout + result.stderr
+        for value in values.values():
+            self.assertFalse(value and value in output, "the importer emitted an environment value")
+
+        acl_harness = self.base / "acl-harness.ps1"
+        acl_harness.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+$directory = (New-Object IO.DirectoryInfo($args[0])).GetAccessControl()
+$file = (New-Object IO.FileInfo($args[1])).GetAccessControl()
+[pscustomobject]@{
+  Current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  DirectoryProtected = $directory.AreAccessRulesProtected
+  DirectoryIdentities = @($directory.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value })
+  FileProtected = $file.AreAccessRulesProtected
+  FileIdentities = @($file.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value })
+} | ConvertTo-Json -Compress
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+        acl_result = self.run_powershell("-File", acl_harness, destination.parent, destination)
+        self.assertEqual(acl_result.returncode, 0, acl_result.stderr + acl_result.stdout)
+        acl = json.loads(acl_result.stdout)
+        self.assertTrue(acl["DirectoryProtected"])
+        self.assertTrue(acl["FileProtected"])
+        for key in ("DirectoryIdentities", "FileIdentities"):
+            identities = acl[key] if isinstance(acl[key], list) else [acl[key]]
+            self.assertEqual(identities, [acl["Current"]], f"{key} grants access beyond the owner")
+
+    def test_import_is_source_independent_and_preserves_generated_secrets(self):
+        self.assertTrue(ENV_IMPORTER.is_file(), "import-local-env.ps1 is missing")
+        source = self.base / "movable-source.env"
+        source.write_text("OMNIROUTE_API_KEY=synthetic-movable-key\n", encoding="utf-8")
+        destination = self.base / "independent" / "studio.env"
+        first = self.run_powershell(
+            "-File", ENV_IMPORTER,
+            "-SourcePath", source,
+            "-DestinationPath", destination,
+        )
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        before = self.parse_env(destination)
+        renamed = self.base / "renamed-source.env"
+        source.rename(renamed)
+
+        harness = self.base / "source-independent-harness.ps1"
+        harness.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+. $args[0]
+$values = Read-HerMeEnv -Path $args[1]
+[pscustomobject]@{
+  Port = $values['PORT']
+  HasOmniRoute = [bool]$values['OMNIROUTE_API_KEY']
+  HasAdmin = [bool]$values['HM_ADMIN_KEY']
+  HasStudioToken = [bool]$values['STUDIO_TOKEN']
+} | ConvertTo-Json -Compress
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+        loaded = self.run_powershell("-File", harness, ENV_LOADER, destination)
+        self.assertEqual(loaded.returncode, 0, loaded.stderr + loaded.stdout)
+        self.assertEqual(
+            json.loads(loaded.stdout),
+            {"Port": "3101", "HasOmniRoute": True, "HasAdmin": True, "HasStudioToken": True},
+        )
+        for name in ("OMNIROUTE_API_KEY", "HM_ADMIN_KEY", "STUDIO_TOKEN"):
+            self.assertFalse(before[name] in loaded.stdout + loaded.stderr, "a secret was printed")
+
+        renamed_bytes = renamed.read_bytes()
+        second = self.run_powershell(
+            "-File", ENV_IMPORTER,
+            "-SourcePath", renamed,
+            "-DestinationPath", destination,
+        )
+        self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
+        after = self.parse_env(destination)
+        self.assertEqual(after["HM_ADMIN_KEY"], before["HM_ADMIN_KEY"])
+        self.assertEqual(after["STUDIO_TOKEN"], before["STUDIO_TOKEN"])
+        self.assertEqual(renamed.read_bytes(), renamed_bytes)
+
+    def test_boot_defaults_and_process_environment_precedence(self):
+        default_result = self.run_boot("-DryRun", auto_port=False)
+        self.assertEqual(default_result.returncode, 0, default_result.stderr + default_result.stdout)
+        default_state = self.state_json()
+        self.assertGreaterEqual(default_state["port"], 3101)
+        self.assertLess(default_state["port"], 3201)
+        self.assertEqual(default_state["studioNodePort"], 4311)
+        self.assertEqual(default_state["studioNodeUrl"], "http://127.0.0.1:4311")
+        self.assertTrue(default_state["url"].startswith("http://127.0.0.1:"))
+
+        runtime_dir = self.state / "HerMeStudio"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        file_port, process_port, file_studio_port, process_studio_port = (
+            self.free_port(), self.free_port(), self.free_port(), self.free_port()
+        )
+        (runtime_dir / "studio.env").write_text(
+            f"PORT={file_port}\n"
+            f"STUDIO_PORT={file_studio_port}\n"
+            "OMNIROUTE_API_KEY=synthetic-boot-secret-never-print\n",
+            encoding="utf-8",
+        )
+        file_result = self.run_boot("-DryRun", auto_port=False)
+        self.assertEqual(file_result.returncode, 0, file_result.stderr + file_result.stdout)
+        file_state = self.state_json()
+        self.assertEqual(file_state["port"], file_port)
+        self.assertEqual(file_state["studioNodePort"], file_studio_port)
+
+        process_result = self.run_boot(
+            "-DryRun",
+            auto_port=False,
+            env={"PORT": str(process_port), "STUDIO_PORT": str(process_studio_port)},
+        )
+        self.assertEqual(process_result.returncode, 0, process_result.stderr + process_result.stdout)
+        process_state = self.state_json()
+        self.assertEqual(process_state["port"], process_port)
+        self.assertEqual(process_state["studioNodePort"], process_studio_port)
+        combined_output = (
+            default_result.stdout + default_result.stderr
+            + file_result.stdout + file_result.stderr
+            + process_result.stdout + process_result.stderr
+            + self.boot_log()
+        )
+        self.assertFalse(
+            "synthetic-boot-secret-never-print" in combined_output,
+            "boot disclosed a runtime environment value",
+        )
 
 
 if __name__ == "__main__":

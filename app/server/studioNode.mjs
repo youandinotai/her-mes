@@ -6,7 +6,7 @@ import { fetchWithLane, isLoopbackUrl } from './localPolicy.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const NODE_ROOT = process.env.STUDIO_NODE_DIR || path.resolve(APP_ROOT, '..', 'studio_node');
-const BASE = (process.env.STUDIO_NODE_URL || 'http://127.0.0.1:4310').replace(/\/+$/, '');
+const BASE = (process.env.STUDIO_NODE_URL || 'http://127.0.0.1:4311').replace(/\/+$/, '');
 const ALLOWED = new Set(['scene_glb', 'avatar_glb', 'render_still', 'turntable', 'vrm']);
 
 export class StudioError extends Error {
