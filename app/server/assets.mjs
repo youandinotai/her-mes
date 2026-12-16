@@ -263,15 +263,17 @@ async function callVision(provider, dataUrl, context, lane = 'sfw') {
 async function judgeImageRaw({ buffer, mime, prompt, lane }) {
   const db = getDb();
   const studio = db.studio || {};
-  const primary =
-    providerById(db.providers, studio.judgePrimaryId) ||
-    providerById(db.providers, db.activeProviderId) ||
-    db.providers.find(usableProvider) ||
-    null;
-  const mediator =
-    providerById(db.providers, studio.judgeMediatorId) ||
-    db.providers.find((p) => usableProvider(p) && p.id !== primary?.id) ||
-    null;
+  const primary = lane === 'nsfw'
+    ? providerById(db.providers, db.activeAdultProviderId)
+    : providerById(db.providers, studio.judgePrimaryId) ||
+      providerById(db.providers, db.activeProviderId) ||
+      db.providers.find(usableProvider) ||
+      null;
+  const mediator = lane === 'nsfw'
+    ? primary
+    : providerById(db.providers, studio.judgeMediatorId) ||
+      db.providers.find((p) => usableProvider(p) && p.id !== primary?.id) ||
+      null;
 
   const dataUrl = `data:${mime};base64,${buffer.toString('base64')}`;
   const context = `Lane: ${lane === 'nsfw' ? 'adult 21+' : 'safe for work'}. Provider prompt: ${

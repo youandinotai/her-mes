@@ -79,14 +79,20 @@ export const api = {
   deleteEntity: (kind: EntityKind, id: string) =>
     request<{ ok: boolean; bundle: Bundle }>(`/api/${kind}/${id}`, { method: 'DELETE' }),
 
-  providers: () => request<{ providers: Provider[]; activeProviderId: string | null }>('/api/providers'),
+  providers: () =>
+    request<{ providers: Provider[]; activeProviderId: string | null; activeAdultProviderId: string | null }>(
+      '/api/providers',
+    ),
   addProvider: (body: Partial<Provider> & { apiKey?: string }) =>
     request<{ provider: Provider }>('/api/providers', post(body)),
   patchProvider: (id: string, body: Partial<Provider> & { apiKey?: string | null }) =>
     request<{ provider: Provider }>(`/api/providers/${id}`, patch(body)),
   deleteProvider: (id: string) => request<{ ok: boolean }>(`/api/providers/${id}`, { method: 'DELETE' }),
-  activateProvider: (id: string) =>
-    request<{ activeProviderId: string }>(`/api/providers/${id}/activate`, { method: 'POST' }),
+  activateProvider: (id: string, lane: Lane = 'sfw') =>
+    request<{ activeProviderId: string | null; activeAdultProviderId: string | null }>(
+      `/api/providers/${id}/activate`,
+      post({ lane }),
+    ),
   testProvider: (id: string) =>
     request<{ ok: boolean; models: string[] }>(`/api/providers/${id}/test`, { method: 'POST' }),
 

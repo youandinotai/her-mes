@@ -84,12 +84,12 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
     }
   };
 
-  const activate = async (provider: Provider) => {
+  const activate = async (provider: Provider, lane: Lane = 'sfw') => {
     setWorking(provider.id);
     try {
-      await api.activateProvider(provider.id);
+      await api.activateProvider(provider.id, lane);
       await onRefresh();
-      notify(`${provider.label} is now the active model.`);
+      notify(lane === 'nsfw' ? `${provider.label} is now the adult local model.` : `${provider.label} is now the active model.`);
     } catch (error) {
       fail(error);
     } finally {
@@ -264,6 +264,20 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
                         disabled={working === provider.id}
                       >
                         Use
+                      </button>
+                    )}
+                    {provider.activeAdult ? (
+                      <span className="chip on">
+                        <CheckIcon size={12} /> Adult local
+                      </span>
+                    ) : (
+                      <button
+                        className="btn ghost small"
+                        type="button"
+                        onClick={() => activate(provider, 'nsfw')}
+                        disabled={working === provider.id}
+                      >
+                        Use for adult 21+
                       </button>
                     )}
                     <button

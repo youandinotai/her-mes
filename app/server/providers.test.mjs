@@ -1,0 +1,297 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { getDb, initStore, mutate } from './store.mjs';
+
+const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const temporaryDirs = [];
+let appProcess;
+let base;
+let dataDir;
+let sfwProvider;
+let adultProvider;
+let sfwCookie;
+let adultCookie;
+let sfwWorldId;
+let adultWorldId;
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function fakeProvider(reply) {
+  const calls = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      calls.push({ url: req.url, model: body.model });
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/v1/chat/completions') {
+        res.end(JSON.stringify({ choices: [{ message: { content: reply } }] }));
+      } else {
+        res.statusCode = 404;
+        res.end('{}');
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  return {
+    calls,
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+async function request(pathname, { cookie = sfwCookie, method = 'GET', body } = {}) {
+  const response = await fetch(`${base}${pathname}`, {
+    method,
+    headers: {
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await response.text();
+  let data;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  return { status: response.status, body: data, text, setCookie: response.headers.get('set-cookie') };
+}
+
+async function newSession(lane) {
+  const result = await request('/api/session', {
+    cookie: null,
+    method: 'POST',
+    body: { dob: '1990-01-01', lane },
+  });
+  assert.equal(result.status, 200);
+  return result.setCookie.split(';', 1)[0];
+}
+
+before(async () => {
+  dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-providers-'));
+  temporaryDirs.push(dataDir);
+  sfwProvider = await fakeProvider('SFW route retained.');
+  adultProvider = await fakeProvider('Adult local route selected.');
+
+  await initStore(dataDir);
+  const db = getDb();
+  db.providers = [
+    {
+      id: 'sfw-spy',
+      label: 'Synthetic SFW cloud spy',
+      baseUrl: sfwProvider.baseUrl,
+      model: 'sfw-spy-model',
+      kind: 'openai',
+      apiKey: 'synthetic-sfw-key',
+    },
+    {
+      id: 'adult-local',
+      label: 'Synthetic adult local',
+      baseUrl: adultProvider.baseUrl,
+      model: 'hermes-local-nsfw',
+      kind: 'openai',
+      apiKey: 'synthetic-adult-key',
+    },
+    {
+      id: 'adult-cloud',
+      label: 'Synthetic forbidden adult cloud',
+      baseUrl: 'https://cloud.example/v1',
+      model: 'hosted-model',
+      kind: 'openai',
+      apiKey: 'synthetic-cloud-key',
+    },
+  ];
+  db.activeProviderId = 'sfw-spy';
+  db.activeAdultProviderId = null;
+  db.studio.judgePrimaryId = 'sfw-spy';
+  db.studio.judgeMediatorId = 'sfw-spy';
+  await mutate(() => {});
+
+  const port = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  let logs = '';
+  appProcess = spawn(process.execPath, ['server/index.mjs'], {
+    cwd: APP_ROOT,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HM_HOST: '127.0.0.1',
+      HM_DATA_DIR: dataDir,
+      HM_HER_IMAGE_DIR: path.join(dataDir, 'her-images'),
+      HM_ADMIN: '1',
+      HM_SECRET: 'provider-test-only-secret',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  appProcess.stdout.on('data', (chunk) => { logs += chunk.toString(); });
+  appProcess.stderr.on('data', (chunk) => { logs += chunk.toString(); });
+  let ready = false;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      const response = await fetch(`${base}/api/status`);
+      if (response.ok) { ready = true; break; }
+    } catch { /* server is still starting */ }
+    if (appProcess.exitCode !== null) throw new Error(`Provider test server exited: ${logs}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(ready, true, `provider test server starts: ${logs}`);
+
+  sfwCookie = await newSession('sfw');
+  adultCookie = await newSession('nsfw');
+  const worlds = await request('/api/worlds', { cookie: adultCookie });
+  sfwWorldId = worlds.body.worlds.find((world) => world.lane === 'sfw').id;
+  adultWorldId = worlds.body.worlds.find((world) => world.lane === 'nsfw').id;
+});
+
+after(async () => {
+  if (appProcess && appProcess.exitCode === null) {
+    appProcess.kill();
+    await new Promise((resolve) => appProcess.once('exit', resolve));
+  }
+  if (sfwProvider) await sfwProvider.close();
+  if (adultProvider) await adultProvider.close();
+  await Promise.all(temporaryDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+test('missing adult selection fails closed without calling the SFW route', async () => {
+  const sfwCalls = sfwProvider.calls.length;
+  const adultCalls = adultProvider.calls.length;
+  const result = await request('/api/chat', {
+    cookie: adultCookie,
+    method: 'POST',
+    body: {
+      worldId: adultWorldId,
+      messages: [{ role: 'user', content: 'Give a short greeting to a consenting 30-year-old adult.' }],
+    },
+  });
+  assert.equal(result.status, 409);
+  assert.equal(result.body.code, 'NO_ADULT_PROVIDER');
+  assert.equal(sfwProvider.calls.length, sfwCalls);
+  assert.equal(adultProvider.calls.length, adultCalls);
+});
+
+test('provider responses expose adult selection separately from SFW selection', async () => {
+  const result = await request('/api/providers');
+  assert.equal(result.status, 200);
+  assert.equal(result.body.activeProviderId, 'sfw-spy');
+  assert.equal(result.body.activeAdultProviderId, null);
+  const sfw = result.body.providers.find((provider) => provider.id === 'sfw-spy');
+  const adult = result.body.providers.find((provider) => provider.id === 'adult-local');
+  assert.equal(sfw.active, true);
+  assert.equal(sfw.activeAdult, false);
+  assert.equal(adult.active, false);
+  assert.equal(adult.activeAdult, false);
+});
+
+test('adult activation isolates chat routes and omitted lane preserves SFW activation', async () => {
+  const activated = await request('/api/providers/adult-local/activate', {
+    method: 'POST',
+    body: { lane: 'nsfw' },
+  });
+  assert.equal(activated.status, 200);
+  assert.equal(activated.body.activeProviderId, 'sfw-spy');
+  assert.equal(activated.body.activeAdultProviderId, 'adult-local');
+
+  const sfwActivated = await request('/api/providers/sfw-spy/activate', { method: 'POST' });
+  assert.equal(sfwActivated.status, 200);
+  assert.equal(sfwActivated.body.activeProviderId, 'sfw-spy');
+  assert.equal(sfwActivated.body.activeAdultProviderId, 'adult-local');
+
+  const listed = await request('/api/providers');
+  assert.equal(listed.body.providers.find((provider) => provider.id === 'adult-local').activeAdult, true);
+  assert.equal(listed.body.providers.find((provider) => provider.id === 'sfw-spy').active, true);
+
+  const sfwCalls = sfwProvider.calls.length;
+  const adultCalls = adultProvider.calls.length;
+  const adultChat = await request('/api/chat', {
+    cookie: adultCookie,
+    method: 'POST',
+    body: {
+      worldId: adultWorldId,
+      messages: [{ role: 'user', content: 'Give a short greeting to a consenting 30-year-old adult.' }],
+    },
+  });
+  assert.equal(adultChat.status, 200, adultChat.text);
+  assert.equal(adultChat.body.reply, 'Adult local route selected.');
+  assert.equal(adultChat.body.provider.model, 'hermes-local-nsfw');
+  assert.equal(adultProvider.calls.length, adultCalls + 1);
+  assert.equal(sfwProvider.calls.length, sfwCalls);
+
+  const sfwChat = await request('/api/chat', {
+    method: 'POST',
+    body: {
+      worldId: sfwWorldId,
+      messages: [{ role: 'user', content: 'Give a short greeting.' }],
+    },
+  });
+  assert.equal(sfwChat.status, 200, sfwChat.text);
+  assert.equal(sfwChat.body.reply, 'SFW route retained.');
+  assert.equal(sfwChat.body.provider.model, 'sfw-spy-model');
+  assert.equal(sfwProvider.calls.length, sfwCalls + 1);
+  assert.equal(adultProvider.calls.length, adultCalls + 1);
+});
+
+test('cloud adult activation is rejected without changing either selection', async () => {
+  const result = await request('/api/providers/adult-cloud/activate', {
+    method: 'POST',
+    body: { lane: 'nsfw' },
+  });
+  assert.equal(result.status, 400);
+  assert.equal(result.body.code, 'adult_local_only');
+  const listed = await request('/api/providers');
+  assert.equal(listed.body.activeProviderId, 'sfw-spy');
+  assert.equal(listed.body.activeAdultProviderId, 'adult-local');
+});
+
+test('deleting the adult provider clears only adult selection and fails closed', async () => {
+  const removed = await request('/api/providers/adult-local', { method: 'DELETE' });
+  assert.equal(removed.status, 200);
+  const listed = await request('/api/providers');
+  assert.equal(listed.body.activeProviderId, 'sfw-spy');
+  assert.equal(listed.body.activeAdultProviderId, null);
+  assert.equal(listed.body.providers.some((provider) => provider.id === 'adult-local'), false);
+
+  const sfwCalls = sfwProvider.calls.length;
+  const chat = await request('/api/chat', {
+    cookie: adultCookie,
+    method: 'POST',
+    body: {
+      worldId: adultWorldId,
+      messages: [{ role: 'user', content: 'Give a short greeting to a consenting 30-year-old adult.' }],
+    },
+  });
+  assert.equal(chat.status, 409);
+  assert.equal(chat.body.code, 'NO_ADULT_PROVIDER');
+  assert.equal(sfwProvider.calls.length, sfwCalls);
+});
+
+test('store migration persists a null adult selection without changing SFW selection', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-provider-migration-'));
+  temporaryDirs.push(dir);
+  await initStore(dir);
+  const legacy = JSON.parse(JSON.stringify(getDb()));
+  legacy.activeProviderId = legacy.providers[0].id;
+  delete legacy.activeAdultProviderId;
+  await fs.writeFile(path.join(dir, 'studio.json'), JSON.stringify(legacy), 'utf8');
+
+  await initStore(dir);
+  assert.equal(getDb().activeProviderId, legacy.activeProviderId);
+  assert.equal(getDb().activeAdultProviderId, null);
+  const persisted = JSON.parse(await fs.readFile(path.join(dir, 'studio.json'), 'utf8'));
+  assert.equal(persisted.activeProviderId, legacy.activeProviderId);
+  assert.equal(persisted.activeAdultProviderId, null);
+});

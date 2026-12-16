@@ -141,6 +141,62 @@ test('adult judging holds instead of sending an image to a cloud judge', async (
   assert.equal(cloudCalls, 0);
 });
 
+test('adult judging holds without an adult selection even when a local SFW judge exists', async () => {
+  const { db } = await setupStore();
+  let localCalls = 0;
+  const server = await fakeServer((req, res) => {
+    localCalls += 1;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(chatPayload()));
+  });
+  try {
+    db.providers = [{ id: 'local', label: 'Local SFW judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.activeProviderId = 'local';
+    db.activeAdultProviderId = null;
+    db.studio.judgePrimaryId = 'local';
+    db.studio.judgeMediatorId = 'local';
+    const result = await judgeImage({ buffer: PNG, mime: 'image/png', prompt: 'private adult prompt', lane: 'nsfw' });
+    assert.equal(result.status, 'held');
+    assert.equal(localCalls, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test('adult judging uses only the selected local provider when cloud judges are configured', async () => {
+  const { db } = await setupStore();
+  let localCalls = 0;
+  let cloudCalls = 0;
+  const server = await fakeServer((req, res) => {
+    localCalls += 1;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(chatPayload()));
+  });
+  globalThis.fetch = async (input, init) => {
+    if (String(input).startsWith('https://cloud.example')) {
+      cloudCalls += 1;
+      throw new Error('cloud judge must not be called');
+    }
+    return originalFetch(input, init);
+  };
+  try {
+    db.providers = [
+      { id: 'cloud', label: 'Cloud judge', baseUrl: 'https://cloud.example/v1', model: 'vision', apiKey: 'secret' },
+      { id: 'local', label: 'Local adult judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' },
+    ];
+    db.activeProviderId = 'cloud';
+    db.activeAdultProviderId = 'local';
+    db.studio.judgePrimaryId = 'cloud';
+    db.studio.judgeMediatorId = 'cloud';
+    const result = await judgeImage({ buffer: PNG, mime: 'image/png', prompt: 'private adult prompt', lane: 'nsfw' });
+    assert.equal(result.status, 'clear');
+    assert.equal(localCalls, 1);
+    assert.equal(cloudCalls, 0);
+  } finally {
+    await server.close();
+  }
+});
+
 test('loopback generation and judging succeed without a cloud request', async () => {
   const { db } = await setupStore();
   const requests = [];
@@ -159,7 +215,7 @@ test('loopback generation and judging succeed without a cloud request', async ()
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
-    db.activeProviderId = 'local';
+    db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
     const asset = await generateImage({ prompt: 'A consensual 30-year-old adult portrait.', lane: 'nsfw' });
@@ -213,7 +269,7 @@ test('adult asset responses and audit output do not disclose prompt or negative-
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
-    db.activeProviderId = 'local';
+    db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
     const asset = await generateImage({ prompt: sentinel, lane: 'nsfw' });
@@ -248,7 +304,7 @@ test('local base64 and data URL image results are decoded and reviewed', async (
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
-    db.activeProviderId = 'local';
+    db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
     for (let index = 0; index < 2; index += 1) {
@@ -274,7 +330,7 @@ test('owner-authorized agent image tools reach the local image pipeline', async 
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
-    db.activeProviderId = 'local';
+    db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
     const { executeTool } = await import('./agent.mjs');
@@ -326,7 +382,7 @@ test('runAgent propagates owner authorization through a model tool call', async 
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
-    db.activeProviderId = 'local';
+    db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
     const steps = [];
@@ -378,7 +434,7 @@ test('adult chat, generation, and judging never follow redirects to another host
   });
   try {
     db.providers = [{ id: 'local', label: 'Local', baseUrl: source.baseUrl, model: 'local-vision', apiKey: 'secret' }];
-    db.activeProviderId = 'local';
+    db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
     db.studio.image = { baseUrl: source.baseUrl, model: 'local-image', apiKey: 'secret' };
@@ -408,7 +464,7 @@ test('adult provider and judge errors never echo a private sentinel', async () =
   });
   try {
     db.providers = [{ id: 'local', label: 'Local', baseUrl: server.baseUrl, model: 'local-vision', apiKey: 'secret' }];
-    db.activeProviderId = 'local';
+    db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'secret' };

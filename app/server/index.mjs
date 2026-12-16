@@ -141,7 +141,7 @@ function openWorld(req, res) {
   return world;
 }
 
-function publicProvider(p, activeId) {
+function publicProvider(p, activeId, activeAdultId) {
   return {
     id: p.id,
     label: p.label,
@@ -150,6 +150,7 @@ function publicProvider(p, activeId) {
     kind: p.kind,
     hasKey: Boolean(p.apiKey),
     active: p.id === activeId,
+    activeAdult: p.id === activeAdultId,
   };
 }
 
@@ -637,8 +638,9 @@ entityRoute('objects', (input, world, existing) => {
 app.get('/api/providers', adultOnly, (req, res) => {
   const db = getDb();
   res.json({
-    providers: db.providers.map((p) => publicProvider(p, db.activeProviderId)),
+    providers: db.providers.map((p) => publicProvider(p, db.activeProviderId, db.activeAdultProviderId)),
     activeProviderId: db.activeProviderId,
+    activeAdultProviderId: db.activeAdultProviderId,
   });
 });
 
@@ -657,7 +659,9 @@ app.post('/api/providers', adultOnly, ownerOnly, async (req, res) => {
     apiKey: clean(req.body?.apiKey, 500),
   };
   await mutate((db) => db.providers.push(provider));
-  res.status(201).json({ provider: publicProvider(provider, getDb().activeProviderId) });
+  res.status(201).json({
+    provider: publicProvider(provider, getDb().activeProviderId, getDb().activeAdultProviderId),
+  });
 });
 
 app.patch('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
@@ -672,7 +676,7 @@ app.patch('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   }
   if (req.body?.apiKey === null) provider.apiKey = '';
   await mutate(() => {});
-  res.json({ provider: publicProvider(provider, getDb().activeProviderId) });
+  res.json({ provider: publicProvider(provider, getDb().activeProviderId, getDb().activeAdultProviderId) });
 });
 
 app.delete('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
@@ -683,6 +687,7 @@ app.delete('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   await mutate(() => {
     db.providers = db.providers.filter((p) => p.id !== req.params.id);
     if (db.activeProviderId === req.params.id) db.activeProviderId = null;
+    if (db.activeAdultProviderId === req.params.id) db.activeAdultProviderId = null;
   });
   res.json({ ok: true });
 });
@@ -693,10 +698,21 @@ app.post('/api/providers/:id/activate', adultOnly, ownerOnly, async (req, res) =
   if (!provider.baseUrl || !provider.model) {
     return fail(res, 400, 'Set the base URL and model before you activate this provider.', 'INCOMPLETE');
   }
+  const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
+  if (lane === 'nsfw') {
+    try {
+      assertLocalProvider(provider, 'nsfw', 'provider activation');
+    } catch (error) {
+      if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+      throw error;
+    }
+  }
   await mutate((db) => {
-    db.activeProviderId = provider.id;
+    if (lane === 'nsfw') db.activeAdultProviderId = provider.id;
+    else db.activeProviderId = provider.id;
   });
-  res.json({ activeProviderId: provider.id });
+  const db = getDb();
+  res.json({ activeProviderId: db.activeProviderId, activeAdultProviderId: db.activeAdultProviderId });
 });
 
 app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
@@ -753,8 +769,13 @@ app.post('/api/chat', adultOnly, async (req, res) => {
   }
 
   const db = getDb();
-  const provider = db.providers.find((p) => p.id === db.activeProviderId);
+  const lane = laneOf(req);
+  const provider = db.providers.find((p) =>
+    p.id === (lane === 'nsfw' ? db.activeAdultProviderId : db.activeProviderId));
   if (!provider) {
+    if (lane === 'nsfw') {
+      return fail(res, 409, 'No adult local model is connected. Open Settings and activate a provider for adult 21+.', 'NO_ADULT_PROVIDER');
+    }
     return fail(res, 409, 'No model is connected. Open Settings and activate a provider.', 'NO_PROVIDER');
   }
   if (!provider.model) {
@@ -765,7 +786,7 @@ app.post('/api/chat', adultOnly, async (req, res) => {
     const result = await runAgent({
       provider,
       world,
-      lane: laneOf(req),
+      lane,
       messages,
       owner: adminOf(req),
     });

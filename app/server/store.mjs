@@ -285,6 +285,7 @@ function freshDb() {
       },
     ],
     activeProviderId: minimax,
+    activeAdultProviderId: null,
     studio: {
       judgePrimaryId: minimax,
       judgeMediatorId: kimi,
@@ -315,6 +316,10 @@ export async function initStore(dataDir) {
 /** Keep the model list honest: two cloud models plus local Ollama. */
 function migrate(db) {
   let changed = false;
+  if (db.activeAdultProviderId === undefined) {
+    db.activeAdultProviderId = null;
+    changed = true;
+  }
   const legacy = ['https://api.openai.com/v1', 'https://openrouter.ai/api/v1', 'https://api.x.ai/v1'];
   const before = db.providers.length;
   db.providers = db.providers.filter(

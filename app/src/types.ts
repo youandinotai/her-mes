@@ -88,6 +88,7 @@ export interface Provider {
   kind: 'openai' | 'ollama';
   hasKey: boolean;
   active: boolean;
+  activeAdult: boolean;
 }
 
 export interface TraceStep {
