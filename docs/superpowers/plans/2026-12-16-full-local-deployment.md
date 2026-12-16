@@ -101,7 +101,7 @@
 
 **Files:**
 - Create: `studio_node/tts.py`, `studio_node/requirements.txt`, `scripts/install-local-tts.ps1`, `scripts/verify-local-tts.py`
-- Modify: `studio_node/server.py`, `app/server/studioNode.mjs`, `app/server/index.mjs`
+- Modify: `studio_node/server.py`, `app/server/studioNode.mjs`, `app/server/index.mjs`, `scripts/studio-boot.ps1`
 - Modify: `app/src/api.ts`, `app/src/types.ts`, `app/src/components/WorldBook.tsx`
 - Create: `app/src/components/NarrationButton.tsx`
 - Test: `tests/test_tts.py`, `app/server/narration.test.mjs`
