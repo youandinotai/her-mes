@@ -19,15 +19,18 @@ Success means the owner can open authenticated tailnet HTTPS URLs for Her-Me and
 
 ## Goals
 
-- Replace the allow-all tailnet policy with explicit, tested least-privilege grants.
-- Keep Her-Me, OmniRoute, Ollama, Python compute, and image backends bound to loopback.
+- Replace the allow-all tailnet policy with explicit, tested least-privilege grants while preserving unrelated live rules.
+- Keep Her-Me, OmniRoute, Ollama, Python compute, narration, and image backends bound to loopback.
 - Publish only Her-Me and the authenticated OmniRoute dashboard/API through Tailscale Serve, never through Funnel.
-- Start Ollama, OmniRoute, Her-Me Express, and the Python studio node in dependency order with real health checks and bounded watchdog behavior.
-- Make those core services available before Windows sign-in through an elevated boot task; use the existing per-user logon task for desktop applications and as a recovery fallback, without storing a Windows password.
-- Configure one named local Ollama connection and one explicit local-only adult combo; never use OmniRoute `auto` or hosted fallback for NSFW traffic.
+- Start Ollama, OmniRoute, Her-Me Express, Python compute, and local narration in dependency order with real health checks and bounded watchdog behavior.
+- Make core services available before Windows sign-in through an elevated boot task; use the existing per-user logon task for desktop applications and as a recovery fallback, without storing a Windows password.
+- Configure one named local Ollama connection and one explicit local-only adult combo; preserve separate SFW providers and never use OmniRoute `auto` or hosted fallback for NSFW traffic.
+- Productionize local image/MP4 conversion, including the proven MP4-to-animated-GLB path with explicit rig and chunking limits.
+- Provide at least two distinct local female English voices for world/lorebook narration, with no hosted NSFW fallback.
+- Publish a placeholder-only `.env.example` and use one private runtime env file so startup does not depend on OneDrive or chat-supplied secrets.
 - Keep MCP stdio local. Enable remote Streamable HTTP only after scoped authentication and scope enforcement are proven.
 - Install Pinokio from its official source if approved, and start it only when present. Do not make ComfyUI or Freebuff hidden requirements.
-- Preserve repository history and artifacts. Archive rather than delete; never commit credentials, private prompts, adult media, or local spike outputs.
+- Preserve repository history and artifacts. Archive rather than delete; never commit credentials, private prompts, adult media, generated narration, or local spike outputs.
 
 ## Non-goals and anti-goals
 
@@ -49,7 +52,9 @@ Success means the owner can open authenticated tailnet HTTPS URLs for Her-Me and
 - The current shell is not elevated. Because pre-sign-in availability is required, boot-trigger registration is mandatory for the complete result and must use a visible UAC prompt or be left as an explicit operator step. Until that succeeds, only post-sign-in recovery may be claimed.
 - OmniRoute credentials and API keys remain in its local protected configuration or the app's local settings. Never print, reveal, paste into chat, or commit them.
 - The user completes password/sign-in steps directly in the browser. Do not inspect cookies, browser storage, saved passwords, or credential files.
-- Existing local model files are reused. No large model download is part of this change.
+- Existing local LLM files are reused. No large new LLM download is part of this change; a verified CPU-friendly local TTS model and voice asset are permitted for narration.
+- Use literal `127.0.0.1`, never `localhost`, T5500, or `192.168.*`, for this node's backend URLs.
+- Preserve all repository history and retained artifacts; archive instead of deleting.
 
 ## Approaches considered
 
@@ -103,6 +108,14 @@ Set `HOSTNAME=127.0.0.1` in OmniRoute's user-level `.env` without displaying or 
 
 If an unrecognized process owns the port, stop rather than killing it. If loopback health cannot be restored, leave remote access disabled and report the failed closed state.
 
+### Literal local addressing and runtime environment
+
+Use literal `127.0.0.1` URLs in application defaults, setup scripts, health checks, tests, and examples. Do not use `localhost`, a T5500 address, or a `192.168.*` backend for services hosted on this node. Remote users receive only the Tailscale HTTPS names; binding a private backend to a LAN address is not a substitute for Serve.
+
+Commit a root `.env.example` with placeholders and non-secret defaults. The real runtime file is `%LOCALAPPDATA%\HerMeStudio\studio.env`, outside the repository and loaded by the existing PowerShell startup path into child-process environments. It must not depend on OneDrive being available at boot. GitHub Secrets remain a CI mechanism and are not used for this local Windows runtime; no GitHub token is required.
+
+Import only required values from the owner-supplied local secret file, initially `OMNIROUTE_API_KEY`. Do not import unrelated hosted-service keys or the private negative prompt. Generate missing local owner/studio secrets locally, restrict the runtime file to the owner, and never echo values. The original source file remains untouched. Real OmniRoute storage keys and provider credentials stay in their existing protected local stores.
+
 ### Local-only adult routing
 
 Create a dedicated `ollama-local` connection named `hermes-local-ollama` with `providerSpecificData.baseUrl` set to `http://127.0.0.1:11434/v1`. Do not attach hosted credentials to it.
@@ -118,6 +131,26 @@ Create `hermes-local-nsfw` with priority strategy and only those verified `provi
 This combo is for the NSFW lane only. Preserve the existing SFW active provider and behavior. Replace the single global adult/SFW selection at the server boundary with an explicit adult-provider selection, and expose that selection in Settings without leaking its key. Adult chat, generation, and judging must resolve only the dedicated adult configuration; SFW requests must not be silently moved onto the adult combo.
 
 Use separate local model roles for generation and review where practical. A model flag is a review signal, not proof of user wrongdoing; existing fail-closed review, quarantine, digest-only audit, and human-escalation behavior remain unchanged.
+
+### Local female narration
+
+Use Kokoro-ONNX 0.6.1 on CPU inside the existing Python compute service, with model and voice assets stored under `%LOCALAPPDATA%\HerMeStudio\models\tts`. Install the pinned Python package into the compute service's dedicated virtual environment; keep DANCE's separate torch environment unchanged. Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` only from the official Kokoro-ONNX `model-files-v1.1` release, record their sizes and SHA-256 hashes locally, and never fetch them during ordinary boot. The declared Apache-2.0 model and MIT wrapper licenses are commercial-friendly; this is not an independent audit of training-data or voice provenance.
+
+Expose `af_heart` and `af_bella` as the two initial female English voice presets, subject to an actual generation check for each. These are stock synthetic voice labels, not a person, clone, or biometric identification. No voice cloning is added.
+
+Add adult-gated `GET /api/narration/voices` and `POST /api/narration` endpoints. Narration accepts a world ID plus either a stored lore/character/quest entity ID or explicit text, applies the existing lane and content checks, limits input length, and returns an in-memory WAV result for browser playback. Do not write narration text or audio to logs or permanent storage. Add voice selection, generate/stop playback, and clear local-service errors to the existing World Book interface.
+
+Python exposes matching loopback-only `/tts/voices` and `/tts` operations through the existing Studio Node client. Missing packages, model files, an unknown voice, empty text, or engine failure return a closed error with no hosted fallback. OpenAI/Gemini narration may be added later only as an explicitly selected SFW provider; it is not part of the adult path.
+
+### Local image and MP4 conversion
+
+Extend the existing `/api/convert`, Python converter, pending-artifact store, and explicit release flow rather than adding a parallel converter. Preserve text/image/GLB conversion and first-frame video cards. Add an explicit `motion` mode for MP4-like inputs that submits a bounded asynchronous `motion_glb` job instead of holding the HTTP request open.
+
+Run the proven DANCE/MocapAnything code as a separate local subprocess using its existing ignored checkout, checkpoints, and Python environment. The repository contains only a small adapter; private footage, frames, features, checkpoints, and outputs remain outside Git. Use one job at a time, 128-frame chunks, a configurable small preprocessing batch, sequential stage loading, and CUDA cleanup between stages. CPU mode is a fail-safe option, not a claimed fast path. Never terminate another workload to free VRAM.
+
+Validate decoded-frame coverage, finite pose/rotation arrays, non-empty BVH, and animated mesh/skeleton GLB structure before making outputs available for release. Return job progress without source paths, prompts, frames, or private filenames in logs. Failed or partial jobs remain pending/unreleased and report a useful local error.
+
+The initial product contract is explicit: outputs use the public Bear compatibility rig and separate chunk animations. It does not claim Her-Me human-avatar retargeting, seamless stitching, or visual-quality approval. Existing explicit artifact release and lane metadata remain mandatory; no result uploads automatically.
 
 ### MCP
 
@@ -157,7 +190,11 @@ ComfyUI is neither installed nor exposed by this phase. Existing installations m
 - Add focused regression tests for startup ordering, loopback binding, health validation, bounded retries, missing optional applications, and refusal to adopt an unrecognized port owner.
 - Add static/policy tests for the Tailscale template: only the intended identity/tag and ports are allowed, denied direct ports are tested, and no wildcard grant, Funnel, or SSH root rule exists.
 - Test OmniRoute provider/combo construction with dry runs and local fakes before changing live configuration. Verify the live combo contains no hosted route.
-- Run the existing startup/provider suites, full relevant Python/Node tests when touched, and the production build if application code changes.
+- Run the existing startup/provider/conversion suites, full relevant Python/Node tests when touched, and the production build if application code changes.
+- Prove SFW provider behavior is unchanged while adult chat and judging require the dedicated local provider; missing adult configuration and hosted endpoints fail closed.
+- Generate narration locally with two distinct female voice IDs, validate WAV structure and non-silent distinct output, and prove adult text is never sent to a hosted endpoint. Treat speaker identity as a voice preset label, not a biometric or cloning claim.
+- Exercise image conversion and a small synthetic MP4 motion job through the product API; validate complete frame accounting, animated GLB structure, bounded execution, pending artifacts, and explicit release without uploading private media.
+- Verify the runtime env is owner-only, contains no committed values, loads without OneDrive, and that relevant code/examples contain no `localhost`, T5500, or LAN backend URL.
 - Execute the scheduled task directly, simulate stopped children, and verify cold-start health and watchdog recovery without a reboot.
 - Verify Serve URLs locally through their tailnet HTTPS names, including age-gate behavior, no implicit owner access, and explicit owner-key unlock. Then ask the owner to check the S24 Ultra. A phone-side success must be observed, not inferred.
 - Offer a coordinated reboot only after the other checks pass. Until then, report exactly that restart/power-loss recovery is configured and task-tested but not reboot-proven.
