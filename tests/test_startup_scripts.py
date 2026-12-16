@@ -586,6 +586,130 @@ $file = (New-Object IO.FileInfo($args[1])).GetAccessControl()
             identities = acl[key] if isinstance(acl[key], list) else [acl[key]]
             self.assertEqual(identities, [acl["Current"]], f"{key} grants access beyond the owner")
 
+    def set_weak_file_acl(self, destination):
+        harness = self.base / "weak-file-acl.ps1"
+        harness.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+$file = New-Object IO.FileInfo($args[0])
+$owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$everyone = New-Object Security.Principal.SecurityIdentifier('S-1-1-0')
+$acl = New-Object Security.AccessControl.FileSecurity
+$acl.SetAccessRuleProtection($true, $false)
+$acl.SetOwner($owner)
+$ownerRule = New-Object Security.AccessControl.FileSystemAccessRule(
+  $owner,
+  [Security.AccessControl.FileSystemRights]::FullControl,
+  [Security.AccessControl.AccessControlType]::Allow
+)
+$everyoneRule = New-Object Security.AccessControl.FileSystemAccessRule(
+  $everyone,
+  [Security.AccessControl.FileSystemRights]::ReadAndExecute,
+  [Security.AccessControl.AccessControlType]::Allow
+)
+$acl.AddAccessRule($ownerRule)
+$acl.AddAccessRule($everyoneRule)
+$file.SetAccessControl($acl)
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+        result = self.run_powershell("-File", harness, destination)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def read_file_acl(self, destination):
+        harness = self.base / "file-acl-inspector.ps1"
+        harness.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+$file = (New-Object IO.FileInfo($args[0])).GetAccessControl()
+[pscustomobject]@{
+  Current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  Protected = $file.AreAccessRulesProtected
+  Identities = @($file.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value })
+} | ConvertTo-Json -Compress
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+        result = self.run_powershell("-File", harness, destination)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return json.loads(result.stdout)
+
+    def test_existing_destination_is_owner_only_before_secret_replacement(self):
+        source = self.base / "replacement-source.env"
+        source.write_text("OMNIROUTE_API_KEY=synthetic-new-api-key\n", encoding="utf-8")
+        destination = self.base / "existing" / "studio.env"
+        destination.parent.mkdir()
+        original = (
+            "OMNIROUTE_API_KEY=synthetic-old-api-key\n"
+            "HM_ADMIN_KEY=synthetic-old-admin-key\n"
+            "STUDIO_TOKEN=synthetic-old-studio-token\n"
+        )
+        destination.write_text(original, encoding="utf-8")
+        self.set_weak_file_acl(destination)
+        harness = self.base / "locked-destination-harness.ps1"
+        harness.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+. $args[0]
+$stream = [IO.File]::Open($args[2], [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+try {
+  Import-HerMeEnv -SourcePath $args[1] -DestinationPath $args[2]
+} finally {
+  $stream.Dispose()
+}
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+
+        result = self.run_powershell("-File", harness, ENV_IMPORTER, source, destination)
+        acl = self.read_file_acl(destination)
+
+        self.assertNotEqual(result.returncode, 0, "the file lock should reject the write")
+        self.assertEqual(destination.read_text(encoding="utf-8"), original)
+        self.assertTrue(acl["Protected"])
+        identities = acl["Identities"] if isinstance(acl["Identities"], list) else [acl["Identities"]]
+        self.assertEqual(
+            identities,
+            [acl["Current"]],
+            "the destination was not owner-only before the secret write was attempted",
+        )
+
+    def test_acl_failure_cannot_expose_new_secrets_under_old_acl(self):
+        source = self.base / "acl-failure-source.env"
+        source.write_text("OMNIROUTE_API_KEY=synthetic-new-api-key\n", encoding="utf-8")
+        destination = self.base / "acl-failure" / "studio.env"
+        destination.parent.mkdir()
+        original = (
+            "OMNIROUTE_API_KEY=synthetic-old-api-key\n"
+            "HM_ADMIN_KEY=synthetic-old-admin-key\n"
+            "STUDIO_TOKEN=synthetic-old-studio-token\n"
+        )
+        destination.write_text(original, encoding="utf-8")
+        self.set_weak_file_acl(destination)
+        harness = self.base / "acl-failure-harness.ps1"
+        harness.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+. $args[0]
+function Set-HerMeDestinationFileAcl {
+  param($Path, $Acl)
+  throw 'Synthetic destination ACL failure.'
+}
+Import-HerMeEnv -SourcePath $args[1] -DestinationPath $args[2]
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+
+        result = self.run_powershell("-File", harness, ENV_IMPORTER, source, destination)
+        acl = self.read_file_acl(destination)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Synthetic destination ACL failure", result.stderr + result.stdout)
+        self.assertEqual(destination.read_text(encoding="utf-8"), original)
+        self.assertNotIn("synthetic-new-api-key", destination.read_text(encoding="utf-8"))
+        identities = acl["Identities"] if isinstance(acl["Identities"], list) else [acl["Identities"]]
+        self.assertIn("S-1-1-0", identities, "the weaker ACL fixture was not preserved")
+
     def test_import_is_source_independent_and_preserves_generated_secrets(self):
         self.assertTrue(ENV_IMPORTER.is_file(), "import-local-env.ps1 is missing")
         source = self.base / "movable-source.env"

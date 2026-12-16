@@ -6,6 +6,18 @@ param(
 
 . (Join-Path $PSScriptRoot 'studio-env.ps1')
 
+function Set-HerMeDestinationFileAcl {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$Path,
+    [Parameter(Mandatory = $true)]
+    [Security.AccessControl.FileSecurity]$Acl
+  )
+
+  (New-Object IO.FileInfo($Path)).SetAccessControl($Acl)
+}
+
 function Import-HerMeEnv {
   [CmdletBinding()]
   param(
@@ -79,10 +91,6 @@ function Import-HerMeEnv {
   $directoryAcl.AddAccessRule($directoryRule)
   (New-Object IO.DirectoryInfo($directoryPath)).SetAccessControl($directoryAcl)
 
-  $lines = @($imported.Keys | ForEach-Object { '{0}={1}' -f $_, $imported[$_] })
-  $utf8 = New-Object Text.UTF8Encoding($false)
-  [IO.File]::WriteAllLines($destinationFullPath, [string[]]$lines, $utf8)
-
   $fileAcl = New-Object Security.AccessControl.FileSecurity
   $fileAcl.SetAccessRuleProtection($true, $false)
   $fileAcl.SetOwner($owner)
@@ -92,7 +100,15 @@ function Import-HerMeEnv {
     [Security.AccessControl.AccessControlType]::Allow
   )
   $fileAcl.AddAccessRule($fileRule)
-  (New-Object IO.FileInfo($destinationFullPath)).SetAccessControl($fileAcl)
+  if (-not [IO.File]::Exists($destinationFullPath)) {
+    $stream = [IO.File]::Create($destinationFullPath)
+    $stream.Dispose()
+  }
+  Set-HerMeDestinationFileAcl -Path $destinationFullPath -Acl $fileAcl
+
+  $lines = @($imported.Keys | ForEach-Object { '{0}={1}' -f $_, $imported[$_] })
+  $utf8 = New-Object Text.UTF8Encoding($false)
+  [IO.File]::WriteAllLines($destinationFullPath, [string[]]$lines, $utf8)
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
