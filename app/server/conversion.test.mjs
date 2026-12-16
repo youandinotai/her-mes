@@ -172,6 +172,7 @@ test.before(async () => {
   const db = getDb();
   db.providers = [{ id: 'local-judge', name: 'Local judge', kind: 'openai', baseUrl: `http://127.0.0.1:4310/v1`, model: 'local-judge', apiKey: '' }];
   db.activeProviderId = 'local-judge';
+  db.activeAdultProviderId = 'local-judge';
   db.studio.judgePrimaryId = 'local-judge';
   db.studio.judgeMediatorId = 'local-judge';
   await mutate(() => {});
