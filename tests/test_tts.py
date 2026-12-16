@@ -1,13 +1,16 @@
 """Local narration adapter and HTTP contract tests using a fake engine."""
 
 from array import array
+import hashlib
 import importlib
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -229,3 +232,151 @@ def test_http_missing_model_returns_service_unavailable(http_node):
     )
     assert status == 503
     assert b"install-local-tts.ps1" in raw
+
+
+INSTALLER = ROOT / "scripts" / "install-local-tts.ps1"
+POWERSHELL = shutil.which("powershell.exe") or shutil.which("powershell")
+INSTALLER_ASSET_HARNESS = r"""
+$ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+  $env:HM_TEST_INSTALLER,
+  [ref]$tokens,
+  [ref]$errors
+)
+if ($errors.Count) { throw 'Installer parser failed.' }
+$definitions = $ast.FindAll({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
+}, $true)
+foreach ($definition in $definitions) {
+  . ([scriptblock]::Create($definition.Extent.Text))
+}
+$ModelDir = $env:HM_TEST_MODEL_DIR
+$OfficialAssetHashes = @{ 'kokoro-v1.0.onnx' = $env:HM_TEST_EXPECTED_HASH }
+$script:DownloadBytes = [Text.Encoding]::UTF8.GetBytes($env:HM_TEST_DOWNLOAD_TEXT)
+function Get-Command {
+  [CmdletBinding()]
+  param([string]$Name)
+  return $null
+}
+function Invoke-WebRequest {
+  [CmdletBinding()]
+  param([string]$Uri, [string]$OutFile, [int]$MaximumRedirection)
+  [IO.File]::WriteAllBytes($OutFile, $script:DownloadBytes)
+}
+Install-OfficialAsset 'kokoro-v1.0.onnx'
+if ($Error.Count) { exit 1 }
+"""
+
+
+@pytest.fixture
+def installer_model_dir():
+    scratch = ROOT / ".tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    model_dir = Path(tempfile.mkdtemp(prefix="tts-installer-", dir=scratch))
+    try:
+        yield model_dir
+    finally:
+        shutil.rmtree(model_dir, ignore_errors=True)
+
+
+def run_installer_asset_function(model_dir, expected_hash, download_text):
+    env = os.environ.copy()
+    env.update({
+        "HM_TEST_INSTALLER": str(INSTALLER),
+        "HM_TEST_MODEL_DIR": str(model_dir),
+        "HM_TEST_EXPECTED_HASH": expected_hash,
+        "HM_TEST_DOWNLOAD_TEXT": download_text,
+    })
+    harness_path = model_dir / "installer-harness.ps1"
+    harness_path.write_text(INSTALLER_ASSET_HARNESS, encoding="utf-8")
+    return subprocess.run(
+        [
+            POWERSHELL,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(harness_path),
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def installer_output(result):
+    return result.stdout + result.stderr
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="Windows PowerShell is required")
+def test_installer_reuses_an_existing_asset_only_when_its_pinned_hash_matches(installer_model_dir):
+    content = b"public existing asset fixture"
+    target = installer_model_dir / "kokoro-v1.0.onnx"
+    target.write_bytes(content)
+    result = run_installer_asset_function(
+        installer_model_dir,
+        hashlib.sha256(content).hexdigest(),
+        "unused download fixture",
+    )
+    assert result.returncode == 0, installer_output(result)
+    assert target.read_bytes() == content
+    assert not (installer_model_dir / "mismatched-assets").exists()
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="Windows PowerShell is required")
+def test_installer_archives_and_rejects_an_existing_hash_mismatch(installer_model_dir):
+    content = b"corrupted existing asset fixture"
+    target = installer_model_dir / "kokoro-v1.0.onnx"
+    target.write_bytes(content)
+    result = run_installer_asset_function(
+        installer_model_dir,
+        hashlib.sha256(b"different official fixture").hexdigest(),
+        "unused download fixture",
+    )
+    output = installer_output(result)
+    assert result.returncode != 0
+    assert "failed pinned SHA-256 verification" in output
+    assert not target.exists()
+    archives = list((installer_model_dir / "mismatched-assets").glob("*"))
+    assert len(archives) == 1
+    assert archives[0].read_bytes() == content
+    assert str(archives[0]).replace(" ", "") in "".join(output.split())
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="Windows PowerShell is required")
+def test_installer_promotes_a_download_only_when_its_pinned_hash_matches(installer_model_dir):
+    content = "public downloaded asset fixture"
+    result = run_installer_asset_function(
+        installer_model_dir,
+        hashlib.sha256(content.encode()).hexdigest(),
+        content,
+    )
+    assert result.returncode == 0, installer_output(result)
+    assert (installer_model_dir / "kokoro-v1.0.onnx").read_bytes() == content.encode()
+    assert not (installer_model_dir / "kokoro-v1.0.onnx.partial").exists()
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="Windows PowerShell is required")
+def test_installer_archives_and_rejects_a_downloaded_hash_mismatch(installer_model_dir):
+    content = "corrupted downloaded asset fixture"
+    result = run_installer_asset_function(
+        installer_model_dir,
+        hashlib.sha256(b"different official fixture").hexdigest(),
+        content,
+    )
+    output = installer_output(result)
+    assert result.returncode != 0
+    assert "failed pinned SHA-256 verification" in output
+    assert not (installer_model_dir / "kokoro-v1.0.onnx").exists()
+    assert not (installer_model_dir / "kokoro-v1.0.onnx.partial").exists()
+    archives = list((installer_model_dir / "mismatched-assets").glob("*"))
+    assert len(archives) == 1
+    assert archives[0].read_bytes() == content.encode()
+    assert str(archives[0]).replace(" ", "") in "".join(output.split())
