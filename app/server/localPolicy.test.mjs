@@ -197,6 +197,30 @@ test('adult judging uses only the selected local provider when cloud judges are 
   }
 });
 
+test('adult judging uses the selected provider again to mediate a non-clear verdict', async () => {
+  const { db } = await setupStore();
+  let judgeCalls = 0;
+  const server = await fakeServer((req, res) => {
+    judgeCalls += 1;
+    const verdict = judgeCalls === 1
+      ? { ...clearVerdict(), verdict: 'flag', reason: 'Primary review flagged the image.' }
+      : clearVerdict();
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(chatPayload(verdict)));
+  });
+  try {
+    db.providers = [{ id: 'local', label: 'Local adult judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.activeAdultProviderId = 'local';
+    const result = await judgeImage({ buffer: PNG, mime: 'image/png', prompt: 'private adult prompt', lane: 'nsfw' });
+    assert.equal(judgeCalls, 2);
+    assert.equal(result.status, 'clear');
+    assert.equal(result.primary.verdict.verdict, 'flag');
+    assert.equal(result.mediator.verdict.verdict, 'clear');
+  } finally {
+    await server.close();
+  }
+});
+
 test('loopback generation and judging succeed without a cloud request', async () => {
   const { db } = await setupStore();
   const requests = [];

@@ -309,7 +309,7 @@ async function judgeImageRaw({ buffer, mime, prompt, lane }) {
   }
 
   let second = null;
-  if (usableProvider(mediator) && mediator.id !== primary.id) {
+  if (usableProvider(mediator) && (lane === 'nsfw' || mediator.id !== primary.id)) {
     if (lane === 'nsfw') {
       try {
         assertLocalProvider(mediator, lane, 'judge');
