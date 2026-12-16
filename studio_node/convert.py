@@ -482,7 +482,7 @@ def finalize_output_names(outputs, prefix):
         return names.get(value) or names.get(base) or names.get(sanitized) or value
 
     for item in prepared:
-        if item.get("kind") != "archive":
+        if item.get("kind") not in ("archive", "motion_manifest"):
             continue
         try:
             manifest = json.loads(item["bytes"].decode("utf-8"))
@@ -491,6 +491,10 @@ def finalize_output_names(outputs, prefix):
         for output in manifest.get("outputs", []):
             if isinstance(output, dict) and "name" in output:
                 output["name"] = renamed(output["name"])
+        if item.get("kind") == "motion_manifest":
+            for chunk in manifest.get("chunks", []):
+                if isinstance(chunk, dict) and isinstance(chunk.get("outputs"), list):
+                    chunk["outputs"] = [renamed(name) for name in chunk["outputs"]]
         for collection in ("lore", "cards"):
             for entry in manifest.get(collection, []):
                 if isinstance(entry, dict) and "output" in entry:

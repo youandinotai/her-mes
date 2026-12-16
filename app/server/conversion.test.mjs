@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { initStore, getDb, mutate } from './store.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SCRATCH = path.resolve(ROOT, '..', '.tmp', 'task-4-js-tests');
+fs.mkdirSync(SCRATCH, { recursive: true });
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const TOKEN = 'conversion-test-token';
 
@@ -56,6 +57,8 @@ function makeFakeStudio() {
     lastOutputs: [],
     lastConvertOptions: null,
     lanes: new Map(),
+    motionJobs: new Map(),
+    motionSequence: 0,
   };
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
@@ -78,6 +81,41 @@ function makeFakeStudio() {
       const extension = String(body.name).toLowerCase().split('.').pop();
       const isVideo = String(body.mime).startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'm4v', 'avi'].includes(extension);
       const isImage = String(body.mime).startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(extension);
+      const lane = body.lane === 'nsfw' ? 'nsfw' : 'sfw';
+      if (body.options?.mode === 'motion') {
+        const id = `motion-${++state.motionSequence}`;
+        const job = {
+          id,
+          kind: 'motion_glb',
+          status: 'queued',
+          progress: 0,
+          created: new Date().toISOString(),
+          updated: new Date().toISOString(),
+          artifacts: [],
+          options: { mode: 'motion', chunkFrames: 128, device: 'cuda' },
+        };
+        state.motionJobs.set(id, job);
+        setTimeout(() => {
+          job.status = 'running';
+          job.progress = 45;
+          job.updated = new Date().toISOString();
+        }, 20);
+        setTimeout(() => {
+          const names = ['pose.npy', 'rotation.npy', 'motion.bvh', 'mesh.glb', 'skeleton.glb'];
+          job.artifacts = names.map((name, index) => {
+            const artifactName = `${id}-${name}`;
+            const bytes = Buffer.from(`synthetic-motion-${index}`);
+            state.pending.set(artifactName, bytes);
+            state.lanes.set(artifactName, lane);
+            return { name: artifactName, kind: index === 3 ? 'motion_glb' : 'motion_data', mime: 'application/octet-stream', bytes: bytes.length, pending: true, url: `/files/${artifactName}` };
+          });
+          job.status = 'done';
+          job.progress = 100;
+          job.motion = { decodedFrames: 2, processedFrames: 2, chunkFrames: 128, dinoBatchSize: 1, chunks: 1, rig: 'Bear', stitched: false };
+          job.updated = new Date().toISOString();
+        }, 60);
+        return jsonResponse(response, 202, job);
+      }
       const outputs = isVideo
         ? [
             ...(String(body.name).startsWith('missing') ? [] : [{ name: `frame-${number}.png`, kind: 'image', mime: 'image/png', bytes: PNG }]),
@@ -87,7 +125,6 @@ function makeFakeStudio() {
         : [
             { name: `${isImage ? 'image' : 'text'}-${number}.glb`, kind: 'model', mime: 'model/gltf-binary', bytes: Buffer.from(`glTF-${number}`) },
           ];
-      const lane = body.lane === 'nsfw' ? 'nsfw' : 'sfw';
       state.lastOutputs = outputs.map((output) => output.name);
       for (const output of outputs) {
         state.pending.set(output.name, output.bytes);
@@ -98,6 +135,15 @@ function makeFakeStudio() {
         outputs: outputs.map(({ bytes, ...output }) => ({ ...output, bytes: bytes.length, pending: true, url: `/files/${output.name}` })),
         world: { title: 'Conversion test' },
       });
+    }
+    if (pathname === '/jobs' && request.method === 'GET') {
+      return jsonResponse(response, 200, [...state.motionJobs.values()]);
+    }
+    const jobMatch = pathname.match(/^\/jobs\/([A-Za-z0-9._-]+)$/);
+    if (jobMatch && request.method === 'GET') {
+      const job = state.motionJobs.get(jobMatch[1]);
+      if (!job) return jsonResponse(response, 404, { error: 'Not found' });
+      return jsonResponse(response, 200, job);
     }
     const pendingMatch = pathname.match(/^\/pending\/([A-Za-z0-9._-]+)$/);
     if (pendingMatch && request.method === 'GET') {
@@ -116,6 +162,10 @@ function makeFakeStudio() {
       for (const name of body.names) {
         state.released.set(name, state.pending.get(name));
         state.pending.delete(name);
+        for (const job of state.motionJobs.values()) {
+          const artifact = job.artifacts.find((item) => item.name === name);
+          if (artifact) artifact.pending = false;
+        }
       }
       return jsonResponse(response, 200, { released: body.names });
     }
@@ -166,7 +216,7 @@ let cookie;
 let sfwCookie;
 
 test.before(async () => {
-  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-conversion-'));
+  dataDir = fs.mkdtempSync(path.join(SCRATCH, 'hermes-conversion-'));
   process.env.HM_DATA_DIR = dataDir;
   await initStore(dataDir);
   const db = getDb();
@@ -320,4 +370,76 @@ test('converter-reported image and video kinds require review even with generic 
       assert.equal(download.status, 404, `${outputName} must remain pending`);
     }
   }
+});
+
+test('motion conversion returns 202, polls one job, and releases only explicitly', async () => {
+  const assetsBefore = await request(appPort, '/api/assets', { cookie });
+  const submitted = await request(appPort, '/api/convert', {
+    cookie,
+    method: 'POST',
+    body: {
+      ...convertBody('PRIVATE-ORIGINAL-NAME.mp4', 'video/mp4', Buffer.from('synthetic-private-motion')),
+      mode: 'motion',
+      chunkFrames: 128,
+      device: 'cuda',
+      options: { private: 'must not be forwarded' },
+    },
+  });
+  assert.equal(submitted.status, 202);
+  assert.equal(submitted.data.job.kind, 'motion_glb');
+  assert.equal(submitted.data.job.status, 'queued');
+  assert.equal(submitted.data.job.options.chunkFrames, 128);
+  assert.deepEqual(studio.state.lastConvertOptions, {
+    title: 'Local conversion test',
+    mode: 'motion',
+    chunkFrames: 128,
+    device: 'cuda',
+  });
+  assert.equal(JSON.stringify(studio.state.lastConvertOptions).includes('must not be forwarded'), false);
+
+  let job;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const polled = await request(appPort, `/api/studio/jobs/${submitted.data.job.id}`, { cookie });
+    assert.equal(polled.status, 200);
+    job = polled.data.job;
+    if (job.status === 'done') break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(job.status, 'done');
+  assert.equal(job.progress, 100);
+  assert.equal(job.motion.decodedFrames, job.motion.processedFrames);
+  assert.equal(job.motion.chunkFrames, 128);
+  assert.equal(job.motion.dinoBatchSize, 1);
+  assert.equal(job.motion.rig, 'Bear');
+  assert.equal(job.motion.stitched, false);
+  assert.ok(job.artifacts.length >= 5);
+  assert.ok(job.artifacts.every((artifact) => artifact.pending));
+  for (const artifact of job.artifacts) {
+    const download = await request(appPort, `/api/studio/files/${artifact.name}`, { cookie });
+    assert.equal(download.status, 404);
+  }
+  const assetsAfter = await request(appPort, '/api/assets', { cookie });
+  assert.equal(assetsAfter.data.assets.length, assetsBefore.data.assets.length, 'motion must not upload or create assets');
+
+  const released = await request(appPort, `/api/studio/jobs/${job.id}/release`, { cookie, method: 'POST', body: {} });
+  assert.equal(released.status, 200);
+  assert.ok(released.data.job.artifacts.every((artifact) => artifact.pending === false));
+  for (const artifact of job.artifacts) {
+    const download = await request(appPort, `/api/studio/files/${artifact.name}`, { cookie });
+    assert.equal(download.status, 200);
+  }
+});
+
+test('conversion body-limit error reports the actual 48 MiB limit', async () => {
+  const response = await request(appPort, '/api/convert', {
+    cookie,
+    method: 'POST',
+    body: {
+      ...convertBody('large.txt', 'text/plain', Buffer.from('small')),
+      dataBase64: 'a'.repeat(48 * 1024 * 1024 + 1),
+    },
+  });
+  assert.equal(response.status, 413);
+  assert.match(response.text, /48 MiB/);
+  assert.doesNotMatch(response.text, /36 MB/);
 });

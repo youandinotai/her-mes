@@ -34,8 +34,10 @@ import tts as narration
 
 VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parent
-ARTIFACTS = ROOT / "artifacts"
-PENDING = ROOT / "pending"
+REPO_ROOT = ROOT.parent
+ARTIFACTS = Path(os.environ.get("STUDIO_ARTIFACT_DIR", str(ROOT / "artifacts")))
+PENDING = Path(os.environ.get("STUDIO_PENDING_DIR", str(ROOT / "pending")))
+MOTION_WORK = Path(os.environ.get("STUDIO_MOTION_WORK_DIR", str(PENDING / "motion-work")))
 SAFETY = ROOT / "safety"
 HOST = os.environ.get("STUDIO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("STUDIO_PORT", "4311"))
@@ -574,6 +576,114 @@ def gpu_info():
 
 
 # ---------------------------------------------------------------------------
+# Motion subprocess
+# ---------------------------------------------------------------------------
+
+
+MOTION_LOCK = threading.Lock()
+MOTION_ERRORS = {
+    "missing_checkpoints": "Motion checkpoints are not installed on this node.",
+    "missing_runtime": "The local DANCE runtime is not installed on this node.",
+    "cuda_unavailable": "CUDA was requested but is not available on this node.",
+    "decode_failed": "The MP4 could not be decoded locally.",
+    "incomplete_decode": "Motion decoded-frame accounting failed; no output was released.",
+    "incomplete_chunks": "Motion output did not account for every decoded frame.",
+    "invalid_features": "Motion preprocessing frame accounting or finite-value validation failed.",
+    "non_finite": "Motion prediction arrays must contain only finite values.",
+    "invalid_bvh": "The motion BVH is empty or has incomplete frames.",
+    "invalid_mesh_glb": "The Bear mesh GLB must be a valid animated mesh.",
+    "invalid_skeleton_glb": "The Bear skeleton GLB must be valid and animated.",
+}
+
+
+class MotionJobError(RuntimeError):
+    def __init__(self, message, result=None):
+        super().__init__(message)
+        self.result = result
+
+
+def _motion_python():
+    configured = os.environ.get("MOCAP_PYTHON", "").strip()
+    if configured:
+        return configured
+    environment = REPO_ROOT / ".tmp" / "mocap-spike" / "venv"
+    candidate = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return str(candidate)
+
+
+def execute_motion_conversion(
+    input_path, output_dir, chunk_frames, device, dino_batch_size, progress_callback=None
+):
+    """Run DANCE out of process; discard all runtime output except safe protocol lines."""
+    python = _motion_python()
+    if not Path(python).is_file():
+        raise MotionJobError("The local motion Python environment is not installed on this node.")
+    environment = os.environ.copy()
+    environment.update({
+        "MOCAP_DINO_BATCH_SIZE": "1",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_DATASETS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "TRANSFORMERS_NO_ADVISORY_WARNINGS": "1",
+        "PYTHONUNBUFFERED": "1",
+    })
+    command = [
+        python,
+        str(ROOT / "mocap.py"),
+        "--input",
+        str(input_path),
+        "--output",
+        str(output_dir),
+        "--chunk-frames",
+        str(chunk_frames),
+        "--device",
+        device,
+        "--dino-batch-size",
+        str(dino_batch_size),
+    ]
+    process = None
+    protocol = None
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=str(REPO_ROOT),
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        for line in process.stdout:
+            if line.startswith("MOCAP_PROGRESS ") and progress_callback:
+                try:
+                    progress_callback(max(0, min(99, int(line.split()[1]))))
+                except (ValueError, IndexError):
+                    pass
+            elif line.startswith("MOCAP_RESULT "):
+                try:
+                    protocol = json.loads(line[len("MOCAP_RESULT ") :])
+                except json.JSONDecodeError:
+                    protocol = None
+        code = process.wait()
+    except Exception:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            process.wait()
+        raise MotionJobError("Motion conversion failed; partial outputs remain pending.") from None
+    result = protocol.get("result") if isinstance(protocol, dict) else None
+    if code != 0 or not isinstance(protocol, dict) or not protocol.get("ok"):
+        error_code = str(protocol.get("error", {}).get("code", "")) if isinstance(protocol, dict) else ""
+        message = MOTION_ERRORS.get(error_code, "Motion conversion failed; partial outputs remain pending.")
+        raise MotionJobError(message, result)
+    if not isinstance(result, dict):
+        raise MotionJobError("Motion conversion returned no valid result.")
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Jobs
 # ---------------------------------------------------------------------------
 
@@ -598,9 +708,22 @@ class JobRunner:
             "error": None,
             "logs": [],
             "artifacts": [],
-            "options": {k: v for k, v in (options or {}).items() if k in ("frames", "size")},
+            "options": {
+                k: v for k, v in (options or {}).items()
+                if k in ("frames", "size", "mode", "chunkFrames", "device")
+            },
             "lane": normalize_lane(world.get("lane") if isinstance(world, dict) else None),
         }
+        if kind == "motion_glb":
+            job["motion"] = {
+                "decodedFrames": 0,
+                "processedFrames": 0,
+                "chunkFrames": 128,
+                "dinoBatchSize": 1,
+                "chunks": 0,
+                "rig": "Bear",
+                "stitched": False,
+            }
         with self.lock:
             self.jobs[job_id] = job
         self.queue.put((job_id, world or {}, options or {}))
@@ -625,6 +748,14 @@ class JobRunner:
         with self.lock:
             job["logs"].append(message)
             job["logs"] = job["logs"][-80:]
+
+    def mark_released(self, names):
+        selected = set(names)
+        with self.lock:
+            for job in self.jobs.values():
+                for artifact in job.get("artifacts", []):
+                    if artifact.get("name") in selected:
+                        artifact["pending"] = False
 
     def _worker(self):
         while True:
@@ -669,11 +800,146 @@ class JobRunner:
             job["artifacts"].append(entry)
         return entry
 
+    def _store_motion_outputs(self, job, output_dir, result):
+        if result is None:
+            try:
+                result = json.loads((output_dir / "motion-manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                return
+        if not isinstance(result, dict):
+            return
+        artifacts = []
+        for output in result.get("outputs", []):
+            if not isinstance(output, dict):
+                continue
+            name = output.get("name")
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+                raise RuntimeError("Motion returned an invalid artifact name.")
+            source = output_dir / name
+            if not source.is_file():
+                raise RuntimeError("Motion output storage is incomplete.")
+            artifacts.append({
+                "name": name,
+                "bytes": source.read_bytes(),
+                "kind": output.get("kind", "file"),
+                "mime": output.get("mime", "application/octet-stream"),
+            })
+        manifest_path = output_dir / "motion-manifest.json"
+        if manifest_path.is_file():
+            artifacts.append({
+                "name": "motion-manifest.json",
+                "bytes": manifest_path.read_bytes(),
+                "kind": "motion_manifest",
+                "mime": "application/json",
+            })
+        if not artifacts:
+            return
+        PENDING.mkdir(parents=True, exist_ok=True)
+        for output in converter.finalize_output_names(artifacts, job["id"]):
+            target = PENDING / output["name"]
+            with target.open("xb") as handle:
+                handle.write(output["bytes"])
+            _remember_lane(PENDING, output["name"], job.get("lane"))
+            entry = {
+                "name": output["name"],
+                "kind": output.get("kind", "file"),
+                "mime": output.get("mime", "application/octet-stream"),
+                "bytes": len(output["bytes"]),
+                "url": "/files/%s" % output["name"],
+                "pending": True,
+                "sha256": hashlib.sha256(output["bytes"]).hexdigest(),
+            }
+            with self.lock:
+                job["artifacts"].append(entry)
+
+    def _validate_motion_result(self, job, result):
+        if not isinstance(result, dict):
+            raise RuntimeError("Motion conversion returned no valid result.")
+        decoded = result.get("decoded_frames")
+        processed = result.get("processed_frames")
+        chunks = result.get("chunks")
+        if (
+            not isinstance(decoded, int)
+            or decoded <= 0
+            or processed != decoded
+            or result.get("chunk_frames") != 128
+            or result.get("dino_batch_size") != 1
+            or result.get("rig") != "Bear"
+            or result.get("stitched") is not False
+            or not isinstance(chunks, list)
+            or len(chunks) != (decoded + 127) // 128
+            or sum(chunk.get("frames", 0) for chunk in chunks if isinstance(chunk, dict)) != decoded
+        ):
+            raise RuntimeError("Motion output did not account for every decoded frame.")
+        required = ("pose.npy", "rotation.npy", "motion.bvh", "mesh.glb", "skeleton.glb")
+        expected_start = 0
+        for index, chunk in enumerate(chunks):
+            names = chunk.get("outputs", []) if isinstance(chunk, dict) else []
+            if (
+                not isinstance(chunk, dict)
+                or chunk.get("index") != index
+                or chunk.get("start") != expected_start
+                or chunk.get("valid") is not True
+                or chunk.get("rig") != "Bear"
+                or chunk.get("frames") != min(128, decoded - expected_start)
+                or any(not any(name.endswith(suffix) for name in names) for suffix in required)
+            ):
+                raise RuntimeError("Motion chunk validation failed; partial outputs remain pending.")
+            expected_start += chunk["frames"]
+        self._update(job, motion={
+            "decodedFrames": decoded,
+            "processedFrames": processed,
+            "chunkFrames": 128,
+            "dinoBatchSize": 1,
+            "chunks": len(chunks),
+            "rig": "Bear",
+            "stitched": False,
+        }, progress=99)
+
+    def _run_motion(self, job, world, options):
+        with MOTION_LOCK:
+            workspace = Path(world["workspace"])
+            output_dir = workspace / "outputs"
+            input_path = workspace / "input.mp4"
+            result = None
+            failure = None
+            try:
+                def report(value):
+                    self._update(job, progress=max(int(job.get("progress", 0)), int(value)))
+
+                result = execute_motion_conversion(
+                    input_path,
+                    output_dir,
+                    128,
+                    options.get("device", "cuda"),
+                    1,
+                    report,
+                )
+            except MotionJobError as error:
+                result = error.result
+                failure = str(error)
+            except Exception:
+                failure = "Motion conversion failed; partial outputs remain pending."
+            try:
+                self._store_motion_outputs(job, output_dir, result)
+            except Exception:
+                raise RuntimeError("Motion outputs could not be stored; no artifacts were released.") from None
+            if failure:
+                raise RuntimeError(failure)
+            self._validate_motion_result(job, result)
+
     def _run(self, job, world, options):
         stamp = time.strftime("%Y%m%d-%H%M%S")
         title = world.get("title", "world") if isinstance(world, dict) else "world"
         kind = job["kind"]
         self._update(job, progress=15)
+
+        if kind == "motion_glb":
+            try:
+                self._run_motion(job, world, options)
+            finally:
+                shutil.rmtree(world["workspace"], ignore_errors=True)
+            return
 
         if kind == "scene_glb":
             out = ARTIFACTS / ("%s-scene-%s.glb" % (slug(title), stamp))
@@ -779,7 +1045,10 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("studio-node %s\n" % (fmt % args))
+        message = fmt % args
+        if self.path.startswith(("/files/", "/pending/")):
+            message = "%s [artifact] %s" % (self.command, self.path.split("?", 1)[0].split("/", 2)[1])
+        sys.stderr.write("studio-node %s\n" % message)
 
     def handle_one_request(self):
         try:
@@ -820,7 +1089,7 @@ class Handler(BaseHTTPRequestHandler):
         mime = str(body.get("mime") or "")[:120]
         raw = body.get("dataBase64") or ""
         if not body:
-            return self._error(413, "That file is too large. The studio node accepts up to 36 MB.")
+            return self._error(413, "That request is too large. The studio node accepts up to 48 MiB.")
         if not isinstance(raw, str) or not raw:
             return self._error(400, "Send dataBase64 with the file.")
         try:
@@ -830,6 +1099,30 @@ class Handler(BaseHTTPRequestHandler):
         if not data:
             return self._error(400, "The file is empty.")
         options = body.get("options") if isinstance(body.get("options"), dict) else {}
+        if options.get("mode") == "motion":
+            if Path(name).suffix.lower() != ".mp4" or mime not in ("video/mp4", "application/octet-stream"):
+                return self._error(415, "Motion conversion requires an MP4 upload.")
+            if options.get("chunkFrames") != 128 or type(options.get("chunkFrames")) is not int:
+                return self._error(400, "Motion conversion requires 128-frame chunks.")
+            if options.get("device", "cuda") not in {"cuda", "cpu"}:
+                return self._error(400, "Motion conversion requires a CUDA or CPU device.")
+            if options.get("dinoBatchSize", 1) != 1:
+                return self._error(400, "Production motion conversion requires dino_batch_size=1.")
+            job_id = uuid.uuid4().hex[:12]
+            workspace = MOTION_WORK / job_id
+            try:
+                workspace.mkdir(parents=True, exist_ok=False)
+                (workspace / "input.mp4").write_bytes(data)
+            except Exception:
+                shutil.rmtree(workspace, ignore_errors=True)
+                return self._error(400, "Could not create the local motion workspace.")
+            job = JOBS.submit(
+                "motion_glb",
+                {"workspace": str(workspace), "lane": body.get("lane")},
+                {"mode": "motion", "chunkFrames": 128, "device": options.get("device", "cuda")},
+            )
+            return self._send(202, job)
+
         convert_options = {"title": options.get("title"), "stamp": time.strftime("%Y%m%d-%H%M%S")}
         for key in ("provenance", "license", "tags"):
             if key in options:
@@ -899,6 +1192,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "Send the pending artifact names to release.")
         if len(set(names)) != len(names):
             return self._error(400, "Duplicate artifact names are not allowed.")
+        selected = set(names)
+        with JOBS.lock:
+            incomplete_motion = any(
+                job.get("kind") == "motion_glb"
+                and job.get("status") != "done"
+                and any(artifact.get("name") in selected for artifact in job.get("artifacts", []))
+                for job in JOBS.jobs.values()
+            )
+        if incomplete_motion:
+            return self._error(409, "Motion artifacts cannot be released until the job has successfully completed.")
         with LANE_LOCK:
             pending_lanes = _read_lanes(PENDING)
             released_lanes = _read_lanes(ARTIFACTS)
@@ -948,6 +1251,7 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
                 return self._error(500, "Release failed; no artifacts were published.")
+            JOBS.mark_released(names)
             return self._send(200, {"released": names})
 
     def _tts(self):

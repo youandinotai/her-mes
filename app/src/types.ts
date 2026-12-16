@@ -133,11 +133,12 @@ export interface StudioArtifact {
   url: string;
   sha256: string;
   format?: string;
+  pending?: boolean;
 }
 
 export interface StudioJob {
   id: string;
-  kind: 'scene_glb' | 'avatar_glb' | 'render_still' | 'turntable' | 'vrm';
+  kind: 'scene_glb' | 'avatar_glb' | 'render_still' | 'turntable' | 'vrm' | 'motion_glb';
   status: 'queued' | 'running' | 'done' | 'failed';
   progress: number;
   createdAt: string;
@@ -146,6 +147,16 @@ export interface StudioJob {
   error: string | null;
   logs: string[];
   artifacts: StudioArtifact[];
+  options?: { mode?: 'card' | 'motion'; chunkFrames?: 128; device?: 'cuda' | 'cpu' };
+  motion?: {
+    decodedFrames: number;
+    processedFrames: number;
+    chunkFrames: 128;
+    dinoBatchSize: 1;
+    chunks: number;
+    rig: 'Bear';
+    stitched: false;
+  };
 }
 
 export interface ConvertOutput {
@@ -170,6 +181,10 @@ export interface ConvertResult {
     lore?: unknown[];
     objects?: unknown[];
   } | null;
+}
+
+export interface MotionConvertResult {
+  job: StudioJob;
 }
 
 export interface StudioNodeHealth {

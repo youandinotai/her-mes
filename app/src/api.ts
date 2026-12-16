@@ -6,6 +6,7 @@ import type {
   Lane,
   LoreEntry,
   Me,
+  MotionConvertResult,
   NarrationEntityKind,
   NarrationResult,
   NarrationVoice,
@@ -117,8 +118,10 @@ export const api = {
   studioHealth: () => request<StudioHealth>('/api/studio/health'),
   studioJobs: () => request<{ jobs: StudioJob[] }>('/api/studio/jobs'),
   studioJob: (id: string) => request<{ job: StudioJob }>(`/api/studio/jobs/${id}`),
-  studioCreateJob: (worldId: string, kind: StudioJob['kind'], options: Record<string, unknown> = {}) =>
+  studioCreateJob: (worldId: string, kind: Exclude<StudioJob['kind'], 'motion_glb'>, options: Record<string, unknown> = {}) =>
     request<{ job: StudioJob }>('/api/studio/jobs', post({ worldId, kind, options })),
+  releaseMotionJob: (id: string) =>
+    request<{ job: StudioJob }>(`/api/studio/jobs/${id}/release`, post({})),
   studioSettings: () => request<StudioSettings>('/api/studio/settings'),
   saveStudioSettings: (body: Record<string, unknown>) =>
     request<StudioSettings>('/api/studio/settings', post(body)),
@@ -139,6 +142,9 @@ export const api = {
     provenance?: string;
     license?: string;
     tags?: string[];
+    mode?: 'card' | 'motion';
+    chunkFrames?: 128;
+    device?: 'cuda' | 'cpu';
   }) =>
-    request<ConvertResult>('/api/convert', post(body)),
+    request<ConvertResult | MotionConvertResult>('/api/convert', post(body)),
 };

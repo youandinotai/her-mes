@@ -20,7 +20,7 @@ type Props = {
   onImport: (bundle: Bundle) => void;
 };
 
-type JobKind = StudioJob['kind'];
+type JobKind = Exclude<StudioJob['kind'], 'motion_glb'>;
 
 const JOB_LABELS: Record<JobKind, string> = {
   scene_glb: 'World → GLB',
@@ -61,6 +61,8 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
   const [uploading, setUploading] = useState(false);
   const [converting, setConverting] = useState(false);
   const [conversion, setConversion] = useState<ConvertResult | null>(null);
+  const [conversionMode, setConversionMode] = useState<'card' | 'motion'>('card');
+  const [releasingJob, setReleasingJob] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const fail = (err: unknown) => notify(err instanceof ApiError ? err.message : 'That action failed.');
@@ -218,7 +220,11 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
     event.target.value = '';
     if (!file || converting) return;
     if (file.size > 36 * 1024 * 1024) {
-      notify('That file is larger than 36 MB.');
+      notify('That file exceeds the 48 MiB base64 request limit (about 36 MiB of raw file data).');
+      return;
+    }
+    if (conversionMode === 'motion' && !file.name.toLowerCase().endsWith('.mp4')) {
+      notify('Motion conversion requires an MP4 file.');
       return;
     }
     setConverting(true);
@@ -226,17 +232,38 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
       const dataBase64 = await readBase64(file);
       const result = await api.convertFile({
         name: file.name,
-        mime: file.type,
+        mime: file.type || (conversionMode === 'motion' ? 'video/mp4' : ''),
         dataBase64,
         title: file.name.replace(/\.[^.]+$/, ''),
+        mode: conversionMode,
+        ...(conversionMode === 'motion' ? { chunkFrames: 128 as const, device: 'cuda' as const } : {}),
       });
-      setConversion(result);
-      notify(`Converted ${file.name} to ${result.outputs.length} files.`);
+      if ('job' in result) {
+        setConversion(null);
+        notify('Motion job queued. Outputs stay pending until you explicitly release them.');
+      } else {
+        setConversion(result);
+        notify(`Converted ${file.name} to ${result.outputs.length} files.`);
+      }
       await refresh();
     } catch (err) {
       fail(err);
     } finally {
       setConverting(false);
+    }
+  };
+
+  const releaseMotion = async (id: string) => {
+    if (releasingJob) return;
+    setReleasingJob(id);
+    try {
+      const result = await api.releaseMotionJob(id);
+      setJobs((current) => current.map((job) => (job.id === id ? result.job : job)));
+      notify('Motion artifacts explicitly released for download.');
+    } catch (err) {
+      fail(err);
+    } finally {
+      setReleasingJob(null);
     }
   };
 
@@ -388,19 +415,27 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
           </div>
 
           <div className="upload-row import-row">
+            <label className="field short">
+              <span>Conversion mode</span>
+              <select value={conversionMode} onChange={(event) => setConversionMode(event.target.value as 'card' | 'motion')}>
+                <option value="card">Card / world</option>
+                <option value="motion">MP4 motion</option>
+              </select>
+            </label>
             <label className={`btn ghost ${converting ? 'disabled' : ''}`}>
-              <SparkIcon /> {converting ? 'Converting…' : 'Convert any file'}
+              <SparkIcon /> {converting ? 'Converting…' : conversionMode === 'motion' ? 'Queue MP4 motion' : 'Convert any file'}
               <input
                 type="file"
-                accept=".txt,.md,.markdown,.json,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.mkv,.glb,text/*,image/*,video/*,model/gltf-binary,application/json"
+                accept={conversionMode === 'motion' ? '.mp4,video/mp4' : '.txt,.md,.markdown,.json,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov,.mkv,.glb,text/*,image/*,video/*,model/gltf-binary,application/json'}
                 onChange={convertAny}
                 disabled={converting}
                 hidden
               />
             </label>
             <span>
-              Text, Markdown, JSON, image, video frame or GLB. Outputs: world JSON, lore-card SVG, card GLB,
-              book GLB and a Markdown brief. Images pass the judge first.
+              {conversionMode === 'motion'
+                ? 'Local CUDA conversion · fixed 128-frame chunks · dino_batch_size=1. Outputs are separate Bear-rigged chunks, not human-retargeted or seamlessly stitched. No visual-quality claim. Release is explicit.'
+                : 'Text, Markdown, JSON, image, video frame or GLB. Outputs: world JSON, lore-card SVG, card GLB, book GLB and a Markdown brief. Images pass the judge first.'}
             </span>
           </div>
 
@@ -464,17 +499,36 @@ export function NodePanel({ bundle, lane, notify, onSettings, onImport }: Props)
                   <span className="job-time">{new Date(job.createdAt).toLocaleTimeString()}</span>
                 </div>
                 {job.error && <p className="job-error">{job.error}</p>}
+                {(job.status === 'queued' || job.status === 'running' || job.kind === 'motion_glb') && (
+                  <div>
+                    <progress max={100} value={job.progress} aria-label={`${job.kind} progress`} />
+                    <p className="settings-fine">
+                      {job.progress}%{job.motion ? ` · ${job.motion.processedFrames}/${job.motion.decodedFrames} frames · ${job.motion.chunks} Bear chunks · not stitched` : ''}
+                    </p>
+                  </div>
+                )}
+                {job.kind === 'motion_glb' && job.status === 'done' && job.artifacts.some((artifact) => artifact.pending) && (
+                  <button className="btn primary small" type="button" onClick={() => void releaseMotion(job.id)} disabled={releasingJob === job.id}>
+                    {releasingJob === job.id ? 'Releasing…' : 'Explicitly release motion artifacts'}
+                  </button>
+                )}
                 {job.artifacts.length > 0 && (
                   <div className="job-artifacts">
                     {job.artifacts.map((artifact) => (
-                      <a
-                        className="artifact"
-                        key={artifact.name}
-                        href={artifactUrl(artifact.url)}
-                        download={artifact.name}
-                      >
-                        <DownloadIcon size={14} /> {artifact.name} · {sizeLabel(artifact.bytes)}
-                      </a>
+                      job.kind === 'motion_glb' && artifact.pending ? (
+                        <span className="artifact" key={artifact.name}>
+                          <LockIcon size={14} /> {artifact.name} · pending · {sizeLabel(artifact.bytes)}
+                        </span>
+                      ) : (
+                        <a
+                          className="artifact"
+                          key={artifact.name}
+                          href={artifactUrl(artifact.url)}
+                          download={artifact.name}
+                        >
+                          <DownloadIcon size={14} /> {artifact.name} · {sizeLabel(artifact.bytes)}
+                        </a>
+                      )
                     ))}
                   </div>
                 )}

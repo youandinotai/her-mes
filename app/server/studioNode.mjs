@@ -97,12 +97,17 @@ export async function createStudioJob({ kind, world, options = {}, ageVerified =
   return data.job;
 }
 
-export async function convertFile({ name, mime, dataBase64, title, provenance, license, tags, lane }) {
+export async function convertFile({ name, mime, dataBase64, title, provenance, license, tags, mode = 'card', chunkFrames, device, lane }) {
   const options = {};
   if (title) options.title = title;
   if (provenance) options.provenance = provenance;
   if (license) options.license = license;
   if (Array.isArray(tags) && tags.length) options.tags = tags;
+  if (mode === 'motion') {
+    options.mode = 'motion';
+    options.chunkFrames = chunkFrames;
+    options.device = device;
+  }
   return call('/convert', {
     method: 'POST',
     body: {
@@ -119,13 +124,13 @@ export async function convertFile({ name, mime, dataBase64, title, provenance, l
 
 export async function listStudioJobs(lane) {
   const data = await call('/jobs', { timeout: 8000, lane });
-  return data.jobs || [];
+  return Array.isArray(data) ? data : data.jobs || [];
 }
 
 export async function getStudioJob(id, lane) {
   if (!/^[A-Za-z0-9-]+$/.test(id)) throw new StudioError('Bad job id.', 400, 'BAD_ID');
   const data = await call(`/jobs/${id}`, { timeout: 8000, lane });
-  return data.job;
+  return data.job || data;
 }
 
 async function readStudioArtifact(name, lane, pending) {

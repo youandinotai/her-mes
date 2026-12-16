@@ -899,6 +899,20 @@ app.get('/api/studio/jobs/:id', adultOnly, async (req, res) => {
   }
 });
 
+app.post('/api/studio/jobs/:id/release', adultOnly, async (req, res) => {
+  try {
+    const job = await getStudioJob(req.params.id, laneOf(req));
+    if (job.kind !== 'motion_glb') return fail(res, 400, 'Only motion jobs use explicit artifact release.', 'BAD_KIND');
+    if (job.status !== 'done') return fail(res, 409, 'Motion outputs remain pending until the job completes.', 'JOB_NOT_DONE');
+    const names = Array.isArray(job.artifacts) ? job.artifacts.map((artifact) => artifact.name) : [];
+    if (!names.length) return fail(res, 422, 'The motion job has no artifacts to release.', 'OUTPUT_MISSING');
+    await releaseStudioFiles(names, laneOf(req));
+    res.json({ job: await getStudioJob(req.params.id, laneOf(req)) });
+  } catch (error) {
+    fail(res, error.status || 502, error.message || 'Motion release failed.', error?.code || 'RELEASE_FAILED');
+  }
+});
+
 app.post('/api/studio/jobs', adultOnly, async (req, res) => {
   const world = worldById(req.body?.worldId);
   if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');
@@ -983,10 +997,22 @@ app.post('/api/convert', adultOnly, async (req, res) => {
   const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
   if (!dataBase64) return fail(res, 400, 'Send the file as dataBase64.', 'NO_FILE');
   if (dataBase64.length > 48 * 1024 * 1024) {
-    return fail(res, 413, 'That file is too large. The converter accepts up to 36 MB.', 'FILE_TOO_BIG');
+    return fail(res, 413, 'That request is too large. The converter accepts up to 48 MiB of base64 data.', 'FILE_TOO_BIG');
   }
   const lane = laneOf(req);
+  const mode = req.body?.mode === undefined ? 'card' : req.body.mode;
+  if (!['card', 'motion'].includes(mode)) return fail(res, 400, 'Unknown conversion mode.', 'BAD_MODE');
+  const chunkFrames = req.body?.chunkFrames === undefined ? 128 : req.body.chunkFrames;
+  const device = req.body?.device === undefined ? 'cuda' : req.body.device;
+  if (mode === 'motion' && (chunkFrames !== 128 || !['cuda', 'cpu'].includes(device))) {
+    return fail(res, 400, 'Motion conversion requires 128-frame chunks and a CUDA or CPU device.', 'BAD_MOTION_OPTIONS');
+  }
   try {
+    if (mode === 'motion') {
+      const job = await convertFile({ name, mime, dataBase64, title, provenance, license, tags, mode, chunkFrames, device, lane });
+      if (job.kind !== 'motion_glb' || !job.id) return fail(res, 502, 'The node returned an invalid motion job.', 'JOB_INVALID');
+      return res.status(202).json({ job });
+    }
     const result = await convertFile({ name, mime, dataBase64, title, provenance, license, tags, lane });
     const outputs = Array.isArray(result.outputs) ? result.outputs : [];
     if (!outputs.length) return fail(res, 422, 'The converter produced no outputs.', 'OUTPUT_MISSING');
