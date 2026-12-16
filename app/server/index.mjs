@@ -19,7 +19,9 @@ import {
   convertFile,
   createStudioJob,
   getStudioJob,
+  listNarrationVoices,
   listStudioJobs,
+  synthesizeNarration,
   readPendingStudioFile,
   readStudioFile,
   releaseStudioFiles,
@@ -794,6 +796,65 @@ app.post('/api/chat', adultOnly, async (req, res) => {
   } catch (error) {
     if (error instanceof ProviderError) return fail(res, error.status, error.message, 'PROVIDER');
     return fail(res, 500, `Agent run failed: ${error.message}`, 'AGENT');
+  }
+});
+
+/* ---------- local narration ---------- */
+
+const NARRATION_ENTITY_KINDS = new Set(['lore', 'characters', 'quests']);
+
+function entityNarrationText(kind, item) {
+  if (kind === 'lore') return `${item.title || ''}\n\n${item.body || ''}`.trim();
+  if (kind === 'characters') return [item.name, item.role, item.summary].filter(Boolean).join('\n\n').trim();
+  if (kind === 'quests') {
+    return [
+      item.title,
+      item.objective,
+      ...(Array.isArray(item.steps) ? item.steps : []),
+      item.reward ? `Reward: ${item.reward}` : '',
+    ].filter(Boolean).join('\n\n').trim();
+  }
+  return '';
+}
+
+app.get('/api/narration/voices', adultOnly, async (req, res) => {
+  try {
+    res.json({ voices: await listNarrationVoices(laneOf(req)) });
+  } catch (error) {
+    fail(res, error.status || 502, error.message, error.code || 'NARRATION_ERROR');
+  }
+});
+
+app.post('/api/narration', adultOnly, async (req, res) => {
+  const world = worldById(req.body?.worldId);
+  if (!world) return fail(res, 404, 'World not found.', 'NOT_FOUND');
+  if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'This world is in the adult lane. Switch lane to open it.', 'LANE_LOCKED');
+  }
+  const entityKind = req.body?.entityKind;
+  const entityId = req.body?.entityId;
+  let text = '';
+  if (entityKind !== undefined || entityId !== undefined) {
+    if (!NARRATION_ENTITY_KINDS.has(entityKind) || typeof entityId !== 'string' || !entityId) {
+      return fail(res, 400, 'Choose a lore, character, or quest entity to narrate.', 'NARRATION_ENTITY');
+    }
+    const item = getDb()[entityKind].find((entry) => entry.id === entityId && entry.worldId === world.id);
+    if (!item) return fail(res, 404, 'Narration entity not found in this world.', 'NOT_FOUND');
+    text = entityNarrationText(entityKind, item);
+  } else if (typeof req.body?.text === 'string') {
+    text = req.body.text.trim();
+  }
+  if (!text) return fail(res, 400, 'Narration text is required.', 'NARRATION_TEXT_REQUIRED');
+  if (Array.from(text).length > 12000) {
+    return fail(res, 413, 'Narration text is limited to 12,000 characters.', 'NARRATION_TOO_LONG');
+  }
+  const blocked = guardText(text, laneOf(req)) || guardAgeText(text);
+  if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
+  try {
+    const result = await synthesizeNarration({ text, voiceId: req.body?.voiceId, lane: laneOf(req) });
+    res.json({ audioBase64: result.buffer.toString('base64'), mime: result.mime, voiceId: result.voiceId });
+  } catch (error) {
+    fail(res, error.status || 502, error.message, error.code || 'NARRATION_ERROR');
   }
 });
 

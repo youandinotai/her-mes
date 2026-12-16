@@ -6,6 +6,9 @@ import type {
   Lane,
   LoreEntry,
   Me,
+  NarrationEntityKind,
+  NarrationResult,
+  NarrationVoice,
   Provider,
   Quest,
   SceneObject,
@@ -78,6 +81,15 @@ export const api = {
   ) => request<{ item: T; bundle: Bundle }>(`/api/${kind}/${id}`, patch(body)),
   deleteEntity: (kind: EntityKind, id: string) =>
     request<{ ok: boolean; bundle: Bundle }>(`/api/${kind}/${id}`, { method: 'DELETE' }),
+
+  narrationVoices: () => request<{ voices: NarrationVoice[] }>('/api/narration/voices'),
+  narrate: (body: {
+    worldId: string;
+    entityKind?: NarrationEntityKind;
+    entityId?: string;
+    text?: string;
+    voiceId: NarrationVoice['id'];
+  }) => request<NarrationResult>('/api/narration', post(body)),
 
   providers: () =>
     request<{ providers: Provider[]; activeProviderId: string | null; activeAdultProviderId: string | null }>(

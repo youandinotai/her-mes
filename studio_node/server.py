@@ -30,6 +30,7 @@ from pathlib import Path
 
 import convert as converter
 import mannequin as mannequin_pipeline
+import tts as narration
 
 VERSION = "1.0.0"
 ROOT = Path(__file__).resolve().parent
@@ -765,6 +766,7 @@ class JobRunner:
 
 
 JOBS = JobRunner()
+TTS = narration.Narrator()
 
 
 # ---------------------------------------------------------------------------
@@ -948,6 +950,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(500, "Release failed; no artifacts were published.")
             return self._send(200, {"released": names})
 
+    def _tts(self):
+        body = self._body(limit=256 * 1024)
+        try:
+            audio = TTS.synthesize(body.get("text"), body.get("voiceId"))
+        except narration.TTSError as error:
+            return self._error(error.status, str(error))
+        except Exception:
+            if os.environ.get("STUDIO_DEBUG"):
+                traceback.print_exc()
+            return self._error(500, "Local narration failed.")
+        return self._send(200, audio, "audio/wav")
+
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/health":
@@ -974,6 +988,10 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 },
             )
+        if path == "/tts/voices":
+            if not self._authorised():
+                return self._error(401, "Bad studio token.")
+            return self._send(200, {"voices": narration.list_voices()})
         if path == "/jobs":
             return self._send(200, {"jobs": JOBS.recent(lane=normalize_lane(self.headers.get("x-studio-lane")))})
         if path == "/mannequin":
@@ -1003,6 +1021,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorised():
             return self._error(401, "Bad studio token.")
         path = self.path.split("?")[0]
+        if path == "/tts":
+            return self._tts()
         if path == "/convert":
             return self._convert()
         if path == "/release":

@@ -3,6 +3,20 @@ export type Tab = 'studio' | 'her' | 'world' | 'game' | 'node' | 'settings';
 export type Shape = 'box' | 'sphere' | 'cylinder' | 'torus' | 'cone' | 'plane';
 export type LoreKind = 'lore' | 'faction' | 'location' | 'item' | 'event';
 export type QuestStatus = 'idea' | 'active' | 'done';
+export type NarrationEntityKind = 'lore' | 'characters' | 'quests';
+
+export interface NarrationVoice {
+  id: 'af_heart' | 'af_bella';
+  label: string;
+  language: 'en-us';
+  gender: 'female';
+}
+
+export interface NarrationResult {
+  audioBase64: string;
+  mime: 'audio/wav';
+  voiceId: NarrationVoice['id'];
+}
 
 export interface Me {
   verified: boolean;

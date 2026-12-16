@@ -67,6 +67,7 @@ $defaults = [ordered]@{
   STUDIO_NODE_URL = 'http://127.0.0.1:4311'
   OMNIROUTE_URL = 'http://127.0.0.1:20128'
   OLLAMA_URL = 'http://127.0.0.1:11434'
+  HM_TTS_MODEL_DIR = (Join-Path $localAppData 'HerMeStudio\models\tts')
   HOSTNAME = '127.0.0.1'
 }
 foreach ($name in $defaults.Keys) {
@@ -248,7 +249,14 @@ function Start-StudioNode {
     Write-Log "DRY would start Python studio node on http://127.0.0.1:$StudioPort"
     return
   }
-  $python = if ($env:PYTHON) { Get-Command $env:PYTHON -ErrorAction SilentlyContinue } else { Get-Command python -ErrorAction SilentlyContinue }
+  $ttsPython = Join-Path $localAppData 'HerMeStudio\venvs\tts\Scripts\python.exe'
+  $python = if (Test-Path $ttsPython) {
+    Get-Command $ttsPython -ErrorAction SilentlyContinue
+  } elseif ($env:PYTHON) {
+    Get-Command $env:PYTHON -ErrorAction SilentlyContinue
+  } else {
+    Get-Command python -ErrorAction SilentlyContinue
+  }
   if (-not $python) { throw 'Python was not found. Install Python or use -NoStudioNode.' }
   $env:STUDIO_HOST = '127.0.0.1'
   $env:STUDIO_PORT = [string]$StudioPort

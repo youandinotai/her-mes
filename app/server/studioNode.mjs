@@ -8,6 +8,8 @@ const APP_ROOT = path.resolve(__dirname, '..');
 const NODE_ROOT = process.env.STUDIO_NODE_DIR || path.resolve(APP_ROOT, '..', 'studio_node');
 const BASE = (process.env.STUDIO_NODE_URL || 'http://127.0.0.1:4311').replace(/\/+$/, '');
 const ALLOWED = new Set(['scene_glb', 'avatar_glb', 'render_still', 'turntable', 'vrm']);
+const NARRATION_VOICES = new Set(['af_heart', 'af_bella']);
+const MAX_NARRATION_LENGTH = 12000;
 
 export class StudioError extends Error {
   constructor(message, status = 502, code = 'STUDIO_NODE') {
@@ -32,7 +34,7 @@ function assertLocalStudioNode(lane) {
   }
 }
 
-async function call(pathname, { method = 'GET', body, timeout = 20000, lane = 'sfw' } = {}) {
+async function call(pathname, { method = 'GET', body, timeout = 20000, lane = 'sfw', redirect } = {}) {
   assertLocalStudioNode(lane);
   const token = readToken();
   const headers = { 'x-studio-token': token, 'x-studio-lane': lane === 'nsfw' ? 'nsfw' : 'sfw' };
@@ -44,6 +46,7 @@ async function call(pathname, { method = 'GET', body, timeout = 20000, lane = 's
       headers,
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(timeout),
+      ...(redirect ? { redirect } : {}),
     }, lane);
   } catch (error) {
     throw new StudioError(
@@ -160,6 +163,69 @@ export async function releaseStudioFiles(names, lane = 'sfw') {
     throw new StudioError('Bad artifact release list.', 400, 'BAD_FILE');
   }
   return call('/release', { method: 'POST', body: { names, lane: lane === 'nsfw' ? 'nsfw' : 'sfw' }, timeout: 30000, lane });
+}
+
+function assertLocalNarrationNode(lane) {
+  assertLocalStudioNode(lane);
+  if (!isLoopbackUrl(BASE)) {
+    throw new StudioError('Local narration requires a loopback studio node on this machine.', 400, 'narration_local_only');
+  }
+}
+
+export async function listNarrationVoices(lane = 'sfw') {
+  assertLocalNarrationNode(lane);
+  const data = await call('/tts/voices', { timeout: 8000, lane, redirect: 'error' });
+  return Array.isArray(data.voices) ? data.voices : [];
+}
+
+export async function synthesizeNarration({ text, voiceId, lane = 'sfw' }) {
+  assertLocalNarrationNode(lane);
+  if (typeof text !== 'string' || !text.trim()) {
+    throw new StudioError('Narration text is required.', 400, 'NARRATION_TEXT_REQUIRED');
+  }
+  if (Array.from(text).length > MAX_NARRATION_LENGTH) {
+    throw new StudioError('Narration text is limited to 12,000 characters.', 413, 'NARRATION_TOO_LONG');
+  }
+  if (!NARRATION_VOICES.has(voiceId)) {
+    throw new StudioError('Unknown narration voice.', 400, 'NARRATION_VOICE_UNKNOWN');
+  }
+  let response;
+  try {
+    response = await fetchWithLane(`${BASE}/tts`, {
+      method: 'POST',
+      headers: {
+        'x-studio-token': readToken(),
+        'x-studio-lane': lane === 'nsfw' ? 'nsfw' : 'sfw',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ text: text.trim(), voiceId }),
+      signal: AbortSignal.timeout(600000),
+      redirect: 'error',
+    }, lane);
+  } catch (error) {
+    throw new StudioError(
+      lane === 'nsfw' ? 'The local narration node could not be reached.' : `Local narration is not reachable at ${BASE}. (${error.message})`,
+      502,
+      'NODE_DOWN',
+    );
+  }
+  let buffer;
+  try {
+    buffer = Buffer.from(await response.arrayBuffer());
+  } catch {
+    throw new StudioError('The local narration response could not be read.', 502, 'NODE_DOWN');
+  }
+  if (!response.ok) {
+    let message = `Local narration returned HTTP ${response.status}.`;
+    if (lane !== 'nsfw') {
+      try { message = JSON.parse(buffer.toString('utf8')).error || message; } catch { /* binary or invalid error body */ }
+    }
+    throw new StudioError(message, response.status, 'NARRATION_ERROR');
+  }
+  if (buffer.length < 44 || buffer.subarray(0, 4).toString() !== 'RIFF' || buffer.subarray(8, 12).toString() !== 'WAVE') {
+    throw new StudioError('The local narration node returned invalid WAV audio.', 502, 'NARRATION_INVALID_WAV');
+  }
+  return { buffer, mime: 'audio/wav', voiceId };
 }
 
 export function studioBaseUrl() {
