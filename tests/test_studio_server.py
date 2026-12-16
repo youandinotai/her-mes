@@ -2,12 +2,16 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -26,6 +30,20 @@ OUTPUTS = [
     ("chunk-000-mesh.glb", "motion_glb", "model/gltf-binary"),
     ("chunk-000-skeleton.glb", "motion_skeleton_glb", "model/gltf-binary"),
 ]
+
+
+class RacingDict(dict):
+    def __init__(self):
+        super().__init__()
+        self.barrier = threading.Barrier(2)
+
+    def __len__(self):
+        value = super().__len__()
+        try:
+            self.barrier.wait(timeout=1)
+        except threading.BrokenBarrierError:
+            pass
+        return value
 
 
 class MotionServerTests(unittest.TestCase):
@@ -58,7 +76,10 @@ class MotionServerTests(unittest.TestCase):
         self.temp.cleanup()
 
     def fake_motion(self, input_path, output_dir, chunk_frames, device, dino_batch_size, progress_callback):
-        assert input_path.read_bytes() in {b"synthetic-motion", b"fail-private"}
+        assert input_path.read_bytes() in {
+            b"synthetic-motion", b"fail-private", b"fail-empty", b"partial-private", b"extra-output",
+            b"sfw-motion", b"nsfw-motion",
+        }
         assert chunk_frames == 128
         assert dino_batch_size == 1
         with self.lock:
@@ -67,11 +88,16 @@ class MotionServerTests(unittest.TestCase):
         try:
             time.sleep(0.12)
             output_dir.mkdir(parents=True, exist_ok=True)
-            failed = input_path.read_bytes() == b"fail-private"
+            input_bytes = input_path.read_bytes()
+            if input_bytes == b"fail-empty":
+                raise RuntimeError("synthetic conversion failure")
+            failed = input_bytes in {b"fail-private", b"partial-private"}
             names = [name for name, _, _ in OUTPUTS]
             for name, _, _ in OUTPUTS[: (1 if failed else len(OUTPUTS))]:
-                (output_dir / name).write_bytes(b"synthetic-motion-artifact")
+                (output_dir / name).write_bytes(input_bytes)
             manifest = {
+                "status": "partial" if failed else "done",
+                "human_retargeting": False,
                 "decoded_frames": 2,
                 "processed_frames": 1 if failed else 2,
                 "chunk_frames": 128,
@@ -88,6 +114,9 @@ class MotionServerTests(unittest.TestCase):
                     for name, kind, mime in OUTPUTS[: (1 if failed else len(OUTPUTS))]
                 ],
             }
+            if input_bytes == b"extra-output":
+                manifest["outputs"].append({"name": "extra.txt", "kind": "file", "mime": "text/plain"})
+                (output_dir / "extra.txt").write_text("unexpected", encoding="utf-8")
             (output_dir / "motion-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             if progress_callback:
                 progress_callback(90)
@@ -118,20 +147,20 @@ class MotionServerTests(unittest.TestCase):
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read())
 
-    def convert(self, data=b"synthetic-motion", options=None, name="private.mp4", mime="video/mp4"):
+    def convert(self, data=b"synthetic-motion", options=None, name="private.mp4", mime="video/mp4", lane="nsfw"):
         import base64
         return self.request("POST", "/convert", {
             "name": name,
             "mime": mime,
             "dataBase64": base64.b64encode(data).decode("ascii"),
-            "lane": "nsfw",
+            "lane": lane,
             "options": {"mode": "motion", "chunkFrames": 128, "device": "cuda", **(options or {})},
-        })
+        }, lane=lane)
 
-    def wait_job(self, job_id, expected="done"):
+    def wait_job(self, job_id, expected="done", lane="nsfw"):
         deadline = time.time() + 10
         while time.time() < deadline:
-            status, payload = self.request("GET", "/jobs/" + job_id)
+            status, payload = self.request("GET", "/jobs/" + job_id, lane=lane)
             self.assertEqual(status, 200)
             job = payload["job"]
             if job["status"] in {"done", "failed"}:
@@ -201,6 +230,173 @@ class MotionServerTests(unittest.TestCase):
             self.assertEqual(self.request("GET", "/files/" + name)[0], 404)
             self.assertEqual(self.request("GET", "/pending/" + name)[0], 200)
 
+    def test_forced_same_time_mixed_lane_jobs_have_unique_ids_and_exact_bindings(self):
+        server.JOBS.jobs = RacingDict()
+        frozen_time = SimpleNamespace(
+            time=lambda: 1700000000.123,
+            strftime=time.strftime,
+            gmtime=time.gmtime,
+            monotonic=time.monotonic,
+            sleep=time.sleep,
+        )
+        with mock.patch.object(server, "time", frozen_time):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(self.convert, b"sfw-motion", lane="sfw"),
+                    pool.submit(self.convert, b"nsfw-motion", lane="nsfw"),
+                ]
+                responses = [future.result(timeout=5) for future in futures]
+        time.sleep(0.7)
+        self.assertTrue(all(status == 202 for status, _ in responses), responses)
+        ids = [response["id"] for _, response in responses]
+        self.assertEqual(len(set(ids)), 2, responses)
+        for lane, job_id in zip(("sfw", "nsfw"), ids):
+            job = self.wait_job(job_id, lane=lane)
+            self.assertEqual(job["lane"], lane)
+            self.assertEqual(len(job["artifacts"]), 6)
+            for artifact in job["artifacts"]:
+                name = artifact["name"]
+                self.assertEqual(server._artifact_lane(server.PENDING, name), lane)
+                if not name.endswith("motion-manifest.json"):
+                    self.assertEqual((server.PENDING / name).read_bytes(), (lane + "-motion").encode())
+                status, _ = self.request("GET", "/pending/" + name, lane="nsfw" if lane == "sfw" else "sfw")
+                self.assertEqual(status, 404)
+
+    def test_restart_before_release_recovers_valid_done_job(self):
+        status, response = self.convert()
+        self.assertEqual(status, 202)
+        job = self.wait_job(response["id"])
+        names = [artifact["name"] for artifact in job["artifacts"]]
+        server.JOBS = server.JobRunner()
+        status, recovered = self.request("GET", "/jobs/" + response["id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(recovered["job"]["status"], "done")
+        self.assertTrue(recovered["job"]["releaseEligible"])
+        status, released = self.request("POST", "/release", {"names": names})
+        self.assertEqual(status, 200, released)
+        self.assertEqual(len(released["released"]), 6)
+
+    def test_restart_recovers_failed_and_partial_jobs_fail_closed(self):
+        status, response = self.convert(b"fail-empty")
+        self.assertEqual(status, 202)
+        failed = self.wait_job(response["id"], expected="failed")
+        self.assertFalse(failed.get("releaseEligible", False))
+        server.JOBS = server.JobRunner()
+        status, recovered = self.request("GET", "/jobs/" + response["id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(recovered["job"]["status"], "failed")
+        self.assertFalse(recovered["job"]["releaseEligible"])
+
+        status, response = self.convert(b"partial-private")
+        self.assertEqual(status, 202)
+        partial = self.wait_job(response["id"], expected="failed")
+        names = [artifact["name"] for artifact in partial["artifacts"]]
+        server.JOBS = server.JobRunner()
+        status, released = self.request("POST", "/release", {"names": names})
+        self.assertEqual(status, 409)
+        self.assertFalse(any((server.ARTIFACTS / name).exists() for name in names))
+
+    def test_missing_recovered_pending_output_fails_closed(self):
+        status, response = self.convert()
+        self.assertEqual(status, 202)
+        job = self.wait_job(response["id"])
+        names = [artifact["name"] for artifact in job["artifacts"]]
+        (server.PENDING / names[0]).unlink()
+        server.JOBS = server.JobRunner()
+        status, released = self.request("POST", "/release", {"names": names})
+        self.assertEqual(status, 409)
+        self.assertFalse(any((server.ARTIFACTS / name).exists() for name in names))
+
+    def test_unknown_motion_artifact_never_becomes_releasable_after_restart(self):
+        name = "motion-unknown-mesh.glb"
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        (server.PENDING / name).write_bytes(b"synthetic")
+        server._remember_lane(server.PENDING, name, "nsfw")
+        server.JOBS = server.JobRunner()
+        status, _ = self.request("POST", "/release", {"names": [name]})
+        self.assertIn(status, {404, 409})
+        self.assertFalse((server.ARTIFACTS / name).exists())
+
+    def test_stored_output_reconciliation_rejects_missing_and_extra_files(self):
+        original = server.execute_motion_conversion
+
+        def missing(*args, **kwargs):
+            manifest = original(*args, **kwargs)
+            manifest["outputs"].pop()
+            return manifest
+
+        server.execute_motion_conversion = missing
+        try:
+            status, response = self.convert()
+            self.assertEqual(status, 202)
+            job = self.wait_job(response["id"], expected="failed")
+            self.assertFalse(job["releaseEligible"])
+            self.assertEqual(job["artifacts"], [])
+        finally:
+            server.execute_motion_conversion = original
+
+        status, response = self.convert(b"extra-output")
+        self.assertEqual(status, 202)
+        job = self.wait_job(response["id"], expected="failed")
+        self.assertFalse(job["releaseEligible"])
+        self.assertEqual(job["artifacts"], [])
+
+    def test_motion_artifact_storage_never_reads_whole_output_files(self):
+        output_dir = server.MOTION_WORK / "stream-test"
+        output_dir.mkdir(parents=True)
+        manifest = {"outputs": []}
+        for name, kind, mime in OUTPUTS:
+            (output_dir / name).write_bytes((name * 20).encode())
+            manifest["outputs"].append({"name": name, "kind": kind, "mime": mime})
+        (output_dir / "motion-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        job = {"id": "stream-test", "lane": "nsfw", "artifacts": []}
+        original_read = Path.read_bytes
+        reads = []
+
+        def tracked_read(path):
+            reads.append(path.name)
+            return original_read(path)
+
+        with mock.patch.object(Path, "read_bytes", tracked_read):
+            server.JOBS._store_motion_outputs(job, output_dir, manifest)
+        self.assertEqual(len(job["artifacts"]), 6)
+        self.assertFalse(set(reads) & {name for name, _, _ in OUTPUTS}, reads)
+
+    def test_malformed_recovery_state_fails_closed_without_crashing(self):
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        record = {
+            "id": "a" * 32,
+            "kind": "motion_glb",
+            "status": "failed",
+            "lane": "nsfw",
+            "artifacts": None,
+            "logs": None,
+        }
+        for state in ([], {"version": 1, "jobs": [record]}):
+            with self.subTest(state=type(state).__name__):
+                (server.PENDING / server.MOTION_STATE).write_text(json.dumps(state), encoding="utf-8")
+                runner = server.JobRunner()
+                self.assertNotIn("a" * 32, runner.jobs)
+
+    def test_motion_binding_is_rechecked_immediately_before_storage(self):
+        original_assert = server.JOBS._assert_motion_binding
+        calls = 0
+
+        def mutate_binding(job, world):
+            nonlocal calls
+            original_assert(job, world)
+            calls += 1
+            if calls == 1:
+                world["lane"] = "sfw"
+
+        with mock.patch.object(server.JOBS, "_assert_motion_binding", side_effect=mutate_binding) as binding:
+            status, response = self.convert()
+            self.assertEqual(status, 202)
+            job = self.wait_job(response["id"], expected="failed")
+        self.assertGreaterEqual(binding.call_count, 2)
+        self.assertEqual(job["artifacts"], [])
+        self.assertFalse(job["releaseEligible"])
+
     def test_default_card_conversion_remains_synchronous_201(self):
         import base64
         status, body = self.request("POST", "/convert", {
@@ -211,6 +407,98 @@ class MotionServerTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(body["input"]["kind"], "text")
         self.assertNotIn("job", body)
+
+
+def process_alive(pid):
+    if os.name == "nt":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+class MotionSubprocessTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="studio-motion-subprocess-")
+        self.root = Path(self.temp.name)
+        (self.root / "mocap.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+        self.patches = [
+            mock.patch.object(server, "ROOT", self.root),
+            mock.patch.object(server, "REPO_ROOT", self.root),
+            mock.patch.object(server, "_motion_python", lambda: sys.executable),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.temp.cleanup()
+
+    def write_script(self, source):
+        (self.root / "mocap.py").write_text(source, encoding="utf-8")
+
+    def execute(self):
+        return server.execute_motion_conversion(
+            self.root / "input.mp4", self.root / "output", 128, "cuda", 1,
+        )
+
+    def test_subprocess_environment_is_allowlisted(self):
+        self.write_script(
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "output = Path(sys.argv[sys.argv.index('--output') + 1])\n"
+            "output.mkdir(parents=True, exist_ok=True)\n"
+            "(output / 'env.json').write_text(json.dumps(sorted(os.environ)), encoding='utf-8')\n"
+            "print('MOCAP_RESULT ' + json.dumps({'ok': True, 'result': {}}))\n"
+        )
+        with mock.patch.dict(os.environ, {"SYNTHETIC_SECRET": "must-not-cross"}):
+            self.execute()
+        environment = set(json.loads((self.root / "output" / "env.json").read_text(encoding="utf-8")))
+        self.assertNotIn("SYNTHETIC_SECRET", environment)
+        self.assertIn("DANCE_ROOT", environment)
+        self.assertIn("HF_HUB_OFFLINE", environment)
+        self.assertIn("TRANSFORMERS_OFFLINE", environment)
+
+    def test_hung_subprocess_kills_only_its_owned_descendant_and_returns(self):
+        self.write_script(
+            "import subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            "output = Path(sys.argv[sys.argv.index('--output') + 1])\n"
+            "output.mkdir(parents=True, exist_ok=True)\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "(output / 'child.pid').write_text(str(child.pid), encoding='ascii')\n"
+            "print('synthetic child started', flush=True)\n"
+            "time.sleep(2)\n"
+        )
+        child_pid = None
+        started = time.monotonic()
+        try:
+            with mock.patch.object(server, "MOTION_EXECUTION_TIMEOUT", 0.2, create=True), \
+                    mock.patch.object(server, "MOTION_SHUTDOWN_TIMEOUT", 0.2, create=True):
+                with self.assertRaises(server.MotionJobError):
+                    self.execute()
+            child_pid = int((self.root / "output" / "child.pid").read_text(encoding="ascii"))
+            self.assertLess(time.monotonic() - started, 1.5)
+            deadline = time.monotonic() + 1
+            while process_alive(child_pid) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(process_alive(child_pid), "owned descendant survived subprocess timeout")
+        finally:
+            if child_pid is not None and process_alive(child_pid):
+                os.kill(child_pid, 15)
 
 
 if __name__ == "__main__":

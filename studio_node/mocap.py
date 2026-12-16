@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import gc
+import hashlib
 import io
 import json
 import os
@@ -11,13 +12,21 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import sys
+
+from dance_compat import SingleBatchDinoPipe, inference_with_precomputed
+from glb_validation import GlbValidationError, validate_glb
 
 CHUNK_FRAMES = 128
 DINO_BATCH_SIZE = 1
 RIG = "Bear"
 REFERENCE = "Bear#BEAR-AngerySwat/y0"
 ROOT = Path(__file__).resolve().parents[1]
+MAX_DECODED_FRAMES = 4096
+MAX_DECODED_PIXELS = 1_000_000_000
+MAX_DECODED_BYTES = 4 * 1024 * 1024 * 1024
+MAX_BVH_BYTES = 256 * 1024 * 1024
 
 
 class MotionConversionError(RuntimeError):
@@ -50,6 +59,35 @@ def _validate_runtime(root):
         raise MotionConversionError(
             "The local DANCE runtime is not installed on this node.", "missing_runtime"
         )
+    try:
+        metadata = json.loads((ROOT / "studio_node" / "dance-compatibility.json").read_text(encoding="utf-8"))
+        wrapper = Path(__file__).with_name("dance_compat.py")
+        digest = hashlib.sha256(wrapper.read_bytes()).hexdigest()
+    except Exception:
+        raise MotionConversionError(
+            "The committed DANCE compatibility metadata is unavailable.", "unsupported_runtime"
+        ) from None
+    if digest != metadata.get("wrapperSha256"):
+        raise MotionConversionError(
+            "The DANCE compatibility wrapper does not match its recorded hash.", "unsupported_runtime"
+        )
+    try:
+        revision = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+            check=True,
+            env={"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")},
+        ).stdout.strip()
+    except Exception:
+        revision = ""
+    if revision != metadata.get("supportedRevision"):
+        raise MotionConversionError(
+            "The local DANCE checkout is not at a supported DANCE revision.", "unsupported_runtime"
+        )
 
 
 def _write_manifest(output_dir, manifest):
@@ -60,8 +98,22 @@ def _write_manifest(output_dir, manifest):
     temporary.replace(destination)
 
 
+def _png_dimensions(path):
+    with path.open("rb") as stream:
+        header = stream.read(33)
+    if (
+        len(header) != 33 or header[:8] != b"\x89PNG\r\n\x1a\n"
+        or header[12:16] != b"IHDR"
+    ):
+        raise MotionConversionError("A decoded frame is not a valid PNG.", "incomplete_decode")
+    width, height = struct.unpack(">II", header[16:24])
+    if width < 1 or height < 1:
+        raise MotionConversionError("A decoded frame has invalid dimensions.", "incomplete_decode")
+    return width, height
+
+
 def _prepare_frames(v2, input_path, work, chunk_frames=CHUNK_FRAMES):
-    """Decode and account for every frame before any inference model is loaded."""
+    """Decode with strict count, pixel, and byte ceilings before loading models."""
     if chunk_frames != CHUNK_FRAMES:
         raise MotionConversionError("Motion conversion requires 128-frame chunks.", "invalid_chunk_frames")
     frames_root = Path(work) / "frames"
@@ -71,17 +123,42 @@ def _prepare_frames(v2, input_path, work, chunk_frames=CHUNK_FRAMES):
         decoded = v2.video_to_frames(str(input_path), str(all_frames))
     except Exception:
         raise MotionConversionError("The MP4 could not be decoded locally.", "decode_failed") from None
-    images = sorted(all_frames.glob("*.png"))
-    expected_names = ["%05d.png" % index for index in range(decoded)] if decoded > 0 else []
-    valid_files = (
-        decoded > 0
-        and [image.name for image in images] == expected_names
-        and all(image.is_file() and image.stat().st_size > 8 for image in images)
-    )
-    if not valid_files:
+    if type(decoded) is not int or decoded < 1:
         raise MotionConversionError(
             "Motion decoded-frame accounting failed; no output was released.", "incomplete_decode"
         )
+    if decoded > MAX_DECODED_FRAMES:
+        raise MotionConversionError("The decoded video exceeds the frame resource limit.", "resource_limit")
+    images = []
+    with os.scandir(all_frames) as entries:
+        for entry in entries:
+            if entry.is_file() and entry.name.lower().endswith(".png"):
+                images.append(all_frames / entry.name)
+                if len(images) > MAX_DECODED_FRAMES:
+                    raise MotionConversionError(
+                        "The decoded video exceeds the frame resource limit.", "resource_limit"
+                    )
+    images.sort(key=lambda path: path.name)
+    expected_names = ["%05d.png" % index for index in range(decoded)]
+    if [image.name for image in images] != expected_names:
+        raise MotionConversionError(
+            "Motion decoded-frame accounting failed; no output was released.", "incomplete_decode"
+        )
+    total_bytes = 0
+    total_pixels = 0
+    for image in images:
+        size = image.stat().st_size
+        if size <= 33:
+            raise MotionConversionError(
+                "Motion decoded-frame accounting failed; no output was released.", "incomplete_decode"
+            )
+        total_bytes += size
+        if total_bytes > MAX_DECODED_BYTES:
+            raise MotionConversionError("Decoded frames exceed the byte resource limit.", "resource_limit")
+        width, height = _png_dimensions(image)
+        total_pixels += width * height
+        if total_pixels > MAX_DECODED_PIXELS:
+            raise MotionConversionError("Decoded frames exceed the pixel resource limit.", "resource_limit")
     chunks = []
     for index, start in enumerate(range(0, decoded, CHUNK_FRAMES)):
         chunk_id = "chunk-%03d" % index
@@ -95,7 +172,7 @@ def _prepare_frames(v2, input_path, work, chunk_frames=CHUNK_FRAMES):
             except OSError:
                 shutil.copy2(source, destination)
         linked = sorted(chunk_dir.glob("*.png"))
-        if len(linked) != len(selected) or any(path.stat().st_size <= 8 for path in linked):
+        if len(linked) != len(selected) or any(path.stat().st_size <= 33 for path in linked):
             raise MotionConversionError(
                 "Motion decoded-frame accounting failed while preparing chunks.", "incomplete_chunks"
             )
@@ -114,43 +191,15 @@ def _prepare_frames(v2, input_path, work, chunk_frames=CHUNK_FRAMES):
     return {"decoded_frames": decoded, "chunks": chunks}
 
 
-def _read_glb(path):
+def _read_glb(path, *, require_mesh=False):
     try:
-        raw = Path(path).read_bytes()
-        if len(raw) < 20 or raw[:4] != b"glTF":
-            return None
-        version, declared_length = struct.unpack_from("<II", raw, 4)
-        json_length, json_type = struct.unpack_from("<II", raw, 12)
-        if version != 2 or declared_length != len(raw) or json_type != 0x4E4F534A:
-            return None
-        document = json.loads(raw[20 : 20 + json_length].decode("utf-8"))
-        return document if isinstance(document, dict) else None
-    except Exception:
+        return validate_glb(path, require_mesh=require_mesh)
+    except (GlbValidationError, OSError, ValueError, struct.error):
         return None
 
 
 def _animated(document):
-    animations = document.get("animations")
-    nodes = document.get("nodes")
-    if not isinstance(animations, list) or not animations or not isinstance(nodes, list):
-        return False
-    for animation in animations:
-        channels = animation.get("channels") if isinstance(animation, dict) else None
-        samplers = animation.get("samplers") if isinstance(animation, dict) else None
-        if not isinstance(channels, list) or not channels or not isinstance(samplers, list) or not samplers:
-            return False
-        for channel in channels:
-            target = channel.get("target") if isinstance(channel, dict) else None
-            if (
-                not isinstance(channel, dict)
-                or type(channel.get("sampler")) is not int
-                or not 0 <= channel["sampler"] < len(samplers)
-                or not isinstance(target, dict)
-                or type(target.get("node")) is not int
-                or not 0 <= target["node"] < len(nodes)
-            ):
-                return False
-    return True
+    return isinstance(document, dict) and bool(document.get("animations"))
 
 
 def _one(save_dir, pattern):
@@ -177,8 +226,8 @@ def validate_chunk(save_dir, expected_frames, output_dir, chunk_index, start_fra
             "missing_outputs",
         )
     try:
-        pose = np.load(sources["pose"], allow_pickle=False)
-        rotation = np.load(sources["rotation"], allow_pickle=False)
+        pose = np.load(sources["pose"], allow_pickle=False, mmap_mode="r")
+        rotation = np.load(sources["rotation"], allow_pickle=False, mmap_mode="r")
     except Exception:
         raise MotionConversionError("Motion prediction arrays could not be read.", "invalid_arrays") from None
     if (
@@ -192,8 +241,15 @@ def validate_chunk(save_dir, expected_frames, output_dir, chunk_index, start_fra
         raise MotionConversionError(
             "Motion chunk frame accounting does not match the decoded input.", "incomplete_chunk"
         )
-    if not bool(np.isfinite(pose).all() and np.isfinite(rotation).all()):
+    finite = True
+    for start in range(0, expected_frames, CHUNK_FRAMES):
+        stop = min(start + CHUNK_FRAMES, expected_frames)
+        finite = finite and bool(np.isfinite(pose[start:stop]).all())
+        finite = finite and bool(np.isfinite(rotation[start:stop]).all())
+    if not finite:
         raise MotionConversionError("Motion prediction arrays must contain only finite values.", "non_finite")
+    if sources["bvh"].stat().st_size > MAX_BVH_BYTES:
+        raise MotionConversionError("The motion BVH exceeds its resource limit.", "resource_limit")
     try:
         bvh = sources["bvh"].read_text(encoding="utf-8", errors="strict")
     except Exception:
@@ -231,9 +287,9 @@ def validate_chunk(save_dir, expected_frames, output_dir, chunk_index, start_fra
     ):
         raise MotionConversionError("The motion BVH is empty or has incomplete frames.", "invalid_bvh")
 
-    mesh = _read_glb(sources["mesh"])
-    skeleton = _read_glb(sources["skeleton"])
-    if not mesh or not mesh.get("meshes") or not mesh.get("skins") or not _animated(mesh):
+    mesh = _read_glb(sources["mesh"], require_mesh=True)
+    skeleton = _read_glb(sources["skeleton"], require_mesh=False)
+    if not mesh or not _animated(mesh):
         raise MotionConversionError("The Bear mesh GLB must be a valid animated mesh.", "invalid_mesh_glb")
     if not skeleton or not skeleton.get("nodes") or not _animated(skeleton):
         raise MotionConversionError(
@@ -310,6 +366,15 @@ def _run_dance(input_path, output_dir, work, prepared, device, progress_callback
     from utils.common import extract_and_compare_image_features_with_rmbg, set_seed
     from utils.config_utils import instantiate_from_config, load_yaml_config
 
+    required_capabilities = (
+        getattr(v2, "DinoPipe", None), getattr(v2, "inference", None),
+        getattr(v2, "build_inference_batch", None), extract_and_compare_image_features_with_rmbg,
+    )
+    if any(not callable(capability) for capability in required_capabilities):
+        raise MotionConversionError(
+            "The installed DANCE runtime lacks required inference capabilities.", "unsupported_runtime"
+        )
+    v2.extract_and_compare_image_features_with_rmbg = extract_and_compare_image_features_with_rmbg
     if device == "cuda" and not torch.cuda.is_available():
         raise MotionConversionError("CUDA was requested but is not available on this node.", "cuda_unavailable")
     torch_device = torch.device(device)
@@ -349,7 +414,7 @@ def _run_dance(input_path, output_dir, work, prepared, device, progress_callback
     try:
         dtype = torch.float16 if device == "cuda" else torch.float32
         rmbg_net = BriaRMBG.from_pretrained(cfg["weights"]["rmbg_weights_dir"]).to(torch_device).eval()
-        pipe = v2.DinoPipe(torch_device, dtype=dtype)
+        pipe = SingleBatchDinoPipe(v2.DinoPipe(torch_device, dtype=dtype), torch_module=torch)
         for position, chunk in enumerate(chunks):
             embed = extract_and_compare_image_features_with_rmbg(
                 image_folder=chunk["image_folder"],
@@ -378,7 +443,8 @@ def _run_dance(input_path, output_dir, work, prepared, device, progress_callback
         attention_design = cfg["model"]["attention_kwargs"]
         for position, chunk in enumerate(chunks):
             save_dir = work / "raw" / "motion" / "frames" / chunk["id"]
-            v2.inference(
+            inference_with_precomputed(
+                v2,
                 cfg=cfg,
                 device=torch_device,
                 attention_design=attention_design,
@@ -387,7 +453,9 @@ def _run_dance(input_path, output_dir, work, prepared, device, progress_callback
                 rmbg_net=None,
                 seq_name="Bear#" + chunk["id"],
                 image_folder=chunk["image_folder"],
-                image_embed_np=np.load(features / (chunk["id"] + ".npy"), allow_pickle=False),
+                image_embed_np=np.load(
+                    features / (chunk["id"] + ".npy"), allow_pickle=False, mmap_mode="r"
+                ),
             )
             validated, outputs = validate_chunk(
                 save_dir, chunk["frames"], output_dir, chunk["index"], chunk["start"]
@@ -401,6 +469,14 @@ def _run_dance(input_path, output_dir, work, prepared, device, progress_callback
     finally:
         del model
         _release_cuda(torch)
+
+
+class _DiscardWriter:
+    def write(self, value):
+        return len(value)
+
+    def flush(self):
+        return None
 
 
 def run_motion_conversion(
@@ -454,7 +530,7 @@ def run_motion_conversion(
     torch = None
     try:
         os.chdir(root)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(_DiscardWriter()), contextlib.redirect_stderr(_DiscardWriter()):
             import torch as torch_module
             from inference import video2pose2rot as v2
             torch = torch_module

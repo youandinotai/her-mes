@@ -34,6 +34,14 @@ function assertLocalStudioNode(lane) {
   }
 }
 
+function assertMotionStudioNode() {
+  let url;
+  try { url = new URL(BASE); } catch { /* handled below */ }
+  if (!url || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password) {
+    throw new StudioError('Motion conversion requires the literal 127.0.0.1 studio node on this machine.', 400, 'motion_local_only');
+  }
+}
+
 async function call(pathname, { method = 'GET', body, timeout = 20000, lane = 'sfw', redirect } = {}) {
   assertLocalStudioNode(lane);
   const token = readToken();
@@ -104,6 +112,7 @@ export async function convertFile({ name, mime, dataBase64, title, provenance, l
   if (license) options.license = license;
   if (Array.isArray(tags) && tags.length) options.tags = tags;
   if (mode === 'motion') {
+    assertMotionStudioNode();
     options.mode = 'motion';
     options.chunkFrames = chunkFrames;
     options.device = device;
@@ -119,6 +128,7 @@ export async function convertFile({ name, mime, dataBase64, title, provenance, l
     },
     timeout: 300000,
     lane,
+    ...(mode === 'motion' ? { redirect: 'error' } : {}),
   });
 }
 

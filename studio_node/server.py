@@ -581,6 +581,20 @@ def gpu_info():
 
 
 MOTION_LOCK = threading.Lock()
+MOTION_STATE = ".motion-jobs.json"
+MOTION_EXECUTION_TIMEOUT = 6 * 60 * 60
+MOTION_SHUTDOWN_TIMEOUT = 10
+MOTION_PROTOCOL_LINE_BYTES = 1024 * 1024
+MOTION_MANIFEST_BYTES = 8 * 1024 * 1024
+MOTION_OUTPUT_SUFFIXES = ("pose.npy", "rotation.npy", "motion.bvh", "mesh.glb", "skeleton.glb")
+MOTION_OUTPUT_KINDS = {
+    "pose.npy": ("motion_pose", "application/octet-stream"),
+    "rotation.npy": ("motion_rotation", "application/octet-stream"),
+    "motion.bvh": ("motion_bvh", "text/plain"),
+    "mesh.glb": ("motion_glb", "model/gltf-binary"),
+    "skeleton.glb": ("motion_skeleton_glb", "model/gltf-binary"),
+}
+MAX_MOTION_OUTPUT_BYTES = 4 * 1024 * 1024 * 1024
 MOTION_ERRORS = {
     "missing_checkpoints": "Motion checkpoints are not installed on this node.",
     "missing_runtime": "The local DANCE runtime is not installed on this node.",
@@ -602,6 +616,33 @@ class MotionJobError(RuntimeError):
         self.result = result
 
 
+def _stream_sha256(path):
+    digest = hashlib.sha256()
+    size = 0
+    with Path(path).open("rb") as stream:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            digest.update(chunk)
+    return size, digest.hexdigest()
+
+
+def _bounded_json(path, limit=MOTION_MANIFEST_BYTES):
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size > limit:
+        raise ValueError("JSON metadata is missing or too large")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("JSON metadata is too large")
+    value = json.loads(raw.decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("JSON metadata must be an object")
+    return value
+
+
 def _motion_python():
     configured = os.environ.get("MOCAP_PYTHON", "").strip()
     if configured:
@@ -611,15 +652,20 @@ def _motion_python():
     return str(candidate)
 
 
-def execute_motion_conversion(
-    input_path, output_dir, chunk_frames, device, dino_batch_size, progress_callback=None
-):
-    """Run DANCE out of process; discard all runtime output except safe protocol lines."""
-    python = _motion_python()
-    if not Path(python).is_file():
-        raise MotionJobError("The local motion Python environment is not installed on this node.")
-    environment = os.environ.copy()
+def _motion_environment():
+    allowed = {
+        "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
+        "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "PROGRAMFILES",
+        "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432", "PYTHONHOME", "PYTHONPATH", "PYTHONIOENCODING",
+        "LD_LIBRARY_PATH", "LIBRARY_PATH", "CPATH", "CUDA_PATH", "CUDA_VISIBLE_DEVICES",
+        "NVIDIA_VISIBLE_DEVICES", "HF_HOME", "TORCH_HOME", "TRANSFORMERS_CACHE",
+        "XDG_CACHE_HOME", "HOME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "OS",
+    }
+    environment = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     environment.update({
+        "DANCE_ROOT": os.environ.get("DANCE_ROOT", str(REPO_ROOT / ".tmp" / "DANCE")),
         "MOCAP_DINO_BATCH_SIZE": "1",
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
@@ -628,54 +674,195 @@ def execute_motion_conversion(
         "TRANSFORMERS_NO_ADVISORY_WARNINGS": "1",
         "PYTHONUNBUFFERED": "1",
     })
+    if os.environ.get("MOCAP_CHECKPOINT"):
+        environment["MOCAP_CHECKPOINT"] = os.environ["MOCAP_CHECKPOINT"]
+    return environment
+
+
+def _windows_job_for(process):
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    kernel.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+
+    class BasicLimit(ctypes.Structure):
+        _fields_ = [
+            ("perProcessTime", ctypes.c_longlong), ("perJobTime", ctypes.c_longlong),
+            ("limitFlags", ctypes.c_uint32), ("minimumWorkingSet", ctypes.c_size_t),
+            ("maximumWorkingSet", ctypes.c_size_t), ("activeProcessLimit", ctypes.c_uint32),
+            ("affinity", ctypes.c_size_t), ("priorityClass", ctypes.c_uint32),
+            ("schedulingClass", ctypes.c_uint32),
+        ]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint64) for name in (
+            "readOperationCount", "writeOperationCount", "otherOperationCount",
+            "readTransferCount", "writeTransferCount", "otherTransferCount",
+        )]
+
+    class ExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ("basic", BasicLimit), ("io", IoCounters),
+            ("processMemoryLimit", ctypes.c_size_t), ("jobMemoryLimit", ctypes.c_size_t),
+            ("peakProcessMemoryUsed", ctypes.c_size_t), ("peakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    handle = kernel.CreateJobObjectW(None, None)
+    if not handle:
+        raise OSError("Could not create an owned motion job object")
+    try:
+        limits = ExtendedLimit()
+        limits.basic.limitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise OSError("Could not configure the owned motion job object")
+        if not kernel.AssignProcessToJobObject(handle, ctypes.c_void_p(process._handle)):
+            raise OSError("Could not assign the motion process to its owned job object")
+        return handle
+    except Exception:
+        kernel.CloseHandle(handle)
+        raise
+
+
+def _close_windows_job(handle):
+    if handle is not None:
+        import ctypes
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def _stop_owned_process(process, job_handle):
+    """Stop only the process group/job created for this conversion."""
+    import signal
+
+    try:
+        if os.name == "nt" and job_handle is not None:
+            import ctypes
+            kernel = ctypes.windll.kernel32
+            kernel.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            kernel.TerminateJobObject(job_handle, 1)
+        elif os.name != "nt":
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        elif process.poll() is None:
+            process.terminate()
+        process.wait(timeout=MOTION_SHUTDOWN_TIMEOUT)
+    except Exception:
+        try:
+            if os.name == "nt" and job_handle is not None:
+                import ctypes
+                ctypes.windll.kernel32.TerminateJobObject(job_handle, 1)
+            elif os.name != "nt":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif process.poll() is None:
+                process.kill()
+            process.wait(timeout=MOTION_SHUTDOWN_TIMEOUT)
+        except Exception:
+            pass
+
+
+def execute_motion_conversion(
+    input_path, output_dir, chunk_frames, device, dino_batch_size, progress_callback=None
+):
+    """Run one bounded, owned process tree and retain only safe protocol lines."""
+    python = _motion_python()
+    if not Path(python).is_file():
+        raise MotionJobError("The local motion Python environment is not installed on this node.")
     command = [
-        python,
-        str(ROOT / "mocap.py"),
-        "--input",
-        str(input_path),
-        "--output",
-        str(output_dir),
-        "--chunk-frames",
-        str(chunk_frames),
-        "--device",
-        device,
-        "--dino-batch-size",
-        str(dino_batch_size),
+        python, str(ROOT / "mocap.py"), "--input", str(input_path),
+        "--output", str(output_dir), "--chunk-frames", str(chunk_frames),
+        "--device", device, "--dino-batch-size", str(dino_batch_size),
     ]
     process = None
-    protocol = None
+    job_handle = None
+    reader = None
+    protocol = []
     try:
+        options = {}
+        if os.name == "nt":
+            options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            options["start_new_session"] = True
         process = subprocess.Popen(
             command,
             cwd=str(REPO_ROOT),
-            env=environment,
+            env=_motion_environment(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
+            bufsize=0,
+            **options,
         )
-        for line in process.stdout:
-            if line.startswith("MOCAP_PROGRESS ") and progress_callback:
+        job_handle = _windows_job_for(process)
+
+        def consume(line):
+            if len(line) > MOTION_PROTOCOL_LINE_BYTES:
+                return
+            try:
+                text = line.decode("utf-8", "strict").rstrip("\r\n")
+            except UnicodeDecodeError:
+                return
+            if text.startswith("MOCAP_PROGRESS ") and progress_callback:
                 try:
-                    progress_callback(max(0, min(99, int(line.split()[1]))))
+                    progress_callback(max(0, min(99, int(text.split()[1]))))
                 except (ValueError, IndexError):
                     pass
-            elif line.startswith("MOCAP_RESULT "):
+            elif text.startswith("MOCAP_RESULT "):
                 try:
-                    protocol = json.loads(line[len("MOCAP_RESULT ") :])
+                    value = json.loads(text[len("MOCAP_RESULT "):])
+                    if isinstance(value, dict):
+                        protocol[:] = [value]
                 except json.JSONDecodeError:
-                    protocol = None
-        code = process.wait()
+                    pass
+
+        def read_output():
+            pending = bytearray()
+            try:
+                while True:
+                    chunk = process.stdout.read(4096)
+                    if not chunk:
+                        break
+                    pending.extend(chunk)
+                    while b"\n" in pending:
+                        line, _, remainder = pending.partition(b"\n")
+                        pending = bytearray(remainder)
+                        consume(bytes(line))
+                    if len(pending) > MOTION_PROTOCOL_LINE_BYTES:
+                        pending.clear()
+                if pending:
+                    consume(bytes(pending))
+            except (OSError, ValueError):
+                pass
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+        try:
+            code = process.wait(timeout=MOTION_EXECUTION_TIMEOUT)
+        except Exception:
+            raise MotionJobError("Motion conversion exceeded its execution time limit.") from None
+    except MotionJobError:
+        raise
     except Exception:
-        if process is not None and process.poll() is None:
-            process.terminate()
-            process.wait()
         raise MotionJobError("Motion conversion failed; partial outputs remain pending.") from None
-    result = protocol.get("result") if isinstance(protocol, dict) else None
-    if code != 0 or not isinstance(protocol, dict) or not protocol.get("ok"):
-        error_code = str(protocol.get("error", {}).get("code", "")) if isinstance(protocol, dict) else ""
+    finally:
+        if process is not None:
+            _stop_owned_process(process, job_handle)
+            if reader is not None:
+                reader.join(timeout=MOTION_SHUTDOWN_TIMEOUT)
+            if process.stdout is not None:
+                process.stdout.close()
+        _close_windows_job(job_handle)
+    result = protocol[0].get("result") if protocol else None
+    if code != 0 or not protocol or not protocol[0].get("ok"):
+        error_code = str(protocol[0].get("error", {}).get("code", "")) if protocol else ""
         message = MOTION_ERRORS.get(error_code, "Motion conversion failed; partial outputs remain pending.")
         raise MotionJobError(message, result)
     if not isinstance(result, dict):
@@ -689,60 +876,233 @@ def execute_motion_conversion(
 
 
 class JobRunner:
+    JOB_FIELDS = (
+        "id", "kind", "status", "progress", "createdAt", "startedAt", "finishedAt",
+        "error", "logs", "artifacts", "options", "lane", "motion", "releaseEligible",
+    )
+
     def __init__(self):
         self.jobs = {}
         self.queue = queue.Queue()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        recovered = self._recover()
+        if recovered:
+            with self.lock:
+                self._persist_locked()
         threading.Thread(target=self._worker, daemon=True).start()
 
-    def submit(self, kind, world, options):
-        job_id = "job-%d-%d" % (int(time.time() * 1000) % 100000000, len(self.jobs) + 1)
-        job = {
-            "id": job_id,
-            "kind": kind,
-            "status": "queued",
-            "progress": 0,
-            "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "startedAt": None,
-            "finishedAt": None,
-            "error": None,
-            "logs": [],
-            "artifacts": [],
-            "options": {
-                k: v for k, v in (options or {}).items()
-                if k in ("frames", "size", "mode", "chunkFrames", "device")
-            },
-            "lane": normalize_lane(world.get("lane") if isinstance(world, dict) else None),
+    @classmethod
+    def _snapshot(cls, job):
+        return json.loads(json.dumps({key: job.get(key) for key in cls.JOB_FIELDS if key in job}))
+
+    def _persist_locked(self):
+        records = [
+            self._snapshot(job) for job in self.jobs.values()
+            if job.get("kind") == "motion_glb"
+        ]
+        PENDING.mkdir(parents=True, exist_ok=True)
+        temporary = PENDING / ("%s.%d.%d.tmp" % (MOTION_STATE, os.getpid(), threading.get_ident()))
+        with temporary.open("w", encoding="utf-8") as stream:
+            json.dump({"version": 1, "jobs": records}, stream, separators=(",", ":"), sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(str(temporary), str(PENDING / MOTION_STATE))
+
+    @staticmethod
+    def _recovered_artifact(item, lane):
+        if not isinstance(item, dict):
+            return None
+        name = item.get("name")
+        if (
+            not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name)
+            or type(item.get("bytes")) is not int or item["bytes"] < 0
+            or not isinstance(item.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+            or type(item.get("pending")) is not bool
+            or item.get("lane") != lane
+        ):
+            return None
+        return {
+            "name": name,
+            "kind": str(item.get("kind") or "file")[:80],
+            "mime": str(item.get("mime") or "application/octet-stream")[:120],
+            "bytes": item["bytes"],
+            "url": "/files/%s" % name,
+            "pending": item["pending"],
+            "sha256": item["sha256"],
+            "lane": lane,
         }
-        if kind == "motion_glb":
-            job["motion"] = {
-                "decodedFrames": 0,
-                "processedFrames": 0,
-                "chunkFrames": 128,
-                "dinoBatchSize": 1,
-                "chunks": 0,
-                "rig": "Bear",
-                "stitched": False,
+
+    @staticmethod
+    def _artifact_matches(artifact, lane):
+        root = PENDING if artifact["pending"] else ARTIFACTS
+        path = root / artifact["name"]
+        try:
+            if _artifact_lane(root, path.name) != lane or path.stat().st_size != artifact["bytes"]:
+                return False
+            size, digest = _stream_sha256(path)
+            return size == artifact["bytes"] and digest == artifact["sha256"]
+        except OSError:
+            return False
+
+    def _complete_recovered_job(self, job):
+        motion = job.get("motion")
+        chunks = motion.get("chunks") if isinstance(motion, dict) else None
+        artifacts = job.get("artifacts")
+        if type(chunks) is not int or chunks < 1 or not isinstance(artifacts, list):
+            return False
+        expected = {
+            "%s-chunk-%03d-%s" % (job["id"], index, suffix)
+            for index in range(chunks) for suffix in MOTION_OUTPUT_SUFFIXES
+        }
+        manifest_name = "%s-motion-manifest.json" % job["id"]
+        expected.add(manifest_name)
+        if len(artifacts) != len(expected) or {item["name"] for item in artifacts} != expected:
+            return False
+        if any(not self._artifact_matches(item, job["lane"]) for item in artifacts):
+            return False
+        manifest_item = next(item for item in artifacts if item["name"] == manifest_name)
+        try:
+            root = PENDING if manifest_item["pending"] else ARTIFACTS
+            manifest = _bounded_json(root / manifest_name)
+        except (OSError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        decoded = motion.get("decodedFrames")
+        chunk_records = manifest.get("chunks")
+        if (
+            manifest.get("status") != "done" or manifest.get("human_retargeting") is not False
+            or manifest.get("decoded_frames") != decoded
+            or manifest.get("processed_frames") != decoded
+            or manifest.get("chunk_frames") != 128 or manifest.get("dino_batch_size") != 1
+            or manifest.get("rig") != "Bear" or manifest.get("stitched") is not False
+            or not isinstance(chunk_records, list) or len(chunk_records) != chunks
+        ):
+            return False
+        manifest_outputs = manifest.get("outputs")
+        if (
+            not isinstance(manifest_outputs, list)
+            or len(manifest_outputs) != 5 * chunks
+            or {item.get("name") for item in manifest_outputs if isinstance(item, dict)} != expected - {manifest_name}
+        ):
+            return False
+        for index, chunk in enumerate(chunk_records):
+            required = {
+                "%s-chunk-%03d-%s" % (job["id"], index, suffix)
+                for suffix in MOTION_OUTPUT_SUFFIXES
             }
+            if not isinstance(chunk, dict) or set(chunk.get("outputs", [])) != required:
+                return False
+        return True
+
+    def _recover(self):
+        path = PENDING / MOTION_STATE
+        try:
+            if path.stat().st_size > 32 * 1024 * 1024:
+                return False
+            state = _bounded_json(path, 32 * 1024 * 1024)
+        except (OSError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        if not isinstance(state, dict) or state.get("version") != 1 or not isinstance(state.get("jobs"), list):
+            return False
+        recovered = False
+        for record in state["jobs"]:
+            if (
+                not isinstance(record, dict) or record.get("kind") != "motion_glb"
+                or not isinstance(record.get("id"), str)
+                or not re.fullmatch(r"[0-9a-f]{32}", record["id"])
+                or record.get("lane") not in ("sfw", "nsfw")
+                or record.get("status") not in ("queued", "running", "done", "failed")
+            ):
+                continue
+            if (
+                record["id"] in self.jobs
+                or not isinstance(record.get("artifacts", []), list)
+                or not isinstance(record.get("logs", []), list)
+            ):
+                continue
+            try:
+                job = self._snapshot(record)
+            except (TypeError, ValueError):
+                continue
+            job["releaseEligible"] = False
+            job["artifacts"] = []
+            job["logs"] = [item for item in job.get("logs", []) if isinstance(item, str)][-80:]
+            if job["status"] in ("queued", "running"):
+                job.update({
+                    "status": "failed",
+                    "error": "Motion conversion was interrupted; partial outputs remain pending.",
+                    "finishedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                })
+            for item in record.get("artifacts", []):
+                artifact = self._recovered_artifact(item, job["lane"])
+                if artifact is not None and self._artifact_matches(artifact, job["lane"]):
+                    job["artifacts"].append(artifact)
+            if job["status"] == "done":
+                job["releaseEligible"] = self._complete_recovered_job(job)
+            self.jobs[job["id"]] = job
+            recovered = True
+        return recovered
+
+    def submit(self, kind, world, options):
+        lane = normalize_lane(world.get("lane") if isinstance(world, dict) else None)
+        binding = dict(world or {})
+        binding["lane"] = lane
         with self.lock:
+            job_id = uuid.uuid4().hex
+            while job_id in self.jobs:
+                job_id = uuid.uuid4().hex
+            job = {
+                "id": job_id,
+                "kind": kind,
+                "status": "queued",
+                "progress": 0,
+                "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "startedAt": None,
+                "finishedAt": None,
+                "error": None,
+                "logs": [],
+                "artifacts": [],
+                "options": {
+                    k: v for k, v in (options or {}).items()
+                    if k in ("frames", "size", "mode", "chunkFrames", "device")
+                },
+                "lane": lane,
+            }
+            if kind == "motion_glb":
+                job["releaseEligible"] = False
+                job["motion"] = {
+                    "decodedFrames": 0,
+                    "processedFrames": 0,
+                    "chunkFrames": 128,
+                    "dinoBatchSize": 1,
+                    "chunks": 0,
+                    "rig": "Bear",
+                    "stitched": False,
+                }
             self.jobs[job_id] = job
-        self.queue.put((job_id, world or {}, options or {}))
+            if kind == "motion_glb":
+                self._persist_locked()
+        self.queue.put((job, binding, dict(options or {})))
         return job
 
     def get(self, job_id, lane=None):
-        job = self.jobs.get(job_id)
-        if job is not None and lane is not None and job.get("lane", "sfw") != normalize_lane(lane):
-            return None
-        return job
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is not None and lane is not None and job.get("lane", "sfw") != normalize_lane(lane):
+                return None
+            return job
 
     def recent(self, limit=30, lane=None):
-        items = [job for job in self.jobs.values() if lane is None or job.get("lane", "sfw") == normalize_lane(lane)]
-        items = sorted(items, key=lambda j: j["createdAt"], reverse=True)
-        return items[:limit]
+        with self.lock:
+            items = [job for job in self.jobs.values() if lane is None or job.get("lane", "sfw") == normalize_lane(lane)]
+            items = sorted(items, key=lambda j: j["createdAt"], reverse=True)
+            return items[:limit]
 
     def _update(self, job, **fields):
         with self.lock:
             job.update(fields)
+            if job.get("kind") == "motion_glb":
+                self._persist_locked()
 
     def _log(self, job, message):
         with self.lock:
@@ -753,33 +1113,63 @@ class JobRunner:
         selected = set(names)
         with self.lock:
             for job in self.jobs.values():
+                changed = False
                 for artifact in job.get("artifacts", []):
                     if artifact.get("name") in selected:
                         artifact["pending"] = False
+                        changed = True
+                if changed and job.get("kind") == "motion_glb":
+                    job["releaseEligible"] = bool(
+                        job.get("status") == "done"
+                        and any(artifact.get("pending") for artifact in job.get("artifacts", []))
+                    )
+            self._persist_locked()
+
+    def _assert_motion_binding(self, job, world):
+        with self.lock:
+            if (
+                self.jobs.get(job.get("id")) is not job
+                or job.get("kind") != "motion_glb"
+                or job.get("lane") != normalize_lane(world.get("lane"))
+            ):
+                raise RuntimeError("Motion job identity or lane binding changed before execution.")
+        workspace = Path(world["workspace"]).resolve()
+        if workspace.parent != MOTION_WORK.resolve() or workspace.name != Path(world["workspace"]).name:
+            raise RuntimeError("Motion job workspace binding is invalid.")
 
     def _worker(self):
         while True:
-            job_id, world, options = self.queue.get()
-            job = self.jobs[job_id]
-            self._update(job, status="running", startedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-            self._log(job, "started %s" % job["kind"])
+            job, world, options = self.queue.get()
             try:
+                if job["kind"] == "motion_glb":
+                    self._assert_motion_binding(job, world)
+                self._update(job, status="running", startedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                self._log(job, "started %s" % job["kind"])
                 self._run(job, world, options)
                 self._update(
                     job,
                     status="done",
                     progress=100,
+                    releaseEligible=True if job["kind"] == "motion_glb" else job.get("releaseEligible"),
+                    error=None,
                     finishedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 )
                 self._log(job, "done")
             except Exception as error:  # noqa: BLE001 - job errors go to the UI
-                self._update(
-                    job,
-                    status="failed",
-                    error=str(error),
-                    finishedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                )
-                self._log(job, "failed: %s" % error)
+                message = str(error)
+                if job["kind"] == "motion_glb" and not isinstance(error, (MotionJobError, RuntimeError)):
+                    message = "Motion conversion failed; partial outputs remain pending."
+                try:
+                    self._update(
+                        job,
+                        status="failed",
+                        releaseEligible=False if job["kind"] == "motion_glb" else job.get("releaseEligible"),
+                        error=message,
+                        finishedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    )
+                except OSError:
+                    job.update({"status": "failed", "releaseEligible": False, "error": message})
+                self._log(job, "failed: %s" % message)
                 if os.environ.get("STUDIO_DEBUG"):
                     traceback.print_exc()
 
@@ -800,57 +1190,129 @@ class JobRunner:
             job["artifacts"].append(entry)
         return entry
 
+    @staticmethod
+    def _required_result_outputs(result):
+        chunks = result.get("chunks")
+        outputs = result.get("outputs")
+        if not isinstance(chunks, list) or not isinstance(outputs, list):
+            raise RuntimeError("Motion output reconciliation failed; partial outputs remain pending.")
+        expected = set()
+        for index, chunk in enumerate(chunks):
+            required = {"chunk-%03d-%s" % (index, suffix) for suffix in MOTION_OUTPUT_SUFFIXES}
+            names = chunk.get("outputs") if isinstance(chunk, dict) else None
+            if not isinstance(names, list) or len(names) != 5 or set(names) != required:
+                raise RuntimeError("Motion output reconciliation failed; partial outputs remain pending.")
+            expected.update(required)
+        names = [item.get("name") for item in outputs if isinstance(item, dict)]
+        if len(names) != len(outputs) or len(names) != len(expected) or set(names) != expected:
+            raise RuntimeError("Motion output reconciliation failed; partial outputs remain pending.")
+        return expected
+
     def _store_motion_outputs(self, job, output_dir, result):
         if result is None:
             try:
-                result = json.loads((output_dir / "motion-manifest.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError, TypeError):
+                result = _bounded_json(output_dir / "motion-manifest.json")
+            except (OSError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
                 return
         if not isinstance(result, dict):
             return
-        artifacts = []
-        for output in result.get("outputs", []):
+        complete = result.get("status") == "done"
+        if complete:
+            self._required_result_outputs(result)
+        listed = result.get("outputs", [])
+        if not isinstance(listed, list):
+            raise RuntimeError("Motion returned invalid output metadata.")
+        sources = {}
+        descriptors = []
+        for output in listed:
             if not isinstance(output, dict):
-                continue
+                raise RuntimeError("Motion returned invalid output metadata.")
             name = output.get("name")
-            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
-                raise RuntimeError("Motion returned an invalid artifact name.")
+            match = re.fullmatch(r"chunk-(\d{3})-(pose\.npy|rotation\.npy|motion\.bvh|mesh\.glb|skeleton\.glb)", name or "")
+            if not match or name in sources:
+                raise RuntimeError("Motion returned an invalid or duplicate artifact name.")
+            suffix = name[len(match.group(0)) - len(match.group(2)):]
+            expected_kind, expected_mime = MOTION_OUTPUT_KINDS[match.group(2)]
+            if output.get("kind") != expected_kind or output.get("mime") != expected_mime:
+                raise RuntimeError("Motion returned inconsistent artifact metadata.")
             source = output_dir / name
-            if not source.is_file():
-                raise RuntimeError("Motion output storage is incomplete.")
-            artifacts.append({
-                "name": name,
-                "bytes": source.read_bytes(),
-                "kind": output.get("kind", "file"),
-                "mime": output.get("mime", "application/octet-stream"),
+            if not source.is_file() or source.stat().st_size > MAX_MOTION_OUTPUT_BYTES:
+                raise RuntimeError("Motion output storage is incomplete or exceeds its limit.")
+            sources[name] = source
+            descriptors.append({
+                "name": name, "bytes": b"", "kind": expected_kind, "mime": expected_mime,
             })
         manifest_path = output_dir / "motion-manifest.json"
-        if manifest_path.is_file():
-            artifacts.append({
-                "name": "motion-manifest.json",
-                "bytes": manifest_path.read_bytes(),
-                "kind": "motion_manifest",
-                "mime": "application/json",
-            })
-        if not artifacts:
+        if not manifest_path.is_file() or manifest_path.stat().st_size > MOTION_MANIFEST_BYTES:
+            if descriptors or complete:
+                raise RuntimeError("Motion output manifest is missing or too large.")
             return
+        with manifest_path.open("rb") as stream:
+            manifest_bytes = stream.read(MOTION_MANIFEST_BYTES + 1)
+        if len(manifest_bytes) > MOTION_MANIFEST_BYTES:
+            raise RuntimeError("Motion output manifest is too large.")
+        descriptors.append({
+            "name": "motion-manifest.json", "bytes": manifest_bytes,
+            "kind": "motion_manifest", "mime": "application/json",
+        })
+        finalized = converter.finalize_output_names(descriptors, job["id"])
         PENDING.mkdir(parents=True, exist_ok=True)
-        for output in converter.finalize_output_names(artifacts, job["id"]):
-            target = PENDING / output["name"]
-            with target.open("xb") as handle:
-                handle.write(output["bytes"])
-            _remember_lane(PENDING, output["name"], job.get("lane"))
-            entry = {
-                "name": output["name"],
-                "kind": output.get("kind", "file"),
-                "mime": output.get("mime", "application/octet-stream"),
-                "bytes": len(output["bytes"]),
-                "url": "/files/%s" % output["name"],
-                "pending": True,
-                "sha256": hashlib.sha256(output["bytes"]).hexdigest(),
-            }
+        staged = []
+        entries = []
+        try:
+            for output in finalized:
+                final_name = output["name"]
+                target = PENDING / final_name
+                if target.exists():
+                    raise RuntimeError("A pending motion artifact already exists.")
+                temporary = PENDING / (".%s.%s.tmp" % (final_name, uuid.uuid4().hex))
+                digest = hashlib.sha256()
+                size = 0
+                with temporary.open("xb") as destination:
+                    if output["kind"] == "motion_manifest":
+                        destination.write(output["bytes"])
+                        digest.update(output["bytes"])
+                        size = len(output["bytes"])
+                    else:
+                        original_name = final_name[len(job["id"]) + 1:]
+                        with sources[original_name].open("rb") as source:
+                            while True:
+                                chunk = source.read(1024 * 1024)
+                                if not chunk:
+                                    break
+                                size += len(chunk)
+                                if size > MAX_MOTION_OUTPUT_BYTES:
+                                    raise RuntimeError("Motion output exceeds its storage limit.")
+                                digest.update(chunk)
+                                destination.write(chunk)
+                    destination.flush()
+                    os.fsync(destination.fileno())
+                staged.append((temporary, target))
+                entries.append({
+                    "name": final_name,
+                    "kind": output["kind"],
+                    "mime": output["mime"],
+                    "bytes": size,
+                    "url": "/files/%s" % final_name,
+                    "pending": True,
+                    "sha256": digest.hexdigest(),
+                    "lane": normalize_lane(job.get("lane")),
+                })
+            for temporary, target in staged:
+                os.replace(str(temporary), str(target))
+            for entry in entries:
+                _remember_lane(PENDING, entry["name"], entry["lane"])
             with self.lock:
-                job["artifacts"].append(entry)
+                job["artifacts"].extend(entries)
+                if job.get("kind") == "motion_glb":
+                    self._persist_locked()
+        except Exception:
+            for temporary, _target in staged:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
 
     def _validate_motion_result(self, job, result):
         if not isinstance(result, dict):
@@ -871,6 +1333,8 @@ class JobRunner:
             or sum(chunk.get("frames", 0) for chunk in chunks if isinstance(chunk, dict)) != decoded
         ):
             raise RuntimeError("Motion output did not account for every decoded frame.")
+        self._required_result_outputs(result)
+        outputs = {item["name"]: item for item in result["outputs"]}
         required = ("pose.npy", "rotation.npy", "motion.bvh", "mesh.glb", "skeleton.glb")
         expected_start = 0
         for index, chunk in enumerate(chunks):
@@ -885,6 +1349,11 @@ class JobRunner:
                 or any(not any(name.endswith(suffix) for name in names) for suffix in required)
             ):
                 raise RuntimeError("Motion chunk validation failed; partial outputs remain pending.")
+            for suffix in required:
+                item = outputs["chunk-%03d-%s" % (index, suffix)]
+                kind, mime = MOTION_OUTPUT_KINDS[suffix]
+                if item.get("kind") != kind or item.get("mime") != mime:
+                    raise RuntimeError("Motion artifact metadata is inconsistent.")
             expected_start += chunk["frames"]
         self._update(job, motion={
             "decodedFrames": decoded,
@@ -920,13 +1389,15 @@ class JobRunner:
                 failure = str(error)
             except Exception:
                 failure = "Motion conversion failed; partial outputs remain pending."
+            if failure is None:
+                self._validate_motion_result(job, result)
+            self._assert_motion_binding(job, world)
             try:
                 self._store_motion_outputs(job, output_dir, result)
             except Exception:
                 raise RuntimeError("Motion outputs could not be stored; no artifacts were released.") from None
             if failure:
                 raise RuntimeError(failure)
-            self._validate_motion_result(job, result)
 
     def _run(self, job, world, options):
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -1187,21 +1658,38 @@ class Handler(BaseHTTPRequestHandler):
     def _release(self):
         body = self._body()
         names = body.get("names")
-        lane = normalize_lane(body.get("lane"))
+        lane = normalize_lane(body.get("lane", self.headers.get("x-studio-lane")))
         if not isinstance(names, list) or not names or len(names) > 100 or any(not isinstance(name, str) for name in names):
             return self._error(400, "Send the pending artifact names to release.")
         if len(set(names)) != len(names):
             return self._error(400, "Duplicate artifact names are not allowed.")
         selected = set(names)
         with JOBS.lock:
-            incomplete_motion = any(
-                job.get("kind") == "motion_glb"
-                and job.get("status") != "done"
-                and any(artifact.get("name") in selected for artifact in job.get("artifacts", []))
+            motion_artifacts = {
+                artifact.get("name"): (job, artifact)
                 for job in JOBS.jobs.values()
-            )
-        if incomplete_motion:
-            return self._error(409, "Motion artifacts cannot be released until the job has successfully completed.")
+                if job.get("kind") == "motion_glb"
+                for artifact in job.get("artifacts", [])
+            }
+            for name in selected:
+                owned = motion_artifacts.get(name)
+                looks_like_motion = bool(re.search(
+                    r"(?:^|-)(?:chunk-\d{3}-(?:pose\.npy|rotation\.npy|motion\.bvh|mesh\.glb|skeleton\.glb)|motion-manifest\.json)$",
+                    name,
+                )) or name.startswith("motion-")
+                if owned is None:
+                    if looks_like_motion:
+                        return self._error(409, "Motion artifact release eligibility could not be verified.")
+                    continue
+                job, artifact = owned
+                if (
+                    job.get("status") != "done"
+                    or job.get("releaseEligible") is not True
+                    or normalize_lane(job.get("lane")) != lane
+                    or normalize_lane(artifact.get("lane", job.get("lane"))) != lane
+                    or artifact.get("pending") is not True
+                ):
+                    return self._error(409, "Motion artifacts cannot be released until the job has successfully completed.")
         with LANE_LOCK:
             pending_lanes = _read_lanes(PENDING)
             released_lanes = _read_lanes(ARTIFACTS)

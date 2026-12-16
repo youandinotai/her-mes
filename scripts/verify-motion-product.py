@@ -11,7 +11,6 @@ import re
 import secrets
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import time
@@ -188,35 +187,14 @@ def wait_for_node(process, app_port, cookie):
     raise VerificationError("The isolated studio node did not become ready.")
 
 
-def read_glb(path):
+def read_glb(path, *, require_mesh):
     try:
-        raw = path.read_bytes()
-        require(len(raw) >= 20 and raw[:4] == b"glTF", "A motion GLB has an invalid header.")
-        version, declared = struct.unpack_from("<II", raw, 4)
-        json_length, json_type = struct.unpack_from("<II", raw, 12)
-        require(version == 2 and declared == len(raw) and json_type == 0x4E4F534A,
-                "A motion GLB has an invalid container.")
-        document = json.loads(raw[20:20 + json_length].decode("utf-8"))
-    except VerificationError:
-        raise
+        sys.path.insert(0, str(ROOT / "studio_node"))
+        from glb_validation import validate_glb
+        document = validate_glb(path, require_mesh=require_mesh)
     except Exception:
-        raise VerificationError("A motion GLB could not be parsed.") from None
-    require(isinstance(document, dict), "A motion GLB has an invalid document.")
-    animations = document.get("animations")
-    require(isinstance(animations, list) and animations, "A motion GLB has no animation.")
-    for animation in animations:
-        channels = animation.get("channels") if isinstance(animation, dict) else None
-        samplers = animation.get("samplers") if isinstance(animation, dict) else None
-        require(isinstance(channels, list) and channels and isinstance(samplers, list) and samplers,
-                "A motion GLB animation is incomplete.")
-        for channel in channels:
-            require(isinstance(channel, dict) and isinstance(channel.get("sampler"), int)
-                    and 0 <= channel["sampler"] < len(samplers)
-                    and isinstance(channel.get("target"), dict)
-                    and isinstance(channel["target"].get("node"), int)
-                    and 0 <= channel["target"]["node"] < len(document.get("nodes", [])),
-                    "A motion GLB animation has invalid channel references.")
-    return document, len(animations)
+        raise VerificationError("A motion GLB failed structural validation.") from None
+    return document, len(document["animations"])
 
 
 def chunk_artifact(chunk, by_name, kind, suffix):
@@ -325,8 +303,8 @@ def validate_outputs(job, pending, source_info):
         require(bvh.strip() and "HIERARCHY" in bvh and "MOTION" in bvh and match
                 and int(match.group(1)) == frames and frame_time_index is not None and valid_motion,
                 "A motion BVH is empty or has incomplete frames.")
-        mesh, mesh_animations = read_glb(pending / mesh_item["name"])
-        skeleton, skeleton_animations = read_glb(pending / skeleton_item["name"])
+        mesh, mesh_animations = read_glb(pending / mesh_item["name"], require_mesh=True)
+        skeleton, skeleton_animations = read_glb(pending / skeleton_item["name"], require_mesh=False)
         require(mesh.get("meshes") and mesh.get("skins"), "The Bear mesh GLB is not skinned.")
         require(skeleton.get("nodes"), "The Bear skeleton GLB has no skeleton nodes.")
         summaries.append({

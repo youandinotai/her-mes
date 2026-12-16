@@ -1,0 +1,12 @@
+{
+  "supportedRevision": "c99fb22c2f6001958c73c197065322b98ca0b93b",
+  "wrapper": "dance_compat.py",
+  "wrapperSha256": "bcc25c0f135390adec9309cd7eb603c28f4996e3baf7e13201a7020b1f8f2d72",
+  "capabilities": [
+    "inference.video2pose2rot.DinoPipe",
+    "inference.video2pose2rot.inference",
+    "inference.video2pose2rot.build_inference_batch",
+    "utils.common.extract_and_compare_image_features_with_rmbg"
+  ],
+  "notes": "The committed wrappers support clean upstream inference and the optional image_embed_np patch. DINO preprocessing and encoding are always executed one image at a time. DANCE, checkpoints, and local setup remain ignored."
+}
