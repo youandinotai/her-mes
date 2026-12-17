@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+import re
 
 MAX_BVH_BYTES = 256 * 1024 * 1024
 MAX_BVH_LINE_BYTES = 1024 * 1024
@@ -13,6 +14,11 @@ _CHANNEL_NAMES = {
     "Xposition", "Yposition", "Zposition",
     "Xrotation", "Yrotation", "Zrotation",
 }
+_INTEGER = re.compile(r"[+-]?[0-9]+", re.ASCII)
+_DECIMAL = re.compile(
+    r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",
+    re.ASCII,
+)
 
 
 class BvhValidationError(ValueError):
@@ -75,13 +81,36 @@ def _finite_values(line, count, label):
     parts = line.split()
     if len(parts) != count:
         raise BvhValidationError("invalid %s width" % label)
+    if any(_DECIMAL.fullmatch(part) is None for part in parts):
+        raise BvhValidationError("invalid %s number" % label)
     try:
         values = [float(part) for part in parts]
-    except ValueError as error:
+    except (ValueError, OverflowError) as error:
         raise BvhValidationError("invalid %s number" % label) from error
     if any(not math.isfinite(value) for value in values):
         raise BvhValidationError("non-finite %s value" % label)
     return values
+
+
+def _integer_value(text, label):
+    if _INTEGER.fullmatch(text) is None:
+        raise BvhValidationError("invalid %s" % label)
+    try:
+        return int(text)
+    except (ValueError, OverflowError) as error:
+        raise BvhValidationError("invalid %s" % label) from error
+
+
+def _decimal_value(text, label):
+    if _DECIMAL.fullmatch(text) is None:
+        raise BvhValidationError("invalid %s" % label)
+    try:
+        value = float(text)
+    except (ValueError, OverflowError) as error:
+        raise BvhValidationError("invalid %s" % label) from error
+    if not math.isfinite(value):
+        raise BvhValidationError("non-finite %s" % label)
+    return value
 
 
 def _parse_offset(reader):
@@ -114,10 +143,7 @@ def _parse_node(reader, header, state, depth):
         raise BvhValidationError("missing BVH channels")
     if len(channel_parts) < 2:
         raise BvhValidationError("invalid BVH channel declaration")
-    try:
-        count = int(channel_parts[1])
-    except ValueError as error:
-        raise BvhValidationError("invalid BVH channel count") from error
+    count = _integer_value(channel_parts[1], "BVH channel count")
     names = channel_parts[2:]
     if (
         count != len(names) or count not in ((6,) if is_root else (3,))
@@ -165,10 +191,7 @@ def validate_bvh(path, *, expected_frames=None, max_bytes=MAX_BVH_BYTES):
         frames_line = reader.next()
         if frames_line is None or not frames_line.startswith("Frames:"):
             raise BvhValidationError("missing BVH frame count")
-        try:
-            frames = int(frames_line[7:].strip())
-        except ValueError as error:
-            raise BvhValidationError("invalid BVH frame count") from error
+        frames = _integer_value(frames_line[7:].strip(), "BVH frame count")
         if frames < 1 or frames > MAX_BVH_FRAMES:
             raise BvhValidationError("invalid BVH frame count")
         if expected_frames is not None and frames != expected_frames:
@@ -176,11 +199,8 @@ def validate_bvh(path, *, expected_frames=None, max_bytes=MAX_BVH_BYTES):
         time_line = reader.next()
         if time_line is None or not time_line.startswith("Frame Time:"):
             raise BvhValidationError("missing BVH frame time")
-        try:
-            frame_time = float(time_line[11:].strip())
-        except ValueError as error:
-            raise BvhValidationError("invalid BVH frame time") from error
-        if not math.isfinite(frame_time) or frame_time <= 0:
+        frame_time = _decimal_value(time_line[11:].strip(), "BVH frame time")
+        if frame_time <= 0:
             raise BvhValidationError("BVH frame time must be finite and positive")
         for _index in range(frames):
             line = reader.next()

@@ -461,6 +461,151 @@ class MotionServerTests(unittest.TestCase):
                 self.assertEqual(len(released["released"]), 5 * chunks + 1)
                 self.assertTrue(all((server.ARTIFACTS / name).is_file() for name in names))
 
+    def test_legacy_motion_release_reconciles_the_complete_job(self):
+        response = self.convert()[1]
+        job = self.wait_job(response["id"])
+        with server.JOBS.lock:
+            stored = server.JOBS.jobs[response["id"]]
+            removed = stored["artifacts"].pop(0)
+            remaining = [artifact["name"] for artifact in stored["artifacts"]]
+        status, body = self.request("POST", "/jobs/%s/release" % response["id"], {"lane": "nsfw"})
+        self.assertEqual(status, 409, body)
+        status, body = self.request("POST", "/release", {"names": remaining, "lane": "nsfw"})
+        self.assertEqual(status, 409, body)
+        self.assertTrue((server.PENDING / removed["name"]).is_file())
+        self.assertFalse(any((server.ARTIFACTS / name).exists() for name in [removed["name"], *remaining]))
+
+    def test_partial_or_retargeted_live_results_fail_closed_on_every_release_route(self):
+        original = server.execute_motion_conversion
+        for field, value in (("status", "partial"), ("human_retargeting", True)):
+            with self.subTest(field=field):
+                def invalid_result(input_path, output_dir, *args):
+                    result = original(input_path, output_dir, *args)
+                    result[field] = value
+                    (output_dir / "motion-manifest.json").write_text(json.dumps(result), encoding="utf-8")
+                    return result
+
+                server.execute_motion_conversion = invalid_result
+                try:
+                    response = self.convert()[1]
+                    job = self.wait_job(response["id"], expected="failed")
+                finally:
+                    server.execute_motion_conversion = original
+                self.assertFalse(job["releaseEligible"])
+                names = ["%s-%s" % (response["id"], name) for name, _, _ in OUTPUTS]
+                names.append("%s-motion-manifest.json" % response["id"])
+                status, _ = self.request("POST", "/jobs/%s/release" % response["id"], {"lane": "nsfw"})
+                self.assertEqual(status, 409)
+                status, _ = self.request("POST", "/release", {"names": names, "lane": "nsfw"})
+                self.assertEqual(status, 409)
+                self.assertFalse(any((server.ARTIFACTS / name).exists() for name in names))
+
+    def test_deep_recovery_record_is_rejected_without_losing_valid_jobs(self):
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        valid_id = "a" * 32
+        deep_id = "b" * 32
+        valid = json.dumps({
+            "id": valid_id, "kind": "motion_glb", "status": "failed", "lane": "nsfw",
+            "createdAt": "2026-01-01T00:00:00Z", "artifacts": [], "logs": [],
+        })
+        deep = (
+            '{"id":"' + deep_id + '","kind":"motion_glb","status":"failed","lane":"nsfw",'
+            '"createdAt":"2026-01-01T00:00:00Z","artifacts":[],"logs":[],"nested":'
+            + "[" * 10000 + "0" + "]" * 10000 + "}"
+        )
+        (server.PENDING / server.MOTION_STATE).write_text(
+            '{"version":1,"jobs":[' + valid + "," + deep + "]}", encoding="utf-8"
+        )
+        runner = server.JobRunner()
+        self.assertIn(valid_id, runner.jobs)
+        self.assertNotIn(deep_id, runner.jobs)
+        self.assertEqual([job["id"] for job in runner.recent()], [valid_id])
+
+    def test_recovery_defaults_invalid_created_at_and_jobs_listing_stays_available(self):
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        records = []
+        for index, created in enumerate((None, {"invalid": True}, "2026-01-01T00:00:00Z")):
+            record = {
+                "id": "%032x" % (index + 1), "kind": "motion_glb", "status": "failed",
+                "lane": "nsfw", "artifacts": [], "logs": [],
+            }
+            if created is not None:
+                record["createdAt"] = created
+            records.append(record)
+        (server.PENDING / server.MOTION_STATE).write_text(
+            json.dumps({"version": 1, "jobs": records}), encoding="utf-8"
+        )
+        server.JOBS = server.JobRunner()
+        status, payload = self.request("GET", "/jobs")
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(len(payload["jobs"]), 3)
+        self.assertTrue(all(isinstance(job.get("createdAt"), str) for job in payload["jobs"]))
+
+    def test_finalized_motion_files_roll_back_when_a_later_rename_fails(self):
+        output_dir = server.MOTION_WORK / "rename-rollback"
+        output_dir.mkdir(parents=True)
+        job = {"id": "1" * 32, "lane": "nsfw", "artifacts": []}
+        manifest = {"status": "failed", "outputs": []}
+        for name, kind, mime in OUTPUTS:
+            (output_dir / name).write_bytes(("synthetic-" + name).encode("ascii"))
+            manifest["outputs"].append({"name": name, "kind": kind, "mime": mime})
+        (output_dir / "motion-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        unknown = server.PENDING / "unknown-sentinel"
+        unknown.write_bytes(b"do-not-delete")
+        final_names = {"%s-%s" % (job["id"], name) for name, _, _ in OUTPUTS}
+        final_names.add("%s-motion-manifest.json" % job["id"])
+        original_replace = server.os.replace
+        final_renames = []
+
+        def fail_second_rename(source, target):
+            if Path(target).name in final_names:
+                final_renames.append(Path(target).name)
+                if len(final_renames) == 2:
+                    raise OSError("synthetic second rename failure")
+            return original_replace(source, target)
+
+        with mock.patch.object(server.os, "replace", side_effect=fail_second_rename):
+            with self.assertRaises(OSError):
+                server.JOBS._store_motion_outputs(job, output_dir, manifest)
+        self.assertEqual(job["artifacts"], [])
+        self.assertFalse(any((server.PENDING / name).exists() for name in final_names))
+        self.assertEqual(unknown.read_bytes(), b"do-not-delete")
+        self.assertEqual(list(server.PENDING.glob("*.tmp")), [])
+
+    def test_finalized_motion_files_and_lanes_roll_back_when_lane_write_fails(self):
+        output_dir = server.MOTION_WORK / "lane-rollback"
+        output_dir.mkdir(parents=True)
+        job = {"id": "2" * 32, "lane": "nsfw", "artifacts": []}
+        manifest = {"status": "failed", "outputs": []}
+        for name, kind, mime in OUTPUTS:
+            (output_dir / name).write_bytes(("synthetic-" + name).encode("ascii"))
+            manifest["outputs"].append({"name": name, "kind": kind, "mime": mime})
+        (output_dir / "motion-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        unknown = server.PENDING / "unknown-sentinel"
+        unknown.write_bytes(b"do-not-delete")
+        server._remember_lane(server.PENDING, unknown.name, "nsfw")
+        original_remember = server._remember_lane
+        calls = []
+
+        def fail_second_lane(root, name, lane):
+            calls.append(name)
+            if len(calls) == 2:
+                raise OSError("synthetic lane write failure")
+            return original_remember(root, name, lane)
+
+        with mock.patch.object(server, "_remember_lane", side_effect=fail_second_lane):
+            with self.assertRaises(OSError):
+                server.JOBS._store_motion_outputs(job, output_dir, manifest)
+        final_names = {"%s-%s" % (job["id"], name) for name, _, _ in OUTPUTS}
+        final_names.add("%s-motion-manifest.json" % job["id"])
+        self.assertEqual(job["artifacts"], [])
+        self.assertFalse(any((server.PENDING / name).exists() for name in final_names))
+        self.assertTrue(all(server._artifact_lane(server.PENDING, name) is None for name in final_names))
+        self.assertEqual(unknown.read_bytes(), b"do-not-delete")
+        self.assertEqual(server._artifact_lane(server.PENDING, unknown.name), "nsfw")
+
     def test_motion_result_rejects_more_than_maximum_decoded_frames(self):
         decoded = 4097
         chunks = []

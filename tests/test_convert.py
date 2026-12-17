@@ -193,6 +193,79 @@ def test_non_finite_arrays_fail_before_success(tmp_path):
         mocap.validate_chunk(save_dir, 2, tmp_path / "final", 0, 0)
 
 
+def test_excessive_npy_trailing_shape_is_rejected_before_mapping_or_finiteness(tmp_path):
+    save_dir = tmp_path / "raw"
+    write_chunk(save_dir, frames=2)
+    with (save_dir / "Bear_pose_pred.npy").open("wb") as stream:
+        np.lib.format.write_array_header_1_0(stream, {
+            "descr": "<f4", "fortran_order": False, "shape": (2, 100000, 100000),
+        })
+    with mock.patch.object(np, "load", wraps=np.load) as loader, \
+                mock.patch.object(np, "isfinite", wraps=np.isfinite) as finite:
+        with pytest.raises(mocap.MotionConversionError, match="shape|resource|limit"):
+            mocap.validate_chunk(save_dir, 2, tmp_path / "final", 0, 0)
+    loader.assert_not_called()
+    finite.assert_not_called()
+
+
+def test_npy_finiteness_uses_flat_fixed_size_blocks(tmp_path):
+    save_dir = tmp_path / "raw"
+    write_chunk(save_dir, frames=2)
+    with mock.patch.object(np, "isfinite", wraps=np.isfinite) as finite:
+        mocap.validate_chunk(save_dir, 2, tmp_path / "final", 0, 0)
+    assert finite.call_count > 0
+    for call in finite.call_args_list:
+        values = call.args[0]
+        assert values.ndim == 1
+        assert values.size <= 65536
+
+
+def test_motion_output_copy_aborts_mid_stream_at_aggregate_budget(tmp_path, monkeypatch):
+    source = tmp_path / "source.bin"
+    destination = tmp_path / "destination.bin"
+    source.write_bytes(b"0123456789abcdef")
+    original_stat = Path.stat
+    original_open = Path.open
+    reads = []
+
+    class TrackingStream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def read(self, *args):
+            data = self.stream.read(*args)
+            reads.append(len(data))
+            return data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+    def underreported_stat(path, *args, **kwargs):
+        if path == source:
+            return SimpleNamespace(st_size=8, st_mode=original_stat(path).st_mode)
+        return original_stat(path, *args, **kwargs)
+
+    def tracking_open(path, mode="r", *args, **kwargs):
+        stream = original_open(path, mode, *args, **kwargs)
+        if path == source and mode == "rb":
+            return TrackingStream(stream)
+        return stream
+
+    monkeypatch.setattr(mocap, "MOTION_COPY_BLOCK_BYTES", 4, raising=False)
+    monkeypatch.setattr(mocap, "MAX_MOTION_JOB_BYTES", 8, raising=False)
+    monkeypatch.setattr(mocap, "MAX_MOTION_OUTPUT_BYTES", 1024, raising=False)
+    monkeypatch.setattr(Path, "stat", underreported_stat)
+    monkeypatch.setattr(Path, "open", tracking_open)
+    with pytest.raises(mocap.MotionConversionError, match="aggregate|budget|storage"):
+        mocap._copy_motion_output(source, destination, {"bytes": 0})
+    assert sum(reads) == 12
+    assert not destination.exists()
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
 def test_animated_mesh_and_skeleton_glbs_are_required(tmp_path):
     save_dir = tmp_path / "raw"
     write_chunk(save_dir, frames=2, animated=False)
@@ -321,6 +394,37 @@ def test_bvh_requires_strict_hierarchy_channels_timing_and_row_widths(tmp_path, 
     (save_dir / "Bear_rot6d_pred.bvh").write_text(content, encoding="utf-8")
     with pytest.raises(mocap.MotionConversionError, match="invalid|incomplete|BVH"):
         mocap.validate_chunk(save_dir, 2, tmp_path / "final", 0, 0)
+
+
+@pytest.mark.parametrize("mutation", ["motion", "frame_time", "channels", "nan", "infinity"])
+def test_bvh_rejects_non_ascii_numeric_grammar(tmp_path, mutation):
+    save_dir = tmp_path / "raw"
+    write_chunk(save_dir, frames=2)
+    content = valid_bvh(2)
+    if mutation == "motion":
+        content = content.replace("0 0 0 0 0 0 0 0 0\n", "1_0 0 0 0 0 0 0 0 0\n", 1)
+    elif mutation == "frame_time":
+        content = content.replace("Frame Time: 0.066667", "Frame Time: 0.0_66667")
+    elif mutation == "channels":
+        content = content.replace("CHANNELS 6", "CHANNELS 0_6", 1)
+    elif mutation == "nan":
+        content = content.replace("0 0 0 0 0 0 0 0 0\n", "NaN 0 0 0 0 0 0 0 0\n", 1)
+    else:
+        content = content.replace("0 0 0 0 0 0 0 0 0\n", "inf 0 0 0 0 0 0 0 0\n", 1)
+    (save_dir / "Bear_rot6d_pred.bvh").write_text(content, encoding="utf-8")
+    with pytest.raises(mocap.MotionConversionError, match="invalid|BVH|numeric"):
+        mocap.validate_chunk(save_dir, 2, tmp_path / "final", 0, 0)
+
+
+def test_bvh_accepts_ascii_exponent_notation(tmp_path):
+    from bvh_validation import validate_bvh
+
+    path = tmp_path / "exponent.bvh"
+    content = valid_bvh(2).replace("Frame Time: 0.066667", "Frame Time: 6.6667e-2")
+    content = content.replace("OFFSET 0 1 0", "OFFSET 0e0 1e0 0e0")
+    content = content.replace("0 0 0 0 0 0 0 0 0\n", "1e0 0 0 0 0 0 0 0 0\n", 1)
+    path.write_text(content, encoding="utf-8")
+    assert validate_bvh(path, expected_frames=2)["frames"] == 2
 
 
 def test_bvh_validation_streams_and_returns_structural_metadata(tmp_path):

@@ -7,6 +7,7 @@ import gc
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -26,6 +27,15 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_DECODED_FRAMES = 4096
 MAX_DECODED_PIXELS = 1_000_000_000
 MAX_DECODED_BYTES = 4 * 1024 * 1024 * 1024
+MAX_NPY_HEADER_BYTES = 64 * 1024
+MAX_NPY_DIMENSIONS = 8
+MAX_NPY_TRAILING_ELEMENTS = 1_000_000
+MAX_NPY_ELEMENTS = 100_000_000
+MAX_NPY_BYTES = 4 * 1024 * 1024 * 1024
+NPY_FINITE_BLOCK_ELEMENTS = 65_536
+MAX_MOTION_OUTPUT_BYTES = 4 * 1024 * 1024 * 1024
+MAX_MOTION_JOB_BYTES = 8 * 1024 * 1024 * 1024
+MOTION_COPY_BLOCK_BYTES = 1024 * 1024
 
 
 class MotionConversionError(RuntimeError):
@@ -281,7 +291,138 @@ def _one(save_dir, pattern):
     return matches[0] if len(matches) == 1 else None
 
 
-def validate_chunk(save_dir, expected_frames, output_dir, chunk_index, start_frame):
+def _inspect_npy_header(path, expected_frames, np):
+    try:
+        with path.open("rb") as stream:
+            version = np.lib.format.read_magic(stream)
+            if version == (1, 0):
+                read_header = np.lib.format.read_array_header_1_0
+            elif version in ((2, 0), (3, 0)):
+                read_header = np.lib.format.read_array_header_2_0
+            else:
+                raise ValueError("unsupported NPY version")
+            shape, fortran_order, dtype = read_header(
+                stream, max_header_size=MAX_NPY_HEADER_BYTES
+            )
+            data_offset = stream.tell()
+        shape = tuple(shape)
+        dtype = np.dtype(dtype)
+        if (
+            len(shape) < 2
+            or len(shape) > MAX_NPY_DIMENSIONS
+            or any(type(dimension) is not int or dimension < 1 for dimension in shape)
+        ):
+            raise MotionConversionError(
+                "Motion prediction array shape exceeds resource limits.", "invalid_array_shape"
+            )
+        if shape[0] != expected_frames:
+            raise MotionConversionError(
+                "Motion chunk frame accounting does not match the decoded input.", "incomplete_chunk"
+            )
+        trailing_elements = math.prod(shape[1:])
+        total_elements = expected_frames * trailing_elements
+        if (
+            trailing_elements > MAX_NPY_TRAILING_ELEMENTS
+            or total_elements > MAX_NPY_ELEMENTS
+            or dtype.itemsize < 1
+            or dtype.hasobject
+            or not np.issubdtype(dtype, np.number)
+        ):
+            raise MotionConversionError(
+                "Motion prediction array shape exceeds resource limits.", "invalid_array_shape"
+            )
+        nbytes = total_elements * dtype.itemsize
+        if nbytes < 1 or nbytes > MAX_NPY_BYTES:
+            raise MotionConversionError(
+                "Motion prediction array byte size exceeds resource limits.", "resource_limit"
+            )
+        if fortran_order:
+            raise MotionConversionError(
+                "Motion prediction arrays must use bounded C-order storage.", "invalid_array_shape"
+            )
+        if path.stat().st_size < data_offset + nbytes:
+            raise MotionConversionError(
+                "Motion prediction array data is truncated.", "invalid_arrays"
+            )
+        return shape, dtype, nbytes
+    except MotionConversionError:
+        raise
+    except (OSError, ValueError, EOFError, struct.error, TypeError):
+        raise MotionConversionError(
+            "Motion prediction array headers are invalid.", "invalid_arrays"
+        ) from None
+
+
+def _validate_npy_finiteness(array, np):
+    if not getattr(array.flags, "c_contiguous", False):
+        raise MotionConversionError(
+            "Motion prediction arrays must use bounded C-order storage.", "invalid_array_shape"
+        )
+    try:
+        flat = array.reshape(-1)
+    except (ValueError, AttributeError):
+        raise MotionConversionError(
+            "Motion prediction arrays could not be read safely.", "invalid_arrays"
+        ) from None
+    for start in range(0, int(flat.size), NPY_FINITE_BLOCK_ELEMENTS):
+        stop = min(start + NPY_FINITE_BLOCK_ELEMENTS, int(flat.size))
+        if not bool(np.isfinite(flat[start:stop]).all()):
+            raise MotionConversionError(
+                "Motion prediction arrays must contain only finite values.", "non_finite"
+            )
+
+
+def _copy_motion_output(source, destination, budget):
+    source = Path(source)
+    destination = Path(destination)
+    temporary = destination.with_name(destination.name + ".tmp")
+    try:
+        declared_size = source.stat().st_size
+        used = budget.get("bytes", 0)
+        if type(used) is not int or used < 0:
+            raise MotionConversionError("Motion output budget is invalid.", "resource_limit")
+        if declared_size < 0 or declared_size > MAX_MOTION_OUTPUT_BYTES:
+            raise MotionConversionError(
+                "Motion output exceeds the per-output storage budget.", "resource_limit"
+            )
+        if used + declared_size > MAX_MOTION_JOB_BYTES:
+            raise MotionConversionError(
+                "Motion outputs exceed the aggregate storage budget.", "resource_limit"
+            )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        total = 0
+        with source.open("rb") as reader, temporary.open("wb") as writer:
+            while True:
+                block = reader.read(MOTION_COPY_BLOCK_BYTES)
+                if not block:
+                    break
+                total += len(block)
+                if total > MAX_MOTION_OUTPUT_BYTES:
+                    raise MotionConversionError(
+                        "Motion output exceeds the per-output storage budget.", "resource_limit"
+                    )
+                if used + total > MAX_MOTION_JOB_BYTES:
+                    raise MotionConversionError(
+                        "Motion outputs exceed the aggregate storage budget.", "resource_limit"
+                    )
+                writer.write(block)
+            writer.flush()
+        if total != declared_size:
+            raise MotionConversionError(
+                "Motion output changed while it was being copied.", "output_changed"
+            )
+        os.replace(temporary, destination)
+    except MotionConversionError:
+        temporary.unlink(missing_ok=True)
+        raise
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise MotionConversionError("Motion output could not be copied safely.", "output_copy") from None
+    budget["bytes"] = used + total
+    return total
+
+
+def validate_chunk(save_dir, expected_frames, output_dir, chunk_index, start_frame, copy_budget=None):
     """Validate and publish one chunk, returning only relative structural metadata."""
     import numpy as np
 
@@ -299,29 +440,26 @@ def validate_chunk(save_dir, expected_frames, output_dir, chunk_index, start_fra
             "Motion output is incomplete; pose, rotation, BVH, mesh, and skeleton are required.",
             "missing_outputs",
         )
+    pose_header = _inspect_npy_header(sources["pose"], expected_frames, np)
+    rotation_header = _inspect_npy_header(sources["rotation"], expected_frames, np)
     try:
         pose = np.load(sources["pose"], allow_pickle=False, mmap_mode="r")
         rotation = np.load(sources["rotation"], allow_pickle=False, mmap_mode="r")
     except Exception:
         raise MotionConversionError("Motion prediction arrays could not be read.", "invalid_arrays") from None
     if (
-        pose.ndim < 2
-        or rotation.ndim < 2
-        or pose.size == 0
-        or rotation.size == 0
-        or pose.shape[0] != expected_frames
-        or rotation.shape[0] != expected_frames
+        tuple(pose.shape) != pose_header[0]
+        or tuple(rotation.shape) != rotation_header[0]
+        or pose.dtype != pose_header[1]
+        or rotation.dtype != rotation_header[1]
+        or pose.nbytes != pose_header[2]
+        or rotation.nbytes != rotation_header[2]
     ):
         raise MotionConversionError(
-            "Motion chunk frame accounting does not match the decoded input.", "incomplete_chunk"
+            "Motion prediction array headers do not match their data.", "invalid_arrays"
         )
-    finite = True
-    for start in range(0, expected_frames, CHUNK_FRAMES):
-        stop = min(start + CHUNK_FRAMES, expected_frames)
-        finite = finite and bool(np.isfinite(pose[start:stop]).all())
-        finite = finite and bool(np.isfinite(rotation[start:stop]).all())
-    if not finite:
-        raise MotionConversionError("Motion prediction arrays must contain only finite values.", "non_finite")
+    _validate_npy_finiteness(pose, np)
+    _validate_npy_finiteness(rotation, np)
     try:
         validate_bvh(sources["bvh"], expected_frames=expected_frames, max_bytes=MAX_BVH_BYTES)
     except (BvhValidationError, OSError, ValueError):
@@ -345,9 +483,10 @@ def validate_chunk(save_dir, expected_frames, output_dir, chunk_index, start_fra
         "skeleton": (prefix + "skeleton.glb", "motion_skeleton_glb", "model/gltf-binary"),
     }
     output_dir.mkdir(parents=True, exist_ok=True)
+    budget = copy_budget if copy_budget is not None else {"bytes": 0}
     outputs = []
     for key, (name, kind, mime) in destinations.items():
-        shutil.copy2(sources[key], output_dir / name)
+        _copy_motion_output(sources[key], output_dir / name, budget)
         outputs.append({"name": name, "kind": kind, "mime": mime})
     return {
         "index": chunk_index,
@@ -481,6 +620,7 @@ def _run_dance(input_path, output_dir, work, prepared, device, progress_callback
         _load_checkpoint(torch, model, _checkpoint(root))
         model = model.float().to(torch_device).eval()
         attention_design = cfg["model"]["attention_kwargs"]
+        copy_budget = {"bytes": 0}
         for position, chunk in enumerate(chunks):
             save_dir = work / "raw" / "motion" / "frames" / chunk["id"]
             inference_with_precomputed(
@@ -498,7 +638,12 @@ def _run_dance(input_path, output_dir, work, prepared, device, progress_callback
                 ),
             )
             validated, outputs = validate_chunk(
-                save_dir, chunk["frames"], output_dir, chunk["index"], chunk["start"]
+                save_dir,
+                chunk["frames"],
+                output_dir,
+                chunk["index"],
+                chunk["start"],
+                copy_budget=copy_budget,
             )
             manifest["chunks"].append(validated)
             manifest["outputs"].extend(outputs)

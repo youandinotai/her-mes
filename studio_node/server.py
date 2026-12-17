@@ -91,6 +91,14 @@ def normalize_lane(value):
     return "nsfw" if value == "nsfw" else "sfw"
 
 
+def _recovered_timestamp(value, *, optional=False):
+    if optional and value is None:
+        return None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value):
+        return value
+    return None if optional else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def _read_lanes(root):
     try:
         value = json.loads((root / LANE_MANIFEST).read_text(encoding="utf-8"))
@@ -651,7 +659,7 @@ def _stream_sha256(path):
     return size, digest.hexdigest()
 
 
-def _bounded_json(path, limit=MOTION_MANIFEST_BYTES):
+def _bounded_bytes(path, limit):
     path = Path(path)
     if not path.is_file() or path.stat().st_size > limit:
         raise ValueError("JSON metadata is missing or too large")
@@ -659,10 +667,148 @@ def _bounded_json(path, limit=MOTION_MANIFEST_BYTES):
         raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise ValueError("JSON metadata is too large")
-    value = json.loads(raw.decode("utf-8"))
+    return raw
+
+
+def _bounded_json(path, limit=MOTION_MANIFEST_BYTES):
+    raw = _bounded_bytes(path, limit)
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except RecursionError as error:
+        raise ValueError("JSON metadata nesting is too deep") from error
     if not isinstance(value, dict):
         raise ValueError("JSON metadata must be an object")
     return value
+
+
+def _json_space(text, index):
+    while index < len(text) and text[index] in " \t\r\n":
+        index += 1
+    return index
+
+
+def _json_string_end(text, index):
+    if index >= len(text) or text[index] != '"':
+        raise ValueError("JSON string expected")
+    index += 1
+    while index < len(text):
+        character = text[index]
+        if character == '"':
+            return index + 1
+        if character == "\\":
+            index += 2
+            continue
+        if ord(character) < 0x20:
+            raise ValueError("invalid JSON string")
+        index += 1
+    raise ValueError("unterminated JSON string")
+
+
+def _json_value_end(text, index):
+    """Find one JSON value without recursively decoding nested records."""
+    if index >= len(text):
+        raise ValueError("JSON value expected")
+    if text[index] == '"':
+        return _json_string_end(text, index)
+    if text[index] not in "[{":
+        end = index
+        while end < len(text) and text[end] not in ",]} \t\r\n":
+            end += 1
+        if end == index:
+            raise ValueError("JSON value expected")
+        return end
+    stack = []
+    index += 1
+    stack.append(text[index - 1])
+    while index < len(text):
+        character = text[index]
+        if character == '"':
+            index = _json_string_end(text, index)
+            continue
+        if character in "[{":
+            stack.append(character)
+        elif character in "]}":
+            if not stack or (character == "]" and stack[-1] != "[") or (character == "}" and stack[-1] != "{"):
+                raise ValueError("unbalanced JSON value")
+            stack.pop()
+            if not stack:
+                return index + 1
+        index += 1
+    raise ValueError("unterminated JSON value")
+
+
+def _json_object_members(text):
+    index = _json_space(text, 0)
+    if index >= len(text) or text[index] != "{":
+        raise ValueError("JSON object expected")
+    index = _json_space(text, index + 1)
+    members = {}
+    if index < len(text) and text[index] == "}":
+        return members, index + 1
+    while index < len(text):
+        key_end = _json_string_end(text, index)
+        key = json.loads(text[index:key_end])
+        index = _json_space(text, key_end)
+        if index >= len(text) or text[index] != ":":
+            raise ValueError("JSON object colon expected")
+        value_start = _json_space(text, index + 1)
+        value_end = _json_value_end(text, value_start)
+        if key in members:
+            raise ValueError("duplicate JSON object key")
+        members[key] = text[value_start:value_end]
+        index = _json_space(text, value_end)
+        if index < len(text) and text[index] == ",":
+            index = _json_space(text, index + 1)
+            continue
+        if index < len(text) and text[index] == "}":
+            return members, index + 1
+        raise ValueError("JSON object separator expected")
+    raise ValueError("unterminated JSON object")
+
+
+def _json_array_elements(text):
+    index = _json_space(text, 0)
+    if index >= len(text) or text[index] != "[":
+        raise ValueError("JSON array expected")
+    index = _json_space(text, index + 1)
+    elements = []
+    if index < len(text) and text[index] == "]":
+        return elements, index + 1
+    while index < len(text):
+        value_end = _json_value_end(text, index)
+        elements.append(text[index:value_end])
+        if len(elements) > 10000:
+            raise ValueError("too many recovery records")
+        index = _json_space(text, value_end)
+        if index < len(text) and text[index] == ",":
+            index = _json_space(text, index + 1)
+            continue
+        if index < len(text) and text[index] == "]":
+            return elements, index + 1
+        raise ValueError("JSON array separator expected")
+    raise ValueError("unterminated JSON array")
+
+
+def _recovery_records(path, limit=32 * 1024 * 1024):
+    try:
+        text = _bounded_bytes(path, limit).decode("utf-8")
+        members, end = _json_object_members(text)
+        if _json_space(text, end) != len(text):
+            raise ValueError("trailing recovery state")
+        if json.loads(members.get("version", "null")) != 1:
+            return None
+        elements, end = _json_array_elements(members["jobs"])
+        if _json_space(members["jobs"], end) != len(members["jobs"]):
+            raise ValueError("trailing recovery jobs")
+    except (OSError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError, KeyError, RecursionError):
+        return None
+    records = []
+    for raw_record in elements:
+        try:
+            records.append(json.loads(raw_record))
+        except (ValueError, TypeError, json.JSONDecodeError, RecursionError):
+            continue
+    return records
 
 
 def _motion_python():
@@ -1069,16 +1215,11 @@ class JobRunner:
 
     def _recover(self):
         path = PENDING / MOTION_STATE
-        try:
-            if path.stat().st_size > 32 * 1024 * 1024:
-                return False
-            state = _bounded_json(path, 32 * 1024 * 1024)
-        except (OSError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
-            return False
-        if not isinstance(state, dict) or state.get("version") != 1 or not isinstance(state.get("jobs"), list):
+        records = _recovery_records(path)
+        if records is None:
             return False
         recovered = False
-        for record in state["jobs"]:
+        for record in records:
             if (
                 not isinstance(record, dict) or record.get("kind") != "motion_glb"
                 or not isinstance(record.get("id"), str)
@@ -1096,6 +1237,25 @@ class JobRunner:
             job = None
             try:
                 job = self._snapshot(record)
+                job["createdAt"] = _recovered_timestamp(job.get("createdAt"))
+                job["startedAt"] = _recovered_timestamp(job.get("startedAt"), optional=True)
+                job["finishedAt"] = _recovered_timestamp(job.get("finishedAt"), optional=True)
+                if job.get("error") is not None and not isinstance(job.get("error"), str):
+                    job["error"] = "Stored motion state contained an invalid error field."
+                if type(job.get("progress")) not in (int, float) or not math.isfinite(job["progress"]):
+                    job["progress"] = 0
+                raw_options = job.get("options")
+                job["options"] = {
+                    key: value for key, value in raw_options.items()
+                    if key in ("frames", "size", "mode", "chunkFrames", "device")
+                    and (value is None or type(value) in (str, int, float, bool))
+                } if isinstance(raw_options, dict) else {}
+                raw_motion = job.get("motion")
+                job["motion"] = {
+                    key: value for key, value in raw_motion.items()
+                    if key in ("decodedFrames", "processedFrames", "chunkFrames", "dinoBatchSize", "chunks", "rig", "stitched")
+                    and (value is None or type(value) in (str, int, float, bool))
+                } if isinstance(raw_motion, dict) else {}
                 job["releaseEligible"] = False
                 job["artifacts"] = []
                 job["logs"] = [item for item in job.get("logs", []) if isinstance(item, str)][-80:]
@@ -1120,7 +1280,7 @@ class JobRunner:
                             "error": "Stored motion completion state is invalid; artifacts remain pending.",
                             "finishedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         })
-            except (OSError, TypeError, ValueError, KeyError, IndexError, OverflowError):
+            except (OSError, TypeError, ValueError, KeyError, IndexError, OverflowError, RecursionError):
                 if job is None:
                     continue
                 job.update({
@@ -1190,7 +1350,11 @@ class JobRunner:
     def recent(self, limit=30, lane=None):
         with self.lock:
             items = [job for job in self.jobs.values() if lane is None or job.get("lane", "sfw") == normalize_lane(lane)]
-            items = sorted(items, key=lambda j: j["createdAt"], reverse=True)
+            items = sorted(
+                items,
+                key=lambda job: job.get("createdAt") if isinstance(job.get("createdAt"), str) else "",
+                reverse=True,
+            )
             return items[:limit]
 
     def _update(self, job, **fields):
@@ -1365,9 +1529,16 @@ class JobRunner:
             raise RuntimeError("Motion outputs exceed the aggregate job storage budget.")
         finalized = converter.finalize_output_names(descriptors, job["id"])
         PENDING.mkdir(parents=True, exist_ok=True)
+        with LANE_LOCK:
+            original_lanes = _read_lanes(PENDING)
+        if original_lanes is None:
+            raise RuntimeError("Artifact lane metadata is unavailable.")
         staged = []
         entries = []
+        finalized_files = []
         stored_total = 0
+        artifact_count = len(job.get("artifacts", []))
+        lanes_changed = False
         try:
             for output in finalized:
                 final_name = output["name"]
@@ -1415,19 +1586,55 @@ class JobRunner:
                     "sha256": digest.hexdigest(),
                     "lane": normalize_lane(job.get("lane")),
                 })
-            for temporary, target in staged:
+            for index, (temporary, target) in enumerate(staged):
+                if target.exists():
+                    raise RuntimeError("A pending motion artifact appeared during storage.")
                 os.replace(str(temporary), str(target))
+                finalized_files.append((target, entries[index]))
             for entry in entries:
+                lanes_changed = True
                 _remember_lane(PENDING, entry["name"], entry["lane"])
             with self.lock:
                 job["artifacts"].extend(entries)
                 if job.get("kind") == "motion_glb":
                     self._persist_locked()
         except Exception:
+            for target, entry in reversed(finalized_files):
+                try:
+                    if target.is_symlink() or not target.is_file():
+                        continue
+                    size, digest = _stream_sha256(target)
+                    if size == entry["bytes"] and digest == entry["sha256"]:
+                        target.unlink()
+                except OSError:
+                    pass
             for temporary, _target in staged:
                 try:
                     temporary.unlink(missing_ok=True)
                 except OSError:
+                    pass
+            if lanes_changed:
+                try:
+                    with LANE_LOCK:
+                        current_lanes = _read_lanes(PENDING)
+                        if current_lanes is not None:
+                            restored_lanes = dict(current_lanes)
+                            for entry in entries:
+                                name = entry["name"]
+                                if name in original_lanes:
+                                    restored_lanes[name] = original_lanes[name]
+                                else:
+                                    restored_lanes.pop(name, None)
+                            _write_lanes(PENDING, restored_lanes)
+                except (OSError, ValueError, TypeError):
+                    pass
+            with self.lock:
+                if isinstance(job.get("artifacts"), list):
+                    del job["artifacts"][artifact_count:]
+                try:
+                    if job.get("kind") == "motion_glb":
+                        self._persist_locked()
+                except (OSError, ValueError, TypeError):
                     pass
             raise
 
@@ -1442,6 +1649,8 @@ class JobRunner:
             or not 1 <= decoded <= 4096
             or type(processed) is not int
             or processed != decoded
+            or result.get("status") != "done"
+            or result.get("human_retargeting") is not False
             or result.get("chunk_frames") != 128
             or result.get("dino_batch_size") != 1
             or result.get("rig") != "Bear"
@@ -1800,12 +2009,47 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         names = body.get("names")
         lane = normalize_lane(body.get("lane", self.headers.get("x-studio-lane")))
+        if isinstance(names, list) and names:
+            motion_job = None
+            motion_selected = False
+            with JOBS.lock:
+                for name in names:
+                    if not isinstance(name, str):
+                        continue
+                    looks_like_motion = bool(re.search(
+                        r"(?:^|-)(?:chunk-\d{3}-(?:pose\.npy|rotation\.npy|motion\.bvh|mesh\.glb|skeleton\.glb)|motion-manifest\.json)$",
+                        name,
+                    )) or name.startswith("motion-")
+                    owners = [
+                        job for job in JOBS.jobs.values()
+                        if job.get("kind") == "motion_glb"
+                        and isinstance(job.get("artifacts"), list)
+                        and any(isinstance(item, dict) and item.get("name") == name for item in job["artifacts"])
+                    ]
+                    if not looks_like_motion and not owners:
+                        continue
+                    motion_selected = True
+                    if len(owners) != 1 or (motion_job is not None and owners[0] is not motion_job):
+                        return self._error(409, "Motion artifact release eligibility could not be verified.")
+                    motion_job = owners[0]
+            if motion_selected:
+                if (
+                    motion_job is None
+                    or any(not isinstance(name, str) for name in names)
+                    or len(set(names)) != len(names)
+                    or set(names) != {
+                        item.get("name") for item in motion_job.get("artifacts", [])
+                        if isinstance(item, dict)
+                    }
+                ):
+                    return self._error(409, "Motion releases must include the complete job artifact set.")
+                return self._release_job(motion_job["id"], lane=lane)
         if isinstance(names, list) and len(names) > 100:
             return self._error(400, "Send the pending artifact names to release.")
         return self._release_names(names, lane)
 
-    def _release_job(self, job_id):
-        lane = normalize_lane(self.headers.get("x-studio-lane"))
+    def _release_job(self, job_id, lane=None):
+        lane = normalize_lane(self.headers.get("x-studio-lane") if lane is None else lane)
         job = JOBS.get(job_id, lane=lane)
         if not job or job.get("kind") != "motion_glb":
             return self._error(404, "Job not found.")
