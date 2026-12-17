@@ -50,8 +50,8 @@ def _read_container(path):
         bin_length, bin_type = struct.unpack("<II", bin_header)
         if bin_type != 0x004E4942:
             raise GlbValidationError("invalid BIN chunk")
-        binary = stream.read(bin_length)
-        if len(binary) != bin_length or stream.read(1):
+        binary_offset = stream.tell()
+        if binary_offset + bin_length != size:
             raise GlbValidationError("BIN length does not match container")
     try:
         document = json.loads(json_raw.decode("utf-8"))
@@ -59,11 +59,11 @@ def _read_container(path):
         raise GlbValidationError("invalid glTF JSON") from error
     if not isinstance(document, dict):
         raise GlbValidationError("glTF root must be an object")
-    return document, binary
+    return document, path, binary_offset, bin_length
 
 
 def _validate_glb(path, *, require_mesh):
-    document, binary = _read_container(path)
+    document, binary_path, binary_offset, binary_length = _read_container(path)
     asset = document.get("asset")
     if not isinstance(asset, dict) or asset.get("version") != "2.0":
         raise GlbValidationError("unsupported glTF asset")
@@ -85,7 +85,7 @@ def _validate_glb(path, *, require_mesh):
     if not isinstance(buffer, dict) or "uri" in buffer or not _integer(buffer.get("byteLength"), 1):
         raise GlbValidationError("invalid GLB buffer")
     buffer_length = buffer["byteLength"]
-    if buffer_length > len(binary) or len(binary) - buffer_length > 3:
+    if buffer_length > binary_length or binary_length - buffer_length > 3:
         raise GlbValidationError("buffer and BIN lengths disagree")
 
     for view in views:
@@ -128,17 +128,24 @@ def _validate_glb(path, *, require_mesh):
         return item, view, fmt, component_size, width, stride
 
     def values(index):
-        item, view, fmt, _component_size, width, stride = accessor(index)
+        item, view, fmt, component_size, width, stride = accessor(index)
         base = view.get("byteOffset", 0) + item.get("byteOffset", 0)
-        result = []
-        for row in range(item["count"]):
-            start = base + row * stride
-            result.append(struct.unpack_from("<" + fmt * width, binary, start))
-        if item["componentType"] == 5126 and any(
-            not math.isfinite(value) for row in result for value in row
-        ):
-            raise GlbValidationError("non-finite accessor data")
-        return result
+        row_format = "<" + fmt * width
+        row_size = component_size * width
+        with binary_path.open("rb") as stream:
+            for row in range(item["count"]):
+                stream.seek(binary_offset + base + row * stride)
+                raw = stream.read(row_size)
+                if len(raw) != row_size:
+                    raise GlbValidationError("truncated accessor data")
+                result = struct.unpack(row_format, raw)
+                if item["componentType"] == 5126 and any(not math.isfinite(value) for value in result):
+                    raise GlbValidationError("non-finite accessor data")
+                yield result
+
+    def consume(index):
+        for _row in values(index):
+            pass
 
     for index in range(len(accessors)):
         accessor(index)
@@ -182,9 +189,20 @@ def _validate_glb(path, *, require_mesh):
         if any(not _integer(node) or node >= len(nodes) for node in scene.get("nodes", [])):
             raise GlbValidationError("invalid scene node")
 
+    default_scene = scenes[document.get("scene", 0)]
+    reachable = set()
+    pending = list(default_scene.get("nodes", []))
+    while pending:
+        node_index = pending.pop()
+        if node_index in reachable:
+            continue
+        reachable.add(node_index)
+        pending.extend(nodes[node_index].get("children", []))
+
     animations = document.get("animations")
     if not isinstance(animations, list) or not animations:
         raise GlbValidationError("missing animation")
+    animated_nodes = set()
     for animation in animations:
         if not isinstance(animation, dict):
             raise GlbValidationError("invalid animation")
@@ -207,10 +225,12 @@ def _validate_glb(path, *, require_mesh):
             accessor(output_index)
             if input_accessor.get("componentType") != 5126 or input_accessor.get("type") != "SCALAR":
                 raise GlbValidationError("invalid sampler input")
-            times = [row[0] for row in values(input_index)]
-            if any(later <= earlier for earlier, later in zip(times, times[1:])):
-                raise GlbValidationError("sampler times must increase")
-            values(output_index)
+            previous_time = None
+            for row in values(input_index):
+                if previous_time is not None and row[0] <= previous_time:
+                    raise GlbValidationError("sampler times must increase")
+                previous_time = row[0]
+            consume(output_index)
         animated_targets = set()
         for channel in channels:
             target = channel.get("target") if isinstance(channel, dict) else None
@@ -225,6 +245,7 @@ def _validate_glb(path, *, require_mesh):
             if target_key in animated_targets:
                 raise GlbValidationError("duplicate animation target")
             animated_targets.add(target_key)
+            animated_nodes.add(target["node"])
             sampler = samplers[channel["sampler"]]
             input_accessor = accessors[sampler["input"]]
             output_accessor = accessors[sampler["output"]]
@@ -253,6 +274,8 @@ def _validate_glb(path, *, require_mesh):
             if output_accessor["count"] != input_accessor["count"] * multiplier:
                 raise GlbValidationError("sampler keyframe counts disagree")
 
+    if not animated_nodes or not animated_nodes.issubset(reachable):
+        raise GlbValidationError("animation targets must be reachable from the default scene")
     if require_mesh and (not meshes or not skins):
         raise GlbValidationError("animated mesh and skin are required")
     for mesh in meshes:
@@ -267,7 +290,7 @@ def _validate_glb(path, *, require_mesh):
             position, _view, _fmt, _size, _width, _stride = accessor(position_index)
             if position["componentType"] != 5126 or position["type"] != "VEC3":
                 raise GlbValidationError("invalid positions")
-            values(position_index)
+            consume(position_index)
             for attribute_index in attributes.values():
                 accessor(attribute_index)
             targets = primitive.get("targets", [])
@@ -281,7 +304,7 @@ def _validate_glb(path, *, require_mesh):
                     or target_accessor["count"] != position["count"]
                 ):
                     raise GlbValidationError("invalid morph positions")
-                values(target_position)
+                consume(target_position)
             if "indices" in primitive:
                 indices = accessors[primitive["indices"]] if _integer(primitive["indices"]) and primitive["indices"] < len(accessors) else None
                 if not indices or indices["type"] != "SCALAR" or indices["componentType"] not in {5121, 5123, 5125}:
@@ -302,16 +325,21 @@ def _validate_glb(path, *, require_mesh):
             ibm = accessors[ibm_index] if _integer(ibm_index) and ibm_index < len(accessors) else None
             if not ibm or ibm["type"] != "MAT4" or ibm["componentType"] != 5126 or ibm["count"] != len(joints):
                 raise GlbValidationError("invalid inverse bind matrices")
-            values(ibm_index)
+            consume(ibm_index)
         if "skeleton" in skin and (
             not _integer(skin["skeleton"]) or skin["skeleton"] not in joints
         ):
             raise GlbValidationError("invalid skeleton root")
-    skinned_nodes = [node for node in nodes if "mesh" in node and "skin" in node]
+    skinned_nodes = [(index, node) for index, node in enumerate(nodes) if "mesh" in node and "skin" in node]
     if require_mesh and not skinned_nodes:
         raise GlbValidationError("an associated animated mesh and skin are required")
-    for node in skinned_nodes:
+    for node_index, node in skinned_nodes:
         skin = skins[node["skin"]]
+        if (
+            node_index not in reachable or not set(skin["joints"]).issubset(reachable)
+            or not animated_nodes.intersection(skin["joints"])
+        ):
+            raise GlbValidationError("animated mesh must target its scene-reachable exported rig")
         for primitive in meshes[node["mesh"]]["primitives"]:
             attributes = primitive["attributes"]
             joint_index, weight_index = attributes.get("JOINTS_0"), attributes.get("WEIGHTS_0")

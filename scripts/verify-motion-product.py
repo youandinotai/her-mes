@@ -197,6 +197,15 @@ def read_glb(path, *, require_mesh):
     return document, len(document["animations"])
 
 
+def read_bvh(path, *, expected_frames):
+    try:
+        sys.path.insert(0, str(ROOT / "studio_node"))
+        from bvh_validation import validate_bvh
+        return validate_bvh(path, expected_frames=expected_frames)
+    except Exception:
+        raise VerificationError("A motion BVH failed strict structural validation.") from None
+
+
 def chunk_artifact(chunk, by_name, kind, suffix):
     matches = [by_name[name] for name in chunk.get("outputs", [])
                if name in by_name and by_name[name].get("kind") == kind and name.endswith(suffix)]
@@ -276,33 +285,7 @@ def validate_outputs(job, pending, source_info):
                 "Motion prediction arrays do not match the chunk frame count.")
         require(bool(np.isfinite(pose).all() and np.isfinite(rotation).all()),
                 "Motion prediction arrays contain non-finite values.")
-        try:
-            bvh = (pending / bvh_item["name"]).read_text(encoding="utf-8", errors="strict")
-        except Exception:
-            raise VerificationError("A motion BVH could not be read.") from None
-        match = re.search(r"(?m)^\s*Frames:\s*(\d+)\s*$", bvh)
-        lines = bvh.splitlines()
-        frame_time_index = next(
-            (index for index, line in enumerate(lines)
-             if re.fullmatch(r"\s*Frame Time:\s*\S+\s*", line)),
-            None,
-        )
-        motion_lines = lines[frame_time_index + 1:] if frame_time_index is not None else []
-        while motion_lines and not motion_lines[-1].strip():
-            motion_lines.pop()
-        try:
-            motion_values = np.asarray(
-                [[float(value) for value in line.split()] for line in motion_lines],
-                dtype=np.float64,
-            )
-            valid_motion = (len(motion_lines) == frames and motion_values.size > 0
-                            and motion_values.shape[0] == frames
-                            and bool(np.isfinite(motion_values).all()))
-        except (TypeError, ValueError):
-            valid_motion = False
-        require(bvh.strip() and "HIERARCHY" in bvh and "MOTION" in bvh and match
-                and int(match.group(1)) == frames and frame_time_index is not None and valid_motion,
-                "A motion BVH is empty or has incomplete frames.")
+        bvh_info = read_bvh(pending / bvh_item["name"], expected_frames=frames)
         mesh, mesh_animations = read_glb(pending / mesh_item["name"], require_mesh=True)
         skeleton, skeleton_animations = read_glb(pending / skeleton_item["name"], require_mesh=False)
         require(mesh.get("meshes") and mesh.get("skins"), "The Bear mesh GLB is not skinned.")
@@ -314,7 +297,7 @@ def validate_outputs(job, pending, source_info):
             "pose_shape": list(pose.shape),
             "rotation_shape": list(rotation.shape),
             "finite_arrays": True,
-            "bvh_frames": int(match.group(1)),
+            "bvh_frames": bvh_info["frames"],
             "mesh_animations": mesh_animations,
             "skeleton_animations": skeleton_animations,
         })

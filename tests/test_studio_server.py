@@ -362,6 +362,27 @@ class MotionServerTests(unittest.TestCase):
         self.assertEqual(len(job["artifacts"]), 6)
         self.assertFalse(set(reads) & {name for name, _, _ in OUTPUTS}, reads)
 
+    def test_posix_leader_exit_still_escalates_for_live_owned_group(self):
+        import signal
+
+        process = mock.Mock()
+        process.pid = 4242
+        process.wait.return_value = 0
+        process.poll.return_value = 0
+        killpg = mock.Mock(side_effect=[None, ProcessLookupError()])
+        sigkill = getattr(signal, "SIGKILL", 9)
+        with mock.patch.object(server.os, "name", "posix"), \
+                mock.patch.object(server.os, "killpg", killpg, create=True), \
+                mock.patch.object(signal, "SIGKILL", 9, create=True), \
+                mock.patch.object(server, "_process_group_alive", return_value=True, create=True), \
+                mock.patch.object(server, "MOTION_SHUTDOWN_TIMEOUT", 0.01), \
+                mock.patch.object(server.time, "sleep"):
+            server._stop_owned_process(process, None)
+        self.assertEqual(killpg.call_args_list, [
+            mock.call(4242, signal.SIGTERM),
+            mock.call(4242, sigkill),
+        ])
+
     def test_malformed_recovery_state_fails_closed_without_crashing(self):
         server.PENDING.mkdir(parents=True, exist_ok=True)
         record = {
@@ -396,6 +417,221 @@ class MotionServerTests(unittest.TestCase):
         self.assertGreaterEqual(binding.call_count, 2)
         self.assertEqual(job["artifacts"], [])
         self.assertFalse(job["releaseEligible"])
+
+    def test_job_scoped_release_supports_every_valid_chunk_count(self):
+        for chunks in (19, 20, 32):
+            with self.subTest(chunks=chunks):
+                job_id = ("%032x" % chunks)[-32:]
+                server.PENDING.mkdir(parents=True, exist_ok=True)
+                names = [
+                    "%s-chunk-%03d-%s" % (job_id, index, suffix)
+                    for index in range(chunks)
+                    for suffix in ("pose.npy", "rotation.npy", "motion.bvh", "mesh.glb", "skeleton.glb")
+                ] + ["%s-motion-manifest.json" % job_id]
+                decoded = chunks * 128
+                chunk_records = [{
+                    "index": index, "start": index * 128, "frames": 128, "valid": True,
+                    "rig": "Bear", "outputs": names[index * 5:(index + 1) * 5],
+                } for index in range(chunks)]
+                manifest = {
+                    "status": "done", "human_retargeting": False,
+                    "decoded_frames": decoded, "processed_frames": decoded,
+                    "chunk_frames": 128, "dino_batch_size": 1, "rig": "Bear", "stitched": False,
+                    "chunks": chunk_records,
+                    "outputs": [{"name": name} for name in names[:-1]],
+                }
+                manifest_payload = json.dumps(manifest).encode("utf-8")
+                artifacts = []
+                for name in names:
+                    payload = manifest_payload if name == names[-1] else name.encode("ascii")
+                    (server.PENDING / name).write_bytes(payload)
+                    server._remember_lane(server.PENDING, name, "nsfw")
+                    artifacts.append({
+                        "name": name, "kind": "motion_data", "mime": "application/octet-stream",
+                        "bytes": len(payload), "url": "/files/" + name, "pending": True,
+                        "sha256": __import__("hashlib").sha256(payload).hexdigest(), "lane": "nsfw",
+                    })
+                server.JOBS.jobs[job_id] = {
+                    "id": job_id, "kind": "motion_glb", "status": "done", "lane": "nsfw",
+                    "releaseEligible": True, "artifacts": artifacts, "logs": [],
+                    "motion": {"chunks": chunks, "decodedFrames": decoded},
+                }
+                status, released = self.request("POST", "/jobs/%s/release" % job_id, {"lane": "nsfw"})
+                self.assertEqual(status, 200, released)
+                self.assertEqual(len(released["released"]), 5 * chunks + 1)
+                self.assertTrue(all((server.ARTIFACTS / name).is_file() for name in names))
+
+    def test_motion_result_rejects_more_than_maximum_decoded_frames(self):
+        decoded = 4097
+        chunks = []
+        outputs = []
+        for index in range(33):
+            start = index * 128
+            frames = min(128, decoded - start)
+            names = ["chunk-%03d-%s" % (index, suffix) for suffix in (
+                "pose.npy", "rotation.npy", "motion.bvh", "mesh.glb", "skeleton.glb",
+            )]
+            chunks.append({
+                "index": index, "start": start, "frames": frames, "valid": True,
+                "rig": "Bear", "outputs": names,
+            })
+            for name, suffix in zip(names, ("pose.npy", "rotation.npy", "motion.bvh", "mesh.glb", "skeleton.glb")):
+                kind, mime = server.MOTION_OUTPUT_KINDS[suffix]
+                outputs.append({"name": name, "kind": kind, "mime": mime})
+        result = {
+            "decoded_frames": decoded, "processed_frames": decoded, "chunk_frames": 128,
+            "dino_batch_size": 1, "rig": "Bear", "stitched": False,
+            "chunks": chunks, "outputs": outputs,
+        }
+        job = {"id": "e" * 32, "kind": "motion_glb", "motion": {}}
+        with self.assertRaisesRegex(RuntimeError, "frame|resource|limit"):
+            server.JOBS._validate_motion_result(job, result)
+
+    def test_job_scoped_release_rejects_incomplete_valid_looking_job(self):
+        response = self.convert()[1]
+        job = self.wait_job(response["id"])
+        with server.JOBS.lock:
+            stored = server.JOBS.jobs[response["id"]]
+            removed = stored["artifacts"].pop(0)
+        status, body = self.request("POST", "/jobs/%s/release" % response["id"], {"lane": "nsfw"})
+        self.assertEqual(status, 409, body)
+        self.assertTrue((server.PENDING / removed["name"]).is_file())
+        self.assertFalse((server.ARTIFACTS / removed["name"]).exists())
+        self.assertTrue(all(item["pending"] for item in server.JOBS.jobs[response["id"]]["artifacts"]))
+
+    def test_nested_malformed_recovery_marks_only_affected_job_failed(self):
+        first = self.convert()[1]
+        second = self.convert()[1]
+        self.wait_job(first["id"])
+        self.wait_job(second["id"])
+        manifest_name = "%s-motion-manifest.json" % first["id"]
+        manifest_path = server.PENDING / manifest_name
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["chunks"][0]["outputs"] = None
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        state_path = server.PENDING / server.MOTION_STATE
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        record = next(item for item in state["jobs"] if item["id"] == first["id"])
+        manifest_artifact = next(item for item in record["artifacts"] if item["name"] == manifest_name)
+        manifest_artifact["bytes"] = manifest_path.stat().st_size
+        manifest_artifact["sha256"] = __import__("hashlib").sha256(manifest_path.read_bytes()).hexdigest()
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        runner = server.JobRunner()
+        self.assertEqual(runner.jobs[first["id"]]["status"], "failed")
+        self.assertFalse(runner.jobs[first["id"]]["releaseEligible"])
+        self.assertEqual(runner.jobs[second["id"]]["status"], "done")
+        self.assertTrue(runner.jobs[second["id"]]["releaseEligible"])
+
+    def test_same_lane_workspace_swap_is_rejected_before_storage(self):
+        original_assert = server.JOBS._assert_motion_binding
+        calls = 0
+
+        def swap_workspace(job, world):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                replacement = server.MOTION_WORK / ("f" * 32)
+                replacement.mkdir(parents=True, exist_ok=True)
+                world["workspace"] = str(replacement)
+            original_assert(job, world)
+
+        with mock.patch.object(server.JOBS, "_assert_motion_binding", side_effect=swap_workspace):
+            status, response = self.convert()
+            self.assertEqual(status, 202)
+            job = self.wait_job(response["id"], expected="failed")
+        self.assertEqual(job["artifacts"], [])
+        self.assertFalse(job["releaseEligible"])
+
+    def test_recovery_reclaims_only_record_owned_motion_workspaces(self):
+        owned_id = "a" * 32
+        unknown_id = "b" * 32
+        owned = server.MOTION_WORK / owned_id
+        unknown = server.MOTION_WORK / unknown_id
+        owned.mkdir(parents=True)
+        unknown.mkdir(parents=True)
+        (owned / "partial.tmp").write_bytes(b"synthetic")
+        (unknown / "partial.tmp").write_bytes(b"synthetic")
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        (server.PENDING / server.MOTION_STATE).write_text(json.dumps({
+            "version": 1,
+            "jobs": [{
+                "id": owned_id, "kind": "motion_glb", "status": "running", "lane": "nsfw",
+                "artifacts": [], "logs": [],
+            }],
+        }), encoding="utf-8")
+        runner = server.JobRunner()
+        self.assertEqual(runner.jobs[owned_id]["status"], "failed")
+        self.assertFalse(owned.exists())
+        self.assertTrue(unknown.is_dir())
+
+    def test_first_copy_failure_cleans_immediately_registered_temporary_file(self):
+        output_dir = server.MOTION_WORK / "copy-failure"
+        output_dir.mkdir(parents=True)
+        name, kind, mime = OUTPUTS[0]
+        (output_dir / name).write_bytes(b"synthetic-output")
+        manifest = {"status": "failed", "outputs": [{"name": name, "kind": kind, "mime": mime}]}
+        (output_dir / "motion-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        job = {"id": "c" * 32, "lane": "nsfw", "artifacts": []}
+        original_open = Path.open
+
+        class FailingStream:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def read(self, *args):
+                raise OSError("synthetic first-copy failure")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+
+        def failing_open(self, *args, **kwargs):
+            stream = original_open(self, *args, **kwargs)
+            if self == output_dir / name and args and args[0] == "rb":
+                return FailingStream(stream)
+            return stream
+
+        with mock.patch.object(Path, "open", failing_open):
+            with self.assertRaises(OSError):
+                server.JOBS._store_motion_outputs(job, output_dir, manifest)
+        self.assertEqual(list(server.PENDING.glob("*.tmp")), [])
+
+    def test_aggregate_motion_storage_budget_fails_before_publishing(self):
+        output_dir = server.MOTION_WORK / "aggregate-budget"
+        output_dir.mkdir(parents=True)
+        manifest = {"status": "failed", "outputs": []}
+        for name, kind, mime in OUTPUTS:
+            (output_dir / name).write_bytes(b"x" * 32)
+            manifest["outputs"].append({"name": name, "kind": kind, "mime": mime})
+        (output_dir / "motion-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        job = {"id": "d" * 32, "lane": "nsfw", "artifacts": []}
+        with mock.patch.object(server, "MAX_MOTION_JOB_BYTES", 100, create=True):
+            with self.assertRaisesRegex(RuntimeError, "aggregate|budget|storage"):
+                server.JOBS._store_motion_outputs(job, output_dir, manifest)
+        self.assertEqual(job["artifacts"], [])
+        self.assertEqual(list(server.PENDING.glob("*.tmp")), [])
+
+    def test_pending_artifact_response_streams_without_path_read_bytes(self):
+        response = self.convert()[1]
+        job = self.wait_job(response["id"])
+        name = job["artifacts"][0]["name"]
+        target = server.PENDING / name
+        original_read = Path.read_bytes
+
+        def no_whole_read(self):
+            if self == target:
+                raise AssertionError("whole artifact read")
+            return original_read(self)
+
+        try:
+            with mock.patch.object(Path, "read_bytes", no_whole_read):
+                status, payload = self.request("GET", "/pending/" + name)
+        except Exception as error:
+            self.fail("streaming artifact request failed: %s" % type(error).__name__)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, b"synthetic-motion")
 
     def test_default_card_conversion_remains_synchronous_201(self):
         import base64

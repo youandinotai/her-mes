@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pipeline } from 'node:stream/promises';
 
 import {
   MIN_AGE,
@@ -23,8 +24,9 @@ import {
   listStudioJobs,
   synthesizeNarration,
   readPendingStudioFile,
-  readStudioFile,
+  openStudioFile,
   releaseStudioFiles,
+  releaseStudioJob,
   studioHealth,
 } from './studioNode.mjs';
 import {
@@ -906,7 +908,7 @@ app.post('/api/studio/jobs/:id/release', adultOnly, async (req, res) => {
     if (job.status !== 'done') return fail(res, 409, 'Motion outputs remain pending until the job completes.', 'JOB_NOT_DONE');
     const names = Array.isArray(job.artifacts) ? job.artifacts.map((artifact) => artifact.name) : [];
     if (!names.length) return fail(res, 422, 'The motion job has no artifacts to release.', 'OUTPUT_MISSING');
-    await releaseStudioFiles(names, laneOf(req));
+    await releaseStudioJob(req.params.id, laneOf(req));
     res.json({ job: await getStudioJob(req.params.id, laneOf(req)) });
   } catch (error) {
     fail(res, error.status || 502, error.message || 'Motion release failed.', error?.code || 'RELEASE_FAILED');
@@ -937,7 +939,7 @@ app.post('/api/studio/jobs', adultOnly, async (req, res) => {
 
 app.get('/api/studio/files/:name', adultOnly, async (req, res) => {
   try {
-    const file = await readStudioFile(req.params.name, laneOf(req));
+    const file = await openStudioFile(req.params.name, laneOf(req));
     const ext = req.params.name.split('.').pop()?.toLowerCase();
     const types = {
       glb: 'model/gltf-binary',
@@ -946,11 +948,17 @@ app.get('/api/studio/files/:name', adultOnly, async (req, res) => {
       mp4: 'video/mp4',
       vrm: 'model/gltf-binary',
     };
-    res.setHeader('Content-Type', types[ext] || 'application/octet-stream');
+    res.setHeader('Content-Type', types[ext] || file.contentType);
+    if (file.contentLength !== null) res.setHeader('Content-Length', String(file.contentLength));
     res.setHeader('Content-Disposition', `attachment; filename="${file.name}"`);
-    res.send(file.buffer);
+    try {
+      await pipeline(file.stream, res);
+    } catch (error) {
+      if (res.headersSent) return res.destroy(error);
+      throw error;
+    }
   } catch (error) {
-    fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
+    if (!res.headersSent) fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
   }
 });
 

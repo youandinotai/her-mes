@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { fetchWithLane, isLoopbackUrl } from './localPolicy.mjs';
 
@@ -143,7 +144,9 @@ export async function getStudioJob(id, lane) {
   return data.job || data;
 }
 
-async function readStudioArtifact(name, lane, pending) {
+const MAX_BUFFERED_ARTIFACT_BYTES = 16 * 1024 * 1024;
+
+async function openStudioArtifact(name, lane, pending) {
   if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new StudioError('Bad file name.', 400, 'BAD_FILE');
   assertLocalStudioNode(lane);
   const token = readToken();
@@ -160,9 +163,40 @@ async function readStudioArtifact(name, lane, pending) {
       'NODE_DOWN',
     );
   }
-  if (!response.ok) throw new StudioError('That artifact was not found on the studio node.', 404, 'NOT_FOUND');
-  const buffer = Buffer.from(await response.arrayBuffer());
-  return { buffer, name };
+  if (!response.ok || !response.body) {
+    try { await response.body?.cancel(); } catch { /* already closed */ }
+    throw new StudioError('That artifact was not found on the studio node.', 404, 'NOT_FOUND');
+  }
+  const declared = Number(response.headers.get('content-length'));
+  return {
+    stream: Readable.fromWeb(response.body),
+    name,
+    contentType: response.headers.get('content-type') || 'application/octet-stream',
+    contentLength: Number.isSafeInteger(declared) && declared >= 0 ? declared : null,
+  };
+}
+
+async function readStudioArtifact(name, lane, pending) {
+  const artifact = await openStudioArtifact(name, lane, pending);
+  if (artifact.contentLength > MAX_BUFFERED_ARTIFACT_BYTES) {
+    artifact.stream.destroy();
+    throw new StudioError('The buffered artifact exceeds its 16 MiB limit.', 413, 'ARTIFACT_TOO_LARGE');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of artifact.stream) {
+    size += chunk.length;
+    if (size > MAX_BUFFERED_ARTIFACT_BYTES) {
+      artifact.stream.destroy();
+      throw new StudioError('The buffered artifact exceeds its 16 MiB limit.', 413, 'ARTIFACT_TOO_LARGE');
+    }
+    chunks.push(chunk);
+  }
+  return { buffer: Buffer.concat(chunks, size), name };
+}
+
+export async function openStudioFile(name, lane = 'sfw') {
+  return openStudioArtifact(name, lane, false);
 }
 
 export async function readStudioFile(name, lane = 'sfw') {
@@ -171,6 +205,11 @@ export async function readStudioFile(name, lane = 'sfw') {
 
 export async function readPendingStudioFile(name, lane = 'sfw') {
   return readStudioArtifact(name, lane, true);
+}
+
+export async function releaseStudioJob(id, lane = 'sfw') {
+  if (!/^[A-Za-z0-9-]+$/.test(id)) throw new StudioError('Bad job id.', 400, 'BAD_ID');
+  return call(`/jobs/${id}/release`, { method: 'POST', body: {}, timeout: 30000, lane });
 }
 
 export async function releaseStudioFiles(names, lane = 'sfw') {

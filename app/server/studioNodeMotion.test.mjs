@@ -54,6 +54,30 @@ test('motion submission rejects remote and non-literal-loopback backends in both
   }
 });
 
+test('released artifact downloads stream without buffering the complete response', async (t) => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, {
+      'content-type': 'model/gltf-binary',
+      'content-length': '13',
+      'x-studio-artifact': 'synthetic.glb',
+    });
+    response.write('synthetic-');
+    response.end('glb');
+  });
+  const port = await listen(server);
+  t.after(() => close(server));
+  const client = await loadClient(`http://127.0.0.1:${port}`);
+  const originalArrayBuffer = Response.prototype.arrayBuffer;
+  Response.prototype.arrayBuffer = async () => { throw new Error('whole artifact buffering'); };
+  t.after(() => { Response.prototype.arrayBuffer = originalArrayBuffer; });
+  const artifact = await client.openStudioFile('synthetic.glb', 'sfw');
+  const chunks = [];
+  for await (const chunk of artifact.stream) chunks.push(chunk);
+  assert.equal(Buffer.concat(chunks).toString(), 'synthetic-glb');
+  assert.equal(artifact.contentType, 'model/gltf-binary');
+  assert.equal(artifact.contentLength, 13);
+});
+
 test('motion submission rejects 307 redirects before forwarding either lane', async (t) => {
   let forwarded = 0;
   const target = http.createServer((request, response) => {

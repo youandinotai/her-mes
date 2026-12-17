@@ -59,6 +59,7 @@ function makeFakeStudio() {
     lanes: new Map(),
     motionJobs: new Map(),
     motionSequence: 0,
+    motionChunks: 1,
   };
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
@@ -100,18 +101,23 @@ function makeFakeStudio() {
           job.progress = 45;
           job.updated = new Date().toISOString();
         }, 20);
+        const chunks = state.motionChunks;
         setTimeout(() => {
-          const names = ['pose.npy', 'rotation.npy', 'motion.bvh', 'mesh.glb', 'skeleton.glb'];
-          job.artifacts = names.map((name, index) => {
-            const artifactName = `${id}-${name}`;
+          const suffixes = ['pose.npy', 'rotation.npy', 'motion.bvh', 'mesh.glb', 'skeleton.glb'];
+          const outputs = Array.from({ length: chunks }, (_, chunk) => suffixes.map((suffix) => ({
+            name: `${id}-chunk-${String(chunk).padStart(3, '0')}-${suffix}`,
+            kind: suffix === 'mesh.glb' ? 'motion_glb' : 'motion_data',
+          })));
+          outputs.push({ name: `${id}-motion-manifest.json`, kind: 'motion_manifest' });
+          job.artifacts = outputs.flat().map((output, index) => {
             const bytes = Buffer.from(`synthetic-motion-${index}`);
-            state.pending.set(artifactName, bytes);
-            state.lanes.set(artifactName, lane);
-            return { name: artifactName, kind: index === 3 ? 'motion_glb' : 'motion_data', mime: 'application/octet-stream', bytes: bytes.length, pending: true, url: `/files/${artifactName}` };
+            state.pending.set(output.name, bytes);
+            state.lanes.set(output.name, lane);
+            return { ...output, mime: 'application/octet-stream', bytes: bytes.length, pending: true, url: `/files/${output.name}` };
           });
           job.status = 'done';
           job.progress = 100;
-          job.motion = { decodedFrames: 2, processedFrames: 2, chunkFrames: 128, dinoBatchSize: 1, chunks: 1, rig: 'Bear', stitched: false };
+          job.motion = { decodedFrames: chunks * 128, processedFrames: chunks * 128, chunkFrames: 128, dinoBatchSize: 1, chunks, rig: 'Bear', stitched: false };
           job.updated = new Date().toISOString();
         }, 60);
         return jsonResponse(response, 202, job);
@@ -156,7 +162,10 @@ function makeFakeStudio() {
     if (pathname === '/release' && request.method === 'POST') {
       const body = await readBody(request);
       const requestLane = body.lane === 'nsfw' ? 'nsfw' : 'sfw';
-      if (!Array.isArray(body.names) || body.names.some((name) => !state.pending.has(name) || state.lanes.get(name) !== requestLane)) {
+      if (!Array.isArray(body.names) || body.names.length > 100) {
+        return jsonResponse(response, 413, { error: 'Too many artifact names' });
+      }
+      if (body.names.some((name) => !state.pending.has(name) || state.lanes.get(name) !== requestLane)) {
         return jsonResponse(response, 404, { error: 'Pending artifact not found' });
       }
       for (const name of body.names) {
@@ -168,6 +177,23 @@ function makeFakeStudio() {
         }
       }
       return jsonResponse(response, 200, { released: body.names });
+    }
+    const jobReleaseMatch = pathname.match(/^\/jobs\/([A-Za-z0-9._-]+)\/release$/);
+    if (jobReleaseMatch && request.method === 'POST') {
+      await readBody(request);
+      const requestLane = request.headers['x-studio-lane'] === 'nsfw' ? 'nsfw' : 'sfw';
+      const job = state.motionJobs.get(jobReleaseMatch[1]);
+      if (!job || job.status !== 'done') return jsonResponse(response, 409, { error: 'Not release eligible' });
+      const names = job.artifacts.filter((artifact) => artifact.pending).map((artifact) => artifact.name);
+      if (names.some((name) => !state.pending.has(name) || state.lanes.get(name) !== requestLane)) {
+        return jsonResponse(response, 404, { error: 'Pending artifact not found' });
+      }
+      for (const name of names) {
+        state.released.set(name, state.pending.get(name));
+        state.pending.delete(name);
+      }
+      for (const artifact of job.artifacts) artifact.pending = false;
+      return jsonResponse(response, 200, { released: names });
     }
     const fileMatch = pathname.match(/^\/files\/([A-Za-z0-9._-]+)$/);
     if (fileMatch && request.method === 'GET') {
@@ -427,6 +453,38 @@ test('motion conversion returns 202, polls one job, and releases only explicitly
   for (const artifact of job.artifacts) {
     const download = await request(appPort, `/api/studio/files/${artifact.name}`, { cookie });
     assert.equal(download.status, 200);
+  }
+});
+
+test('motion release supports 19, 20, and 32 chunks through the product path', async (t) => {
+  t.after(() => { studio.state.motionChunks = 1; });
+  for (const chunks of [19, 20, 32]) {
+    studio.state.motionChunks = chunks;
+    const submitted = await request(appPort, '/api/convert', {
+      cookie,
+      method: 'POST',
+      body: {
+        ...convertBody(`synthetic-${chunks}.mp4`, 'video/mp4', Buffer.from('synthetic-motion')),
+        mode: 'motion', chunkFrames: 128, device: 'cuda',
+      },
+    });
+    assert.equal(submitted.status, 202);
+    let job;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const polled = await request(appPort, `/api/studio/jobs/${submitted.data.job.id}`, { cookie });
+      job = polled.data.job;
+      if (job.status === 'done') break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(job.status, 'done');
+    assert.equal(job.artifacts.length, chunks * 5 + 1);
+    const released = await request(appPort, `/api/studio/jobs/${job.id}/release`, {
+      cookie, method: 'POST', body: {},
+    });
+    assert.equal(released.status, 200, `${chunks} chunks: ${released.text}`);
+    assert.equal(released.data.job.artifacts.length, chunks * 5 + 1);
+    assert.ok(released.data.job.artifacts.every((artifact) => artifact.pending === false));
+    assert.ok(job.artifacts.every((artifact) => studio.state.released.has(artifact.name)));
   }
 });
 

@@ -1,10 +1,14 @@
 """Synthetic converter and motion-adapter tests; no private media is read."""
 
+import io
+import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import sys
 from types import SimpleNamespace
+from unittest import mock
 import zlib
 
 import numpy as np
@@ -49,8 +53,8 @@ def write_glb(path: Path, *, mesh: bool, animated: bool = True, valid_animation:
     document = {
         "asset": {"version": "2.0"},
         "scene": 0,
-        "scenes": [{"nodes": [0, 1] if mesh else [0]}],
-        "nodes": [{"name": "BearRoot"}],
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "BearRoot", **({"children": [1]} if mesh else {})}],
         "animations": animations,
         "buffers": [{"byteLength": len(binary)}],
         "bufferViews": views,
@@ -111,6 +115,20 @@ def png_bytes(width=1, height=1):
     )
 
 
+def valid_bvh(frames=2):
+    return (
+        "HIERARCHY\nROOT Bear\n{\n"
+        " OFFSET 0 0 0\n"
+        " CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\n"
+        " JOINT Spine\n {\n"
+        "  OFFSET 0 1 0\n"
+        "  CHANNELS 3 Zrotation Xrotation Yrotation\n"
+        "  End Site\n  {\n   OFFSET 0 1 0\n  }\n }\n}\n"
+        "MOTION\nFrames: %d\nFrame Time: 0.066667\n%s"
+        % (frames, "0 0 0 0 0 0 0 0 0\n" * frames)
+    )
+
+
 def write_chunk(save_dir: Path, frames: int, *, finite=True, animated=True) -> None:
     save_dir.mkdir(parents=True, exist_ok=True)
     pose = np.zeros((frames, 3, 3), dtype=np.float32)
@@ -119,11 +137,7 @@ def write_chunk(save_dir: Path, frames: int, *, finite=True, animated=True) -> N
         pose[0, 0, 0] = np.nan
     np.save(save_dir / "Bear_pose_pred.npy", pose)
     np.save(save_dir / "Bear_rot6d_pred.npy", rotation)
-    (save_dir / "Bear_rot6d_pred.bvh").write_text(
-        "HIERARCHY\nROOT Bear\nMOTION\nFrames: %d\nFrame Time: 0.066667\n%s"
-        % (frames, "0 0 0\n" * frames),
-        encoding="utf-8",
-    )
+    (save_dir / "Bear_rot6d_pred.bvh").write_text(valid_bvh(frames), encoding="utf-8")
     write_glb(save_dir / "Bear_mesh.glb", mesh=True, animated=animated)
     write_glb(save_dir / "Bear_skeleton.glb", mesh=False, animated=animated)
 
@@ -258,6 +272,167 @@ def test_glb_rejects_bin_shorter_than_declared_buffer(tmp_path):
     mutate_glb(save_dir / "Bear_mesh.glb", lambda doc: None, shorten_bin=True)
     with pytest.raises(mocap.MotionConversionError, match="animated mesh"):
         mocap.validate_chunk(save_dir, 2, tmp_path / "final", 0, 0)
+
+
+@pytest.mark.parametrize("mutation", ["unrelated", "disconnected"])
+def test_mesh_animation_must_target_the_exported_scene_reachable_rig(tmp_path, mutation):
+    save_dir = tmp_path / "raw"
+    write_chunk(save_dir, frames=2)
+
+    def mutate(document):
+        if mutation == "unrelated":
+            document["nodes"].append({"name": "Unrelated"})
+            document["scenes"][0]["nodes"].append(2)
+            document["animations"][0]["channels"][0]["target"]["node"] = 2
+        else:
+            document["scenes"][0]["nodes"] = [1]
+
+    mutate_glb(save_dir / "Bear_mesh.glb", mutate)
+    with pytest.raises(mocap.MotionConversionError, match="animated mesh"):
+        mocap.validate_chunk(save_dir, 2, tmp_path / "final", 0, 0)
+
+
+@pytest.mark.parametrize("mutation", ["hierarchy", "channels", "frame_time", "row_width", "non_finite", "root_token", "joint_token", "channels_token"])
+def test_bvh_requires_strict_hierarchy_channels_timing_and_row_widths(tmp_path, mutation):
+    save_dir = tmp_path / "raw"
+    write_chunk(save_dir, frames=2)
+    content = valid_bvh(2)
+    if mutation == "hierarchy":
+        content = content.replace(" }\n}\nMOTION", " }\nMOTION")
+    elif mutation == "channels":
+        content = content.replace("CHANNELS 6", "CHANNELS 5", 1)
+    elif mutation == "frame_time":
+        content = content.replace("Frame Time: 0.066667", "Frame Time: not-a-number")
+    elif mutation == "row_width":
+        content = content.replace("0 0 0 0 0 0 0 0 0\n", "0 0 0 0 0 0 0 0\n", 1)
+    elif mutation == "root_token":
+        content = content.replace("ROOT Bear", "ROOTX Bear", 1)
+        content = content.replace(
+            "CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation",
+            "CHANNELS 3 Zrotation Xrotation Yrotation",
+            1,
+        ).replace("0 0 0 0 0 0 0 0 0\n", "0 0 0 0 0 0\n")
+    elif mutation == "joint_token":
+        content = content.replace("JOINT Spine", "JOINTX Spine", 1)
+    elif mutation == "channels_token":
+        content = content.replace("CHANNELS 3", "CHANNELSX 3", 1)
+    else:
+        content = content.replace("0 0 0 0 0 0 0 0 0\n", "nan 0 0 0 0 0 0 0 0\n", 1)
+    (save_dir / "Bear_rot6d_pred.bvh").write_text(content, encoding="utf-8")
+    with pytest.raises(mocap.MotionConversionError, match="invalid|incomplete|BVH"):
+        mocap.validate_chunk(save_dir, 2, tmp_path / "final", 0, 0)
+
+
+def test_bvh_validation_streams_and_returns_structural_metadata(tmp_path):
+    from bvh_validation import validate_bvh
+
+    path = tmp_path / "synthetic.bvh"
+    path.write_text(valid_bvh(2), encoding="utf-8")
+    with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("whole BVH read")), \
+            mock.patch.object(Path, "read_text", side_effect=AssertionError("whole BVH read")):
+        result = validate_bvh(path, expected_frames=2)
+    assert result["frames"] == 2
+    assert result["channels"] == 9
+    assert result["joints"] == 2
+
+
+def test_product_verifier_uses_the_strict_bvh_parser(tmp_path):
+    spec = importlib.util.spec_from_file_location("verify_motion_product", ROOT / "scripts" / "verify-motion-product.py")
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    path = tmp_path / "synthetic.bvh"
+    path.write_text(valid_bvh(2), encoding="utf-8")
+    assert verifier.read_bvh(path, expected_frames=2)["frames"] == 2
+    path.write_text(valid_bvh(2).replace("Frame Time: 0.066667", "Frame Time: not-a-number"), encoding="utf-8")
+    with pytest.raises(verifier.VerificationError, match="BVH"):
+        verifier.read_bvh(path, expected_frames=2)
+
+
+def test_glb_validation_never_materializes_the_whole_bin_chunk(tmp_path):
+    path = tmp_path / "synthetic.glb"
+    write_glb(path, mesh=True)
+    raw = path.read_bytes()
+    json_length = struct.unpack_from("<I", raw, 12)[0]
+    document = json.loads(raw[20:20 + json_length])
+    binary = raw[20 + json_length + 8:] + bytes(2 * 1024 * 1024)
+    document["buffers"][0]["byteLength"] = len(binary)
+    write_glb_parts(path, document, binary)
+    original_open = Path.open
+    read_sizes = []
+
+    class TrackedStream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def read(self, *args):
+            if args and args[0] >= 0:
+                read_sizes.append(args[0])
+            return self.stream.read(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+    def tracked_open(self, *args, **kwargs):
+        stream = original_open(self, *args, **kwargs)
+        if self == path and args and args[0] == "rb":
+            return TrackedStream(stream)
+        return stream
+
+    with mock.patch.object(Path, "open", tracked_open):
+        mocap.validate_glb(path, require_mesh=True)
+    assert read_sizes
+    assert max(read_sizes) <= 1024 * 1024
+
+
+def test_bounded_decoder_cancels_at_first_over_limit_frame(tmp_path, monkeypatch):
+    frames = [np.zeros((2, 2, 3), dtype=np.uint8) for _ in range(3)]
+    writes = []
+
+    class Capture:
+        def __init__(self):
+            self.reads = 0
+            self.released = False
+
+        def isOpened(self):
+            return True
+
+        def read(self):
+            self.reads += 1
+            if self.reads <= len(frames):
+                return True, frames[self.reads - 1]
+            return False, None
+
+        def release(self):
+            self.released = True
+
+    capture = Capture()
+
+    class Cv2:
+        CAP_PROP_FPS = 5
+
+        @staticmethod
+        def VideoCapture(_path):
+            return capture
+
+        @staticmethod
+        def imwrite(path, frame):
+            writes.append(path)
+            Path(path).write_bytes(png_bytes(2, 2))
+            return True
+
+    monkeypatch.setitem(sys.modules, "cv2", Cv2)
+    monkeypatch.setattr(mocap, "MAX_DECODED_FRAMES", 1)
+    with pytest.raises(mocap.MotionConversionError, match="resource limit"):
+        mocap._bounded_video_to_frames(tmp_path / "synthetic.mp4", tmp_path / "frames")
+    assert capture.reads == 2
+    assert len(writes) == 1
+    assert capture.released is True
 
 
 def test_dance_compatibility_is_committed_and_versioned():

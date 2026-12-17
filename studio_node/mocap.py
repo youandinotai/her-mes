@@ -9,12 +9,12 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import struct
 import subprocess
 import sys
 
+from bvh_validation import BvhValidationError, MAX_BVH_BYTES, validate_bvh
 from dance_compat import SingleBatchDinoPipe, inference_with_precomputed
 from glb_validation import GlbValidationError, validate_glb
 
@@ -26,7 +26,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_DECODED_FRAMES = 4096
 MAX_DECODED_PIXELS = 1_000_000_000
 MAX_DECODED_BYTES = 4 * 1024 * 1024 * 1024
-MAX_BVH_BYTES = 256 * 1024 * 1024
 
 
 class MotionConversionError(RuntimeError):
@@ -112,6 +111,79 @@ def _png_dimensions(path):
     return width, height
 
 
+def _bounded_video_to_frames(video_path, out_dir):
+    """Decode one frame at a time and stop at the first resource violation."""
+    import cv2
+
+    output = Path(out_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    decoded = 0
+    total_pixels = 0
+    total_bytes = 0
+
+    def write_frame(frame):
+        nonlocal decoded, total_pixels, total_bytes
+        if decoded >= MAX_DECODED_FRAMES:
+            raise MotionConversionError("The decoded video exceeds the frame resource limit.", "resource_limit")
+        shape = getattr(frame, "shape", None)
+        if not shape or len(shape) < 2:
+            raise MotionConversionError("A decoded frame is invalid.", "incomplete_decode")
+        height, width = int(shape[0]), int(shape[1])
+        pixels = width * height
+        if width < 1 or height < 1 or total_pixels + pixels > MAX_DECODED_PIXELS:
+            raise MotionConversionError("Decoded frames exceed the pixel resource limit.", "resource_limit")
+        destination = output / ("%05d.png" % decoded)
+        if not cv2.imwrite(str(destination), frame):
+            raise MotionConversionError("A decoded frame could not be stored.", "incomplete_decode")
+        size = destination.stat().st_size
+        if size <= 33 or total_bytes + size > MAX_DECODED_BYTES:
+            destination.unlink(missing_ok=True)
+            raise MotionConversionError("Decoded frames exceed the byte resource limit.", "resource_limit")
+        decoded += 1
+        total_pixels += pixels
+        total_bytes += size
+
+    capture = cv2.VideoCapture(str(video_path))
+    try:
+        if capture.isOpened():
+            while True:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                write_frame(frame)
+    finally:
+        capture.release()
+    if decoded:
+        return decoded
+
+    generator = None
+    try:
+        import imageio_ffmpeg
+        import numpy as np
+
+        generator = imageio_ffmpeg.read_frames(str(video_path), pix_fmt="rgb24")
+        metadata = next(generator)
+        width, height = metadata.get("size", (0, 0))
+        expected = int(width) * int(height) * 3
+        if expected <= 0:
+            raise MotionConversionError("The MP4 could not be decoded locally.", "decode_failed")
+        for raw in generator:
+            if len(raw) != expected:
+                raise MotionConversionError("A decoded frame has invalid dimensions.", "incomplete_decode")
+            frame = np.frombuffer(raw, dtype=np.uint8).reshape((int(height), int(width), 3))
+            if hasattr(cv2, "cvtColor"):
+                frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            write_frame(frame)
+    except MotionConversionError:
+        raise
+    except Exception:
+        raise MotionConversionError("The MP4 could not be decoded locally.", "decode_failed") from None
+    finally:
+        if generator is not None:
+            generator.close()
+    return decoded
+
+
 def _prepare_frames(v2, input_path, work, chunk_frames=CHUNK_FRAMES):
     """Decode with strict count, pixel, and byte ceilings before loading models."""
     if chunk_frames != CHUNK_FRAMES:
@@ -121,6 +193,8 @@ def _prepare_frames(v2, input_path, work, chunk_frames=CHUNK_FRAMES):
     all_frames.mkdir(parents=True, exist_ok=True)
     try:
         decoded = v2.video_to_frames(str(input_path), str(all_frames))
+    except MotionConversionError:
+        raise
     except Exception:
         raise MotionConversionError("The MP4 could not be decoded locally.", "decode_failed") from None
     if type(decoded) is not int or decoded < 1:
@@ -248,44 +322,10 @@ def validate_chunk(save_dir, expected_frames, output_dir, chunk_index, start_fra
         finite = finite and bool(np.isfinite(rotation[start:stop]).all())
     if not finite:
         raise MotionConversionError("Motion prediction arrays must contain only finite values.", "non_finite")
-    if sources["bvh"].stat().st_size > MAX_BVH_BYTES:
-        raise MotionConversionError("The motion BVH exceeds its resource limit.", "resource_limit")
     try:
-        bvh = sources["bvh"].read_text(encoding="utf-8", errors="strict")
-    except Exception:
-        raise MotionConversionError("The motion BVH is empty or unreadable.", "invalid_bvh") from None
-    frame_match = re.search(r"(?m)^\s*Frames:\s*(\d+)\s*$", bvh)
-    lines = bvh.splitlines()
-    frame_time_index = next(
-        (index for index, line in enumerate(lines) if re.fullmatch(r"\s*Frame Time:\s*\S+\s*", line)),
-        None,
-    )
-    motion_lines = lines[frame_time_index + 1 :] if frame_time_index is not None else []
-    while motion_lines and not motion_lines[-1].strip():
-        motion_lines.pop()
-    try:
-        motion_values = np.asarray(
-            [[float(value) for value in line.split()] for line in motion_lines],
-            dtype=np.float64,
-        )
-        valid_motion = (
-            len(motion_lines) == expected_frames
-            and motion_values.size > 0
-            and motion_values.shape[0] == expected_frames
-            and bool(np.isfinite(motion_values).all())
-        )
-    except (TypeError, ValueError):
-        valid_motion = False
-    if (
-        not bvh.strip()
-        or "HIERARCHY" not in bvh
-        or "MOTION" not in bvh
-        or not frame_match
-        or int(frame_match.group(1)) != expected_frames
-        or frame_time_index is None
-        or not valid_motion
-    ):
-        raise MotionConversionError("The motion BVH is empty or has incomplete frames.", "invalid_bvh")
+        validate_bvh(sources["bvh"], expected_frames=expected_frames, max_bytes=MAX_BVH_BYTES)
+    except (BvhValidationError, OSError, ValueError):
+        raise MotionConversionError("The motion BVH is invalid or has incomplete frames.", "invalid_bvh") from None
 
     mesh = _read_glb(sources["mesh"], require_mesh=True)
     skeleton = _read_glb(sources["skeleton"], require_mesh=False)
@@ -534,6 +574,7 @@ def run_motion_conversion(
             import torch as torch_module
             from inference import video2pose2rot as v2
             torch = torch_module
+            v2.video_to_frames = _bounded_video_to_frames
             prepared = _prepare_frames(v2, input_path, work, CHUNK_FRAMES)
             manifest["decoded_frames"] = prepared["decoded_frames"]
             _write_manifest(output_dir, manifest)
