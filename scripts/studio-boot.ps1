@@ -3,9 +3,10 @@
   Start Her-Me's local web studio, compute node, and optional integrations.
 
 .DESCRIPTION
-  Everything is bound to loopback. An occupied port is never taken from its
-  existing owner. Express is probed at /api/studio/health; its unauthenticated
-  401 AGE_GATE response is a healthy, still-closed age gate, not a bypass.
+  Everything is bound to literal 127.0.0.1. Dependencies are checked in this
+  order: Ollama, OmniRoute, Python, Express. An occupied port is never taken
+  from its existing owner. Express is probed at /api/health, with the existing
+  /api/studio/health AGE_GATE response retained as a compatibility fallback.
 
   Normal launch leaves the watchdog running. -NoSupervise starts and exits.
   -Once is a smoke test: start, perform one watchdog check (and at most one
@@ -22,6 +23,9 @@ param(
   [switch]$NoBrowser,
   [switch]$NoSupervise,
   [switch]$NoStudioNode,
+  [switch]$NoOllama,
+  [switch]$NoOmniRoute,
+  [switch]$BootMode,
   [switch]$WithPinokio,
   [switch]$WithComfy,
   [switch]$WithFreebuff,
@@ -32,7 +36,13 @@ param(
   [int]$StudioPort = 0,
   [int]$WatchdogIntervalSeconds = 15,
   [int]$MaxRestarts = 8,
-  [int]$RestartDelaySeconds = 3
+  [int]$RestartDelaySeconds = 3,
+  [ValidateRange(1, 120)]
+  [int]$StartupRetries = 30,
+  [ValidateRange(0, 60000)]
+  [int]$StartupRetryDelayMilliseconds = 1000,
+  [ValidateRange(1, 30)]
+  [int]$HealthTimeoutSeconds = 3
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,6 +51,10 @@ $script:Api = $null
 $script:ApiOwned = $false
 $script:StudioNode = $null
 $script:StudioNodeOwned = $false
+$script:Ollama = $null
+$script:OllamaOwned = $false
+$script:OmniRoute = $null
+$script:OmniRouteOwned = $false
 $script:ExternalChildren = @()
 $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
 
@@ -103,6 +117,11 @@ function Save-State {
     studioNodeUrl = "http://127.0.0.1:$StudioPort"
     studioNodePort = $StudioPort
     studioNodePid = if ($script:StudioNode) { $script:StudioNode.Id } else { $null }
+    ollamaUrl = $OllamaBaseUrl
+    ollamaPid = if ($script:Ollama) { $script:Ollama.Id } else { $null }
+    omniRouteUrl = $OmniRouteBaseUrl
+    omniRoutePid = if ($script:OmniRoute) { $script:OmniRoute.Id } else { $null }
+    bootMode = [bool]$BootMode
     supervised = (-not $NoSupervise -and -not $DryRun -and -not $Once)
     dryRun = [bool]$DryRun
     once = [bool]$Once
@@ -110,48 +129,101 @@ function Save-State {
   [IO.File]::WriteAllText($StateFile, ($state | ConvertTo-Json), $script:Utf8)
 }
 
+function Get-LoopbackBaseUrl([string]$Name, [string]$Value) {
+  $uri = $null
+  $valid = [Uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$uri)
+  if (-not $valid -or $uri.Scheme -cne 'http' -or $uri.Host -cne '127.0.0.1' -or
+      $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
+      ($uri.AbsolutePath -and $uri.AbsolutePath -ne '/')) {
+    throw "$Name must be an http URL with literal 127.0.0.1 and no path, query, fragment, or credentials."
+  }
+  return ('http://127.0.0.1:{0}' -f $uri.Port)
+}
+
 function Get-HttpResponse([string]$Uri) {
   $client = $null
+  $response = $null
   try {
     Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
     $client = New-Object System.Net.Http.HttpClient
-    $client.Timeout = [TimeSpan]::FromSeconds(4)
+    $client.Timeout = [TimeSpan]::FromSeconds($HealthTimeoutSeconds)
     $response = $client.GetAsync($Uri).GetAwaiter().GetResult()
     $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-    return @{ Status = [int]$response.StatusCode; Body = $body }
+    return @{ Status = [int]$response.StatusCode; Body = $body; Occupied = $true }
   } catch {
-    return @{ Status = 0; Body = '' }
+    return @{ Status = 0; Body = ''; Occupied = $false }
   } finally {
+    if ($response) { $response.Dispose() }
     if ($client) { $client.Dispose() }
   }
 }
 
-function Test-ApiHealth {
-  $result = Get-HttpResponse "http://127.0.0.1:$Port/api/studio/health"
-  if ($result.Status -eq 200 -and $result.Body -match '"node"') { return $true }
-  # The real route is intentionally adultOnly. A signed-in browser can use it;
-  # the supervisor only recognizes the exact fail-closed gate response.
-  if ($result.Status -eq 401 -or $result.Status -eq 403) {
+function Get-HealthResult([string]$Name, [string]$BaseUrl) {
+  $path = switch ($Name) {
+    'Ollama' { '/api/tags' }
+    'OmniRoute' { '/api/health' }
+    'Python' { '/health' }
+    'Express' { '/api/health' }
+    default { throw "Unknown health gate: $Name" }
+  }
+  $result = Get-HttpResponse ($BaseUrl + $path)
+  $ready = $false
+  if ($result.Status -eq 200) {
     try {
       $payload = $result.Body | ConvertFrom-Json -ErrorAction Stop
-      return ($payload.code -ceq 'AGE_GATE')
+      $ready = switch ($Name) {
+        'Ollama' {
+          ($payload.PSObject.Properties.Name -ccontains 'models') -and
+            ($payload.models -is [System.Collections.IEnumerable]) -and
+            ($payload.models -isnot [string])
+        }
+        'OmniRoute' { $payload.status -ceq 'ok' }
+        'Python' { $payload.ok -eq $true -and $payload.service -ceq 'hermes-studio-node' }
+        'Express' {
+          ($payload.PSObject.Properties.Name -ccontains 'node') -and ($null -ne $payload.node)
+        }
+      }
     } catch {
-      return $false
+      $ready = $false
+    }
+  } elseif ($Name -eq 'Express' -and ($result.Status -eq 401 -or $result.Status -eq 403)) {
+    try {
+      $payload = $result.Body | ConvertFrom-Json -ErrorAction Stop
+      $ready = ($payload.code -ceq 'AGE_GATE')
+    } catch {
+      $ready = $false
     }
   }
-  return $false
+  $result['Ready'] = [bool]$ready
+  return $result
 }
 
-function Test-StudioNode {
-  $result = Get-HttpResponse "http://127.0.0.1:$StudioPort/health"
-  if ($result.Status -ne 200) { return $false }
-  try {
-    $payload = $result.Body | ConvertFrom-Json -ErrorAction Stop
-    return ($payload.ok -eq $true -and $payload.service -ceq 'hermes-studio-node')
-  } catch {
-    return $false
+function Get-ApiHealth {
+  $result = Get-HealthResult 'Express' "http://127.0.0.1:$Port"
+  if (-not $result.Ready -and ($result.Status -eq 404 -or $result.Status -eq 405)) {
+    $compatibility = Get-HttpResponse "http://127.0.0.1:$Port/api/studio/health"
+    $ready = $false
+    if ($compatibility.Status -eq 200) {
+      try {
+        $payload = $compatibility.Body | ConvertFrom-Json -ErrorAction Stop
+        $ready = ($payload.PSObject.Properties.Name -ccontains 'node') -and ($null -ne $payload.node)
+      } catch { $ready = $false }
+    } elseif ($compatibility.Status -eq 401 -or $compatibility.Status -eq 403) {
+      try {
+        $payload = $compatibility.Body | ConvertFrom-Json -ErrorAction Stop
+        $ready = ($payload.code -ceq 'AGE_GATE')
+      } catch { $ready = $false }
+    }
+    $compatibility['Ready'] = [bool]$ready
+    return $compatibility
   }
+  return $result
 }
+
+function Test-ApiHealth { return (Get-ApiHealth).Ready }
+function Test-StudioNode { return (Get-HealthResult 'Python' "http://127.0.0.1:$StudioPort").Ready }
+function Test-Ollama { return (Get-HealthResult 'Ollama' $OllamaBaseUrl).Ready }
+function Test-OmniRoute { return (Get-HealthResult 'OmniRoute' $OmniRouteBaseUrl).Ready }
 
 function Test-PortInUse([int]$Candidate) {
   try {
@@ -165,36 +237,32 @@ function Test-PortInUse([int]$Candidate) {
 
 function Find-FreePort {
   $candidate = if ($Port -gt 0) { $Port } else { 3101 }
-  for ($i = 0; $i -lt 100; $i++) {
-    $script:Port = $candidate
-    if (Test-ApiHealth) {
-      Write-Log "reusing healthy Her-Me at http://127.0.0.1:$candidate"
-      return $candidate
-    }
-    if (Test-PortInUse $candidate) {
-      Write-Log "port $candidate is occupied by another process; leaving it untouched"
-      $candidate++
-      continue
-    }
+  $script:Port = $candidate
+  $health = Get-ApiHealth
+  if ($health.Ready) {
+    Write-Log "reusing healthy Her-Me at http://127.0.0.1:$candidate"
     return $candidate
   }
-  throw 'No free API port found in the next 100 candidates.'
+  if ($health.Occupied -or (Test-PortInUse $candidate)) {
+    throw "Express port $candidate is occupied by an unhealthy or unrelated service; leaving its owner untouched."
+  }
+  return $candidate
 }
 
 function Wait-Api {
-  for ($i = 0; $i -lt 40; $i++) {
+  for ($i = 1; $i -le $StartupRetries; $i++) {
     if ($script:Api -and $script:Api.HasExited) { return $false }
     if (Test-ApiHealth) { return $true }
-    Start-Sleep -Milliseconds 700
+    if ($i -lt $StartupRetries) { Start-Sleep -Milliseconds $StartupRetryDelayMilliseconds }
   }
   return $false
 }
 
 function Wait-StudioNode {
-  for ($i = 0; $i -lt 40; $i++) {
+  for ($i = 1; $i -le $StartupRetries; $i++) {
     if ($script:StudioNode -and $script:StudioNode.HasExited) { return $false }
     if (Test-StudioNode) { return $true }
-    Start-Sleep -Milliseconds 700
+    if ($i -lt $StartupRetries) { Start-Sleep -Milliseconds $StartupRetryDelayMilliseconds }
   }
   return $false
 }
@@ -209,6 +277,9 @@ function Start-Api {
   if (Test-ApiHealth) {
     Write-Log "reusing healthy Her-Me at http://127.0.0.1:$Port"
     return
+  }
+  if (Test-PortInUse $Port) {
+    throw "Express port $Port is occupied by an unhealthy or unrelated service; leaving its owner untouched."
   }
   $app = Join-Path $RepoRoot 'app'
   if (-not (Test-Path (Join-Path $app 'node_modules'))) {
@@ -227,8 +298,8 @@ function Start-Api {
     -RedirectStandardError (Join-Path $LogDir 'api.err.log')
   $script:ApiOwned = $true
   Write-Log "api started pid=$($script:Api.Id) port=$Port"
-  if (-not (Wait-Api)) { throw 'Express did not become healthy within 28 seconds.' }
-  Write-Log "api healthy at /api/studio/health on port $Port"
+  if (-not (Wait-Api)) { throw "Express did not become healthy within $StartupRetries bounded attempts." }
+  Write-Log "api healthy at /api/health on port $Port"
 }
 
 function Start-StudioNode {
@@ -267,11 +338,117 @@ function Start-StudioNode {
     -RedirectStandardError (Join-Path $LogDir 'studio-node.err.log')
   $script:StudioNodeOwned = $true
   Write-Log "studio node started pid=$($script:StudioNode.Id) port=$StudioPort"
-  if (-not (Wait-StudioNode)) { throw 'Python studio node did not become healthy within 28 seconds.' }
+  if (-not (Wait-StudioNode)) { throw "Python studio node did not become healthy within $StartupRetries bounded attempts." }
   Write-Log "studio node healthy at /health on port $StudioPort"
 }
 
+function Resolve-IntegrationExecutable([string]$Name, [string]$Path, [string[]]$RecognizedNames) {
+  if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+    throw "$Name executable is missing; refusing to substitute an unrecognized program."
+  }
+  $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+  if ($RecognizedNames -notcontains $item.Name) {
+    throw "$Name executable is not a recognized integration-owned launcher ($($RecognizedNames -join ', '))."
+  }
+  return $item.FullName
+}
+
+function Ensure-Integration {
+  param(
+    [string]$Name,
+    [string]$BaseUrl,
+    [switch]$Disabled,
+    [string]$Executable,
+    [string[]]$RecognizedNames,
+    [ref]$Process,
+    [ref]$Owned,
+    [hashtable]$ChildEnvironment = @{}
+  )
+  if ($Disabled) {
+    Write-Log "$Name skipped: disabled by command line"
+    return
+  }
+
+  $port = ([Uri]$BaseUrl).Port
+  $launchAttempted = $false
+  for ($attempt = 1; $attempt -le $StartupRetries; $attempt++) {
+    $health = Get-HealthResult $Name $BaseUrl
+    Write-Log "$Name health attempt $attempt/$StartupRetries status=$($health.Status)"
+    if ($health.Ready) {
+      if (-not $Process.Value -or $Process.Value.HasExited) {
+        $Process.Value = $null
+        $Owned.Value = $false
+        Write-Log "reusing healthy $Name on 127.0.0.1:$port without adopting its owner"
+      } else {
+        Write-Log "$Name healthy on 127.0.0.1:$port"
+      }
+      return
+    }
+    if ($health.Occupied -or (Test-PortInUse $port)) {
+      throw "$Name port $port is occupied by an unhealthy or unrelated service; leaving its owner untouched."
+    }
+
+    if (-not $launchAttempted) {
+      if ($Process.Value -and -not $Process.Value.HasExited) {
+        $launchAttempted = $true
+      } else {
+        $exe = Resolve-IntegrationExecutable $Name $Executable $RecognizedNames
+        $Process.Value = $null
+        $Owned.Value = $false
+        if ($DryRun) {
+          Write-Log "DRY would start recognized $Name launcher on 127.0.0.1:$port"
+          return
+        }
+        $previousEnvironment = @{}
+        foreach ($key in $ChildEnvironment.Keys) {
+          $previousEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
+          [Environment]::SetEnvironmentVariable($key, [string]$ChildEnvironment[$key])
+        }
+        try {
+          $Process.Value = Start-Process -FilePath $exe -ArgumentList @('serve') `
+            -WorkingDirectory (Split-Path -Parent $exe) -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput (Join-Path $LogDir "$($Name.ToLower()).out.log") `
+            -RedirectStandardError (Join-Path $LogDir "$($Name.ToLower()).err.log")
+        } finally {
+          foreach ($key in $previousEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $previousEnvironment[$key])
+          }
+        }
+        $Owned.Value = $true
+        $launchAttempted = $true
+        Write-Log "$Name started owned pid=$($Process.Value.Id) port=$port"
+      }
+    }
+    if ($attempt -lt $StartupRetries) { Start-Sleep -Milliseconds $StartupRetryDelayMilliseconds }
+  }
+  throw "$Name did not become healthy within $StartupRetries bounded attempts."
+}
+
+function Start-Ollama {
+  Ensure-Integration -Name 'Ollama' -BaseUrl $OllamaBaseUrl -Disabled:$NoOllama `
+    -Executable $OllamaExecutable -RecognizedNames @('ollama.exe') `
+    -Process ([ref]$script:Ollama) -Owned ([ref]$script:OllamaOwned)
+}
+
+function Start-OmniRoute {
+  Ensure-Integration -Name 'OmniRoute' -BaseUrl $OmniRouteBaseUrl -Disabled:$NoOmniRoute `
+    -Executable $OmniRouteExecutable -RecognizedNames @('omniroute.cmd', 'omniroute.exe') `
+    -Process ([ref]$script:OmniRoute) -Owned ([ref]$script:OmniRouteOwned) `
+    -ChildEnvironment @{
+      HOSTNAME = '127.0.0.1'
+      HOST = '127.0.0.1'
+      OLLAMA_URL = $OllamaBaseUrl
+      OMNIROUTE_URL = $OmniRouteBaseUrl
+    }
+}
+
 function Start-ExternalApps {
+  if ($BootMode) {
+    if ($WithPinokio -or $WithComfy -or $WithFreebuff) {
+      Write-Log 'optional GUI applications suppressed in boot mode'
+    }
+    return
+  }
   $comfyRoot = if ($env:HM_COMFY_ROOT) { $env:HM_COMFY_ROOT } else { 'C:\ComfyUI' }
   $comfyMain = Join-Path $comfyRoot 'main.py'
   if ($WithComfy) {
@@ -315,30 +492,42 @@ function Start-ExternalApps {
 }
 
 function Open-Studio {
-  if ($NoBrowser) { return }
+  if ($NoBrowser -or $BootMode) { return }
   if ($DryRun) { Write-Log "DRY would open http://127.0.0.1:$Port"; return }
   Start-Process "http://127.0.0.1:$Port" | Out-Null
 }
 
-function Stop-OwnedChildren {
-  if ($script:ApiOwned -and $script:Api -and -not $script:Api.HasExited) {
-    Write-Log "once cleanup stops owned api pid=$($script:Api.Id)"
-    Stop-Process -Id $script:Api.Id -Force -ErrorAction SilentlyContinue
-  }
-  if ($script:StudioNodeOwned -and $script:StudioNode -and -not $script:StudioNode.HasExited) {
-    Write-Log "once cleanup stops owned studio node pid=$($script:StudioNode.Id)"
-    Stop-Process -Id $script:StudioNode.Id -Force -ErrorAction SilentlyContinue
-  }
-  foreach ($child in @($script:ExternalChildren)) {
-    if ($child -and -not $child.HasExited) {
-      Write-Log "once cleanup stops owned optional pid=$($child.Id)"
-      Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue
+function Stop-OwnedProcess($Process, [string]$Label) {
+  if (-not $Process) { return }
+  try {
+    if ($Process.HasExited) { return }
+    $message = if ($Label -eq 'optional') { 'once cleanup stops owned optional' } else { "cleanup stops owned $Label" }
+    Write-Log "$message pid=$($Process.Id)"
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Process.Id)" -ErrorAction SilentlyContinue)
+    foreach ($child in $children) {
+      $childProcess = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+      if ($childProcess) { Stop-OwnedProcess $childProcess "$Label child" }
     }
+    Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+  } catch {
+    Write-Log "owned $Label cleanup was bounded by a process-state change"
   }
+}
+
+function Stop-OwnedChildren {
+  if ($script:ApiOwned) { Stop-OwnedProcess $script:Api 'api' }
+  if ($script:StudioNodeOwned) { Stop-OwnedProcess $script:StudioNode 'studio node' }
+  if ($script:OmniRouteOwned) { Stop-OwnedProcess $script:OmniRoute 'OmniRoute' }
+  if ($script:OllamaOwned) { Stop-OwnedProcess $script:Ollama 'Ollama' }
+  foreach ($child in @($script:ExternalChildren)) { Stop-OwnedProcess $child 'optional' }
   $script:Api = $null
   $script:ApiOwned = $false
   $script:StudioNode = $null
   $script:StudioNodeOwned = $false
+  $script:Ollama = $null
+  $script:OllamaOwned = $false
+  $script:OmniRoute = $null
+  $script:OmniRouteOwned = $false
   $script:ExternalChildren = @()
 }
 
@@ -352,7 +541,20 @@ try {
   } else {
     $script:MutexAcquired = $true
     Write-Log "boot begin root=$RepoRoot dry=$DryRun once=$Once"
-    $Port = Find-FreePort
+    $OllamaBaseUrl = Get-LoopbackBaseUrl 'OLLAMA_URL' $env:OLLAMA_URL
+    $OmniRouteBaseUrl = Get-LoopbackBaseUrl 'OMNIROUTE_URL' $env:OMNIROUTE_URL
+    $env:OLLAMA_URL = $OllamaBaseUrl
+    $env:OMNIROUTE_URL = $OmniRouteBaseUrl
+    $OllamaExecutable = if ($env:HM_OLLAMA_EXE) {
+      $env:HM_OLLAMA_EXE
+    } else {
+      Join-Path $localAppData 'Programs\Ollama\ollama.exe'
+    }
+    $OmniRouteExecutable = if ($env:HM_OMNIROUTE_EXE) {
+      $env:HM_OMNIROUTE_EXE
+    } else {
+      Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'npm\omniroute.cmd'
+    }
     if ($Build) {
       if ($DryRun) { Write-Log 'DRY would run npm run build in app' }
       else {
@@ -364,15 +566,17 @@ try {
       }
     }
 
+    Start-Ollama
+    Start-OmniRoute
+    Start-StudioNode
+    $Port = Find-FreePort
     if ($DryRun) {
-      Start-StudioNode
       Start-ExternalApps
       Save-State
       Write-Log "dry plan ready: http://127.0.0.1:$Port"
       Open-Studio
     } else {
       Start-Api
-      Start-StudioNode
       Start-ExternalApps
       Save-State
       Open-Studio
@@ -383,17 +587,22 @@ try {
         $unhealthy = 0
         while ($true) {
           Start-Sleep -Seconds $WatchdogIntervalSeconds
+          $ollamaUp = ($NoOllama -or (Test-Ollama))
+          $omniRouteUp = if ($ollamaUp) { $NoOmniRoute -or (Test-OmniRoute) } else { $true }
+          $nodeUp = if ($omniRouteUp) { $NoStudioNode -or (Test-StudioNode) } else { $true }
           $apiGone = ($script:Api -and $script:Api.HasExited)
-          $apiUp = (-not $apiGone -and (Test-ApiHealth))
-          $nodeUp = ($NoStudioNode -or (Test-StudioNode))
-          if ($apiUp -and $nodeUp) {
+          $apiUp = if ($nodeUp) { -not $apiGone -and (Test-ApiHealth) } else { $true }
+          if ($ollamaUp -and $omniRouteUp -and $nodeUp -and $apiUp) {
             $unhealthy = 0
             if ($Once) { Write-Log 'once watchdog check passed'; break }
             continue
           }
           $unhealthy++
           if ($unhealthy -lt 2 -and -not $apiGone -and -not $Once) { continue }
-          $reason = if ($apiGone) { 'api exited' } elseif (-not $apiUp) { 'api unreachable' } else { 'studio node unreachable' }
+          $reason = if (-not $ollamaUp) { 'Ollama unreachable' }
+            elseif (-not $omniRouteUp) { 'OmniRoute unreachable' }
+            elseif (-not $nodeUp) { 'studio node unreachable' }
+            elseif ($apiGone) { 'api exited' } else { 'api unreachable' }
           Write-Log "watchdog restart requested: $reason"
           $restartTimes = @($restartTimes | Where-Object { $_ -gt (Get-Date).AddHours(-1) })
           if ($restartTimes.Count -ge $MaxRestarts) {
@@ -404,22 +613,37 @@ try {
           $delay = [Math]::Min(30, $RestartDelaySeconds * [Math]::Pow(2, [Math]::Min($restartTimes.Count, 4)))
           if ($delay -gt 0) { Start-Sleep -Seconds $delay }
           $restartTimes += Get-Date
-          if (-not $apiUp) {
-            if ($apiGone) { Write-Log 'api exited; restarting owned child' }
-            elseif ($script:Api -and -not $script:Api.HasExited) {
-              Write-Log "stopping hung owned api pid=$($script:Api.Id)"
-              Stop-Process -Id $script:Api.Id -Force -ErrorAction SilentlyContinue
+          if (-not $ollamaUp) {
+            if ($script:OllamaOwned -and $script:Ollama -and -not $script:Ollama.HasExited) {
+              Stop-OwnedProcess $script:Ollama 'hung Ollama'
             }
-            Start-Api
-            Write-Log 'api healthy again after watchdog restart'
+            Start-Ollama
+            if (-not (Test-Ollama)) { throw 'Ollama failed its post-restart health check.' }
+            Write-Log 'Ollama healthy again after watchdog restart'
+          }
+          if (-not $omniRouteUp) {
+            if ($script:OmniRouteOwned -and $script:OmniRoute -and -not $script:OmniRoute.HasExited) {
+              Stop-OwnedProcess $script:OmniRoute 'hung OmniRoute'
+            }
+            Start-OmniRoute
+            if (-not (Test-OmniRoute)) { throw 'OmniRoute failed its post-restart health check.' }
+            Write-Log 'OmniRoute healthy again after watchdog restart'
           }
           if (-not $nodeUp -and -not $NoStudioNode) {
             if ($script:StudioNodeOwned -and $script:StudioNode -and -not $script:StudioNode.HasExited) {
-              Stop-Process -Id $script:StudioNode.Id -Force -ErrorAction SilentlyContinue
+              Stop-OwnedProcess $script:StudioNode 'hung studio node'
             }
             Start-StudioNode
             if (-not (Test-StudioNode)) { throw 'Studio node failed its post-restart health check.' }
             Write-Log 'studio node healthy again after watchdog restart'
+          }
+          if (-not $apiUp) {
+            if ($apiGone) { Write-Log 'api exited; restarting owned child' }
+            elseif ($script:ApiOwned -and $script:Api -and -not $script:Api.HasExited) {
+              Stop-OwnedProcess $script:Api 'hung api'
+            }
+            Start-Api
+            Write-Log 'api healthy again after watchdog restart'
           }
           Save-State
           if ($Once) { Write-Log 'once watchdog restart complete'; break }
@@ -432,7 +656,7 @@ try {
   $script:ExitCode = 1
 } finally {
   if ($script:MutexAcquired) {
-    if ($Once) { Stop-OwnedChildren }
+    if ($Once -or $script:ExitCode -ne 0) { Stop-OwnedChildren }
     Save-State
     try { $mutex.ReleaseMutex() } catch {}
   }

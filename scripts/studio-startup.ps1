@@ -58,14 +58,19 @@ foreach ($entry in @(
   @{ Name = 'NoBrowser'; Value = $NoBrowser },
   @{ Name = 'NoSupervise'; Value = $NoSupervise },
   @{ Name = 'NoStudioNode'; Value = $NoStudioNode },
-  @{ Name = 'WithPinokio'; Value = $WithPinokio },
-  @{ Name = 'WithComfy'; Value = $WithComfy },
-  @{ Name = 'WithFreebuff'; Value = $WithFreebuff },
   @{ Name = 'Build'; Value = $Build }
 )) {
   if ($entry.Value) { $arguments += "-$($entry.Name)" }
 }
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($arguments -join ' ')
+$logonArguments = @($arguments)
+foreach ($entry in @(
+  @{ Name = 'WithPinokio'; Value = $WithPinokio },
+  @{ Name = 'WithComfy'; Value = $WithComfy },
+  @{ Name = 'WithFreebuff'; Value = $WithFreebuff }
+)) {
+  if ($entry.Value) { $logonArguments += "-$($entry.Name)" }
+}
+$logonAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($logonArguments -join ' ')
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
   -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
@@ -74,17 +79,18 @@ $registered = @()
 try {
   if (-not $NoLogonTask) {
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
-    Register-ScheduledTask -TaskName $LogonTask -Action $action -Trigger $trigger `
+    Register-ScheduledTask -TaskName $LogonTask -Action $logonAction -Trigger $trigger `
       -Principal $principal -Settings $settings -Force `
       -Description 'Her-Me local studio: passwordless per-user logon recovery.' | Out-Null
     $registered += $LogonTask
   }
   if ($AtBoot) {
-    $bootArguments = $arguments + @('-NoBrowser')
+    $bootArguments = $arguments + @('-NoBrowser', '-BootMode')
     $bootAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($bootArguments -join ' ')
+    $bootPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Highest
     $trigger = New-ScheduledTaskTrigger -AtStartup
     Register-ScheduledTask -TaskName $BootTask -Action $bootAction -Trigger $trigger `
-      -Principal $principal -Settings $settings -Force `
+      -Principal $bootPrincipal -Settings $settings -Force `
       -Description 'Her-Me local studio: missed-start recovery with S4U; no desktop logon changes.' | Out-Null
     $registered += $BootTask
   }
@@ -93,7 +99,7 @@ try {
     Start-ScheduledTask -TaskName $name
     Write-Host "Registered and started: $name"
   }
-  Write-Host "Studio URL: http://127.0.0.1:$(if ($Port -gt 0) { $Port } else { 3000 }) (the boot script may select the next free port)."
+  Write-Host "Studio URL: http://127.0.0.1:$(if ($Port -gt 0) { $Port } else { 3101 })"
   Write-Host 'No password was requested or stored. Automatic Windows logon and lock-screen settings were not changed.'
 } catch {
   Write-Error "Could not register Her-Me startup tasks: $($_.Exception.Message)"
