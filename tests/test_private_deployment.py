@@ -272,6 +272,25 @@ def unsafe_combo() -> dict:
     }
 
 
+def test_combo_selection_rejects_explicit_error_payload(tmp_path: Path):
+    command = tmp_path / "omniroute.bat"
+    command.write_text(
+        '@echo off\necho {"error":true,"active":null}\nexit /b 0\n',
+        encoding="ascii",
+    )
+    command_literal = str(command).replace("'", "''")
+    result = run_function_harness(
+        f"$OmniRouteCommand = '{command_literal}'\n"
+        "Get-OmniRouteComboSelection | ConvertTo-Json -Depth 5 -Compress",
+        scripts=[VERIFY],
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    selection = json.loads(result.stdout)
+    assert selection["observed"] is False
+    assert selection["active"] is None
+    assert selection["error"] == "invalid_combo_selection_json"
+
+
 def test_live_combo_remediation_replaces_a_preexisting_unsafe_combo():
     invocation = r"""
 $script:existing = $fixture

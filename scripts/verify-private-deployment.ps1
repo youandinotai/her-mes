@@ -129,6 +129,7 @@ function Get-OmniRouteComboSelection {
     $end = $raw.LastIndexOf('}')
     if ($start -lt 0 -or $end -le $start) { throw 'missing_json' }
     $payload = $raw.Substring($start, $end - $start + 1) | ConvertFrom-Json
+    if ($payload.PSObject.Properties.Name -contains 'error' -and $payload.error -eq $true) { throw 'combo_selection_error' }
     if ($payload.PSObject.Properties.Name -notcontains 'active') { throw 'missing_active' }
     $active = $payload.active
     if ($null -eq $active) {
