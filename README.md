@@ -148,65 +148,107 @@ checklist and `skills/nsfw-local-studio/SKILL.md` for the procedure.
 
 3D runs through the `blender` MCP against the local Blender 5.3 install.
 
-## Studio app (browser)
+## Mission Control local deployment
 
-`app/` is the browser studio: an age-gated world book, cast, quest lab, live 3D
-blockout and an agent that drives all of it. The model chooses a tool, the server
-writes it to the world, the preview updates in the same response.
+`app/` is the 21+ browser studio: world book, cast, quest lab, live 3D blockout,
+guided creator, narration, and an agent that writes to the active world. This
+deployment is **personal, single-admin, and pre-commercial**; it has no checkout,
+payment, customer, or multi-tenant flow.
 
-```
-cd app
-npm install
-npm run build
-npm run studio       # web app + Python studio node
-```
+### Runtime configuration and secrets
 
-`npm run studio` starts both services. `npm start` starts only the web app.
-For hot reload, run `npm run dev:api` and `npm run dev` in two terminals.
-`dev:api` uses the cross-platform `app/scripts/dev-api.mjs` wrapper and defaults
-to port 3001 without Unix-only shell assignment.
-
-### Windows startup and power-loss recovery
-
-From the repository root, inspect the startup plan without launching anything:
+The real runtime file is `%LOCALAPPDATA%\HerMeStudio\studio.env`. The repository’s
+`.env.example` is a placeholder reference, not the file loaded by the launcher.
+Import an owner-supplied source file without displaying its contents:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-boot.ps1 `
-  -RepoRoot (Get-Location) -DryRun -NoBrowser -NoStudioNode
+.\scripts\import-local-env.ps1 `
+  -SourcePath 'C:\path\to\owner-supplied.env' `
+  -DestinationPath "$env:LOCALAPPDATA\HerMeStudio\studio.env"
 ```
 
-Start the local Express and Python services with real health checks and a
-bounded watchdog:
+The importer reads exactly `OMNIROUTE_API_KEY` and `CHEAPER_INFERENCE_API_KEY`,
+ignores unrelated source values, preserves existing non-empty `HM_ADMIN_KEY` and
+`STUDIO_TOKEN` values or generates random replacements, and applies an owner-only
+ACL. Never paste real keys into documentation, logs, commits, or chat.
+
+### Start the ordered local stack
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-boot.ps1 `
-  -RepoRoot (Get-Location) -Build
+npm --prefix app ci
+.\scripts\studio-boot.ps1
 ```
 
-The supervisor binds services to loopback, skips occupied ports without killing
-their owners, probes `/api/studio/health` and Python `/health`, and writes logs
-and state under `%LOCALAPPDATA%\HerMeStudio`. An exact JSON `AGE_GATE` response
-from the protected Express health route means the service is alive but still
-requires the normal 21+ gate; it does not bypass authentication.
+Use the deployment launcher rather than the development helper. The normal
+launcher opens `http://127.0.0.1:3101` and leaves its watchdog running. Use
+`-NoSupervise` to start and exit, `-NoBrowser` to suppress the browser, `-Build`
+to build first, or `-DryRun` to preview without launching, building, opening a
+browser, or changing tasks.
 
-For passwordless per-user recovery, after the dry-run and smoke test pass:
+| Start order | Service | Literal loopback address | Health gate |
+|---:|---|---|---|
+| 1 | Ollama | `127.0.0.1:11434` | `/api/tags` |
+| 2 | OmniRoute | `127.0.0.1:20128` | `/api/health` |
+| 3 | Her-Me Python compute node | `127.0.0.1:4311` | `/health` |
+| 4 | Her-Me Express / Mission Control | `127.0.0.1:3101` | `/api/health` |
+
+The launcher never takes a port from an existing owner. Existing listeners must
+be loopback-only and have a recognized executable; otherwise startup fails closed
+and leaves the listener untouched. State and logs are under
+`%LOCALAPPDATA%\HerMeStudio`. See [docs/STUDIO-BOOT.md](docs/STUDIO-BOOT.md) for
+scheduled recovery, Tailscale owner steps, verification, and troubleshooting.
+
+### Provider lanes, narration, and motion
+
+[docs/SETUP-PROVIDER-AUTH.md](docs/SETUP-PROVIDER-AUTH.md) contains the OmniRoute
+dry-run/apply workflow and verified local model configuration. Interactive NSFW
+writing and judging require the local adult combo. Hosted providers, including
+Cheaper Inference, are SFW-only; a loopback gateway address alone does not prove
+local execution. The guided creator orders lane choices **NSFW then SFW**, groups
+genre/dynamics/vibe chips, and shows live provider/model states.
+
+Narration uses pinned Kokoro ONNX assets on **CPU only**, with verified voices
+`af_heart` and `af_bella`:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-startup.ps1 `
-  -RepoRoot (Get-Location) -NoBrowser
+.\scripts\install-local-tts.ps1
+& "$env:LOCALAPPDATA\HerMeStudio\venvs\tts\Scripts\python.exe" .\scripts\verify-local-tts.py
 ```
 
-This registers a Task Scheduler S4U logon task with `StartWhenAvailable` and no
-stored password. Add `-AtBoot` for a separate missed-start boot task. Remove
-only these tasks with `scripts/studio-startup.ps1 -Uninstall`. The companion
-`scripts/studio-autologon.ps1` is read-only: it does not change automatic
-Windows logon, lock-screen policy, or passwords.
+The verifier blocks socket connections and writes synthetic WAVs only to ignored
+`outputs/tts-verification`.
 
-ComfyUI, Pinokio, and Freebuff remain disabled unless their explicit switches
-and local paths are supplied. See [docs/STUDIO-BOOT.md](docs/STUDIO-BOOT.md) for
-smoke tests, optional integrations, task inspection/removal, and the limits of
-power-loss verification. A real reboot is still required to prove recovery
-after power loss.
+Motion conversion uses the Bear compatibility rig, separate 128-frame chunks, at
+most 4096 frames / 32 chunks, `dino_batch_size=1`, and serialized jobs. It does
+**not** claim human retargeting, seamless stitching, visual-quality approval, or
+lag-free simultaneous GPU rendering. `scripts/verify-motion-product.py` selects
+original private media from `.tmp/mocap-spike/all-inputs.json`; it has no
+synthetic-input mode and must not be run where that media is off limits.
+
+### Verification and current access status
+
+```powershell
+python -m pytest tests -q
+node --test app/server/*.test.mjs
+node --test app/src/worldCreation.test.ts app/src/narrationVoices.test.ts app/src/modalFocus.test.ts
+npm --prefix app run build
+.\scripts\verify-startup-recovery.ps1
+.\scripts\verify-private-deployment.ps1 -RedactionSelfTest
+```
+
+`verify-private-deployment.ps1` without `-RedactionSelfTest` is a live verifier
+that activates and restores providers; run it only when those mutations are
+authorized. The startup verifier is read-only, but healthy services do not prove
+that scheduled tasks exist or that a reboot succeeded.
+
+The intended owner-only tailnet URLs are
+`https://studio-4070ti.tail58b3ed.ts.net/` and
+`https://studio-4070ti.tail58b3ed.ts.net:8443/`; they are **not currently
+Serve-verified**. Tailscale administration/ACL/tag/Serve setup, visible-UAC task
+registration and direct registered-task/session validation, Pinokio GUI
+observation, S24 Ultra phone observation, and an actual reboot remain owner-only
+checks. Remote MCP stays disabled unless authentication, scope enforcement, and
+wrong-scope rejection all pass.
 
 - **Age gate:** 21+ is checked on the server from a date of birth. Every read
   and write needs the signed session; the adult lane is hidden from the safe
@@ -227,7 +269,7 @@ after power loss.
 work uses that machine's CPU and GPU, not this VM.
 
 ```
-python studio_node/server.py        # http://127.0.0.1:4310
+python studio_node/server.py        # http://127.0.0.1:4311
 export BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe"
 ```
 
@@ -241,12 +283,13 @@ export BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe
   through `blender_ops.py`. VRM needs a rigged armature and the VRM add-on; the
   blockout has no bones, so VRM fails with that reason until you rig it. A GLB
   export always works.
-- **Security:** the service binds to 127.0.0.1 and needs the token in
-  `studio_node/.token` (created on first run, gitignored). Adult jobs must carry
+- **Security:** the service binds to 127.0.0.1 and uses `STUDIO_TOKEN` from the
+  protected runtime environment, falling back to the gitignored
+  `studio_node/.token` for standalone development. Adult jobs must carry
   `ageVerified: true` from the gated app.
-- **Model setup:** run `ollama signin` on the studio node, then `ollama run
-  minimax-m3:cloud` and `ollama run kimi-k3.1-pro:cloud` once. The app's presets
-  point at `http://127.0.0.1:11434/v1`.
+- **Model setup:** use the verified local Ollama models and OmniRoute combo in
+  `docs/SETUP-PROVIDER-AUTH.md`. Do not configure `:cloud` models for NSFW work;
+  the local provider URL is `http://127.0.0.1:11434/v1`.
 - **Images:** configure a local image endpoint and model in Setup for the adult
   lane. No adult image key or cloud endpoint is seeded. Local services may use
   an empty key; a remote SFW provider still needs its own key. Adult generation

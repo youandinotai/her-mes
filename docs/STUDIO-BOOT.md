@@ -1,153 +1,186 @@
 # Her-Me local startup and recovery
 
-These scripts recover **this repository's** local adult studio. They do not
-launch a separate clean-lane installation, change Windows automatic logon, or
-collect a Windows password. The deployable interface is the local browser app;
-no native desktop shell is implied.
+These scripts run **this repository’s** Mission Control stack on literal
+`127.0.0.1`. They do not change Windows automatic logon or lock-screen policy,
+store a Windows password, or imply a native desktop shell. The deployment is
+personal, single-admin, and pre-commercial.
 
-## Preflight
+## Current evidence and limits
 
-From the repository root on Windows 11:
+Ollama, OmniRoute, the Python compute node, and Express were observed healthy on
+their literal ports. Both scheduled tasks were `NotFound`, so registered-task
+recovery is not installed or proven. Tailscale Serve, Pinokio GUI usability,
+S24 Ultra access, and actual reboot/power-loss recovery remain unverified owner
+steps. Do not infer those successes from a healthy local service.
 
-```powershell
-cd app
-npm install
-npm run build
-cd ..
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-boot.ps1 `
-  -RepoRoot (Get-Location) -DryRun -NoBrowser -NoStudioNode
-```
+## Runtime environment
 
-`-DryRun` selects ports, probes real health routes, reports optional
-integrations, and writes a plan/state without launching processes, building, or
-opening a browser. It does not register scheduled tasks. Install dependencies
-and build from `app/`, not the repository root.
-
-## Start now
+The launcher reads `%LOCALAPPDATA%\HerMeStudio\studio.env`; `.env.example` is only
+a placeholder reference. From the repository root, import the owner’s source
+file without printing it:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-boot.ps1 `
-  -RepoRoot (Get-Location) -Build
+.\scripts\import-local-env.ps1 `
+  -SourcePath 'C:\path\to\owner-supplied.env' `
+  -DestinationPath "$env:LOCALAPPDATA\HerMeStudio\studio.env"
 ```
 
-The supervisor:
+Only `OMNIROUTE_API_KEY` and `CHEAPER_INFERENCE_API_KEY` are imported from the
+source. Unrelated source values are ignored. Existing non-empty `HM_ADMIN_KEY`
+and `STUDIO_TOKEN` values are preserved; missing values are randomly generated.
+The destination directory/file receive an owner-only ACL. The importer writes
+the literal deployment defaults shown in `.env.example`.
 
-- starts Express with `HM_HOST=127.0.0.1` and the Python compute node with
-  `STUDIO_HOST=127.0.0.1`;
-- selects a free web port beginning at `3000` (or `-Port`) and a compute port
-  defaulting to `4310` (or `-StudioPort`);
-- probes Express at `/api/studio/health` and Python at `/health`;
-- treats only an HTTP 200 studio-health response, or an HTTP 401/403 JSON
-  response whose exact `code` is `AGE_GATE`, as a live Express service. The
-  latter means the age gate is still closed; it is not an authentication bypass;
-- never kills a process merely because its desired port is occupied;
-- writes logs and selected URLs/PIDs to `%LOCALAPPDATA%\HerMeStudio` (or the
-  explicit `HM_STUDIO_STATE_DIR` directory), outside Git;
-- checks services every 15 seconds and applies bounded exponential backoff,
-  capped at eight restarts in one hour by default.
+## Preflight and start
 
-Open the reported URL, normally <http://127.0.0.1:3000/>. The browser still
-requires the normal 21+ age gate. `-NoBrowser` suppresses opening it;
-`-NoSupervise` starts services and exits without the watchdog; `-NoStudioNode`
-skips Python when it is not needed.
-
-Useful controls:
+Install dependencies and preview the ordered plan:
 
 ```powershell
-# One controlled watchdog check/restart, then stop only children started here.
-powershell -File .\scripts\studio-boot.ps1 -Once -NoBrowser -NoStudioNode `
-  -WatchdogIntervalSeconds 1 -RestartDelaySeconds 0 -MaxRestarts 1
-
-# Use different ports without changing unrelated listeners.
-powershell -File .\scripts\studio-boot.ps1 -Port 3100 -StudioPort 4311 -NoBrowser
+npm --prefix app ci
+.\scripts\studio-boot.ps1 -DryRun -NoBrowser
 ```
 
-`-Once` is for a bounded smoke test, not a persistent service. Optional
-integrations are off unless explicitly requested:
+`-DryRun` performs no launches, build, browser opening, or task changes. Start
+the supervised stack and build the frontend when needed:
+
+```powershell
+.\scripts\studio-boot.ps1 -Build
+```
+
+The normal launcher opens `http://127.0.0.1:3101` after health checks and leaves
+the watchdog running. Useful controls:
+
+```powershell
+# Start without the watchdog or browser.
+.\scripts\studio-boot.ps1 -NoSupervise -NoBrowser
+
+# One bounded watchdog check; stop only children started by this invocation.
+.\scripts\studio-boot.ps1 -Once -NoBrowser
+
+# Explicit defaults (zero also normalizes to 3101 for Express).
+.\scripts\studio-boot.ps1 -Port 3101 -StudioPort 4311
+```
+
+The browser still requires the normal 21+ gate. `-NoStudioNode`, `-NoOllama`,
+and `-NoOmniRoute` are deliberate exclusions, not the full deployment.
+
+## Ordered gates and listener safety
+
+| Order | Service | Address | Required health response |
+|---:|---|---|---|
+| 1 | Ollama | `127.0.0.1:11434` | HTTP 200 `/api/tags` with a `models` collection |
+| 2 | OmniRoute | `127.0.0.1:20128` | HTTP 200 `/api/health` with `status="ok"` |
+| 3 | Python compute node | `127.0.0.1:4311` | HTTP 200 `/health`, `ok=true`, service `hermes-studio-node` |
+| 4 | Express | `127.0.0.1:3101` | HTTP 200 `/api/health` with `node`; protected `AGE_GATE` is a compatibility fallback |
+
+An occupied port is never taken from its owner. Existing listeners must be
+loopback-only and have a recognized process executable. Unrecognized listeners
+are left untouched and startup fails. `HM_REUSE_LOOPBACK_EXECUTABLES` may contain
+a semicolon-separated list of full executable paths for externally managed
+listeners; relative paths are rejected. Do not add an executable merely to make
+an unknown listener pass.
+
+The watchdog checks every 15 seconds by default, with bounded retries/restarts.
+State and logs are under `%LOCALAPPDATA%\HerMeStudio` (or the explicit
+`HM_STUDIO_STATE_DIR`), outside Git. The boot script does not read or write
+private prompt content.
+
+## Optional desktop integrations
+
+Optional integrations are off unless explicitly requested and their local paths
+are configured:
 
 ```powershell
 $env:HM_COMFY_ROOT = 'C:\path\to\ComfyUI'
 $env:HM_PINOKIO_EXE = 'C:\path\to\Pinokio.exe'
 $env:HM_FREEBUFF_EXE = 'C:\path\to\Freebuff.exe'
-powershell -File .\scripts\studio-boot.ps1 -WithComfy -WithPinokio -WithFreebuff
+.\scripts\studio-boot.ps1 -WithComfy -WithPinokio -WithFreebuff
 ```
 
-Missing optional applications are logged and skipped. ComfyUI is bound to
-loopback when launched. These switches do not install anything or prove that a
-local image model exists.
+Missing optional applications are logged and skipped. These switches do not
+prove a GUI is usable or that a local image model exists. Pinokio is logon-only
+in scheduled recovery; it is not launched by the boot task.
 
-## Passwordless per-user recovery
+## Scheduled recovery — owner action required
 
-The script path is relative to the **current directory**, not to the repository.
-For example, running `-File .\scripts\studio-startup.ps1` from
-`C:\Users\joshi` looks for `C:\Users\joshi\scripts\studio-startup.ps1` and
-fails even when the repository copy exists. Use an absolute path from any
-directory (the path below is this worktree's actual location):
+Run the installer only after the boot checks pass, from the repository root:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "C:\STUDIO-4070TI\copilot-worktrees\her-mes\youandinotai-refactored-couscous\scripts\studio-startup.ps1" -RepoRoot "C:\STUDIO-4070TI\copilot-worktrees\her-mes\youandinotai-refactored-couscous" -Port 3101 -StudioPort 4311 -NoBrowser -AtBoot
+.\scripts\studio-startup.ps1 -AtBoot -NoBrowser -WithPinokio
 ```
 
-Or explicitly change directory first, then use the relative script path:
+Approve the visible Windows UAC prompt if requested. Do not suppress UAC.
 
-```powershell
-Set-Location "C:\STUDIO-4070TI\copilot-worktrees\her-mes\youandinotai-refactored-couscous"
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\studio-startup.ps1" -RepoRoot (Get-Location) -Port 3101 -StudioPort 4311 -NoBrowser -AtBoot
-```
+- `HerMe-Studio-Logon` uses the current user’s **interactive**, limited token at
+  logon and may launch selected desktop integrations.
+- `HerMe-Studio-Boot` uses the current user’s **S4U**, highest-available token at
+  startup for missed-start core recovery. It never opens a browser or launches
+  Pinokio/ComfyUI/Freebuff.
+- Both use `StartWhenAvailable`, bounded task restart settings, and no stored
+  password. Registration starts the selected tasks immediately.
+- Registration alone is not proof. The owner must inspect both definitions,
+  execute the registered tasks directly, and observe their actual session and
+  process behavior.
 
-After the dry-run and a controlled smoke test pass, register the current user's
-logon task:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\studio-startup.ps1 `
-  -RepoRoot (Get-Location) -NoBrowser
-```
-
-To preserve deliberately selected web and compute ports, pass both through:
-
-```powershell
-powershell -File .\scripts\studio-startup.ps1 -Port 3101 -StudioPort 4311 -NoBrowser
-```
-
-This uses Task Scheduler's per-user **S4U** logon type, `StartWhenAvailable`,
-bounded task restart settings, and no embedded credentials. To also register a
-missed-start recovery task at boot, add `-AtBoot`; it forces `-NoBrowser` for
-that task. Use `-NoLogonTask -AtBoot` only when boot recovery without the logon
-task is intentional. Registration can require an elevated terminal, depending
-on Windows policy.
-
-Inspect or remove the tasks:
+Inspect, verify, or remove only these tasks:
 
 ```powershell
 Get-ScheduledTask -TaskName HerMe-Studio-Logon,HerMe-Studio-Boot -ErrorAction SilentlyContinue
-powershell -File .\scripts\studio-startup.ps1 -Uninstall
+.\scripts\verify-startup-recovery.ps1
+.\scripts\studio-startup.ps1 -Uninstall
 ```
 
-Removal unregisters only these two tasks; it does not delete application files
-or local state. The installer starts registered tasks immediately and reports
-their names. It does not change automatic desktop logon or lock-screen policy.
+The read-only verifier accepts only `Ready`, `Running`, or `Queued` task states;
+`Disabled`, `Unknown`, and `NotFound` fail. Uninstall keeps application files and
+local state. `scripts/studio-autologon.ps1` is a separate read-only report and
+does not change automatic logon.
 
-For a read-only report of the current Windows automatic-logon value and Her-Me
-task state:
+## Tailscale Serve — owner action required
+
+The intended URLs are:
+
+- `https://studio-4070ti.tail58b3ed.ts.net/` → `http://127.0.0.1:3101`
+- `https://studio-4070ti.tail58b3ed.ts.net:8443/` → `http://127.0.0.1:20128`
+
+They are not currently Serve-verified. The owner must sign in to the Tailscale
+admin console directly, read/archive the live policy, and merge
+`scripts/tailscale-hermes-policy.hujson` while preserving unrelated rules. The
+fragment grants only `youandinotai@github` access to `tag:hermes-server` on
+443/8443; assign only that tag to this workstation. Do not blindly replace a
+newer tailnet policy.
+
+After the owner enables Serve for the tailnet, add only the two mappings:
 
 ```powershell
-powershell -File .\scripts\studio-autologon.ps1
+tailscale serve --https=443 http://127.0.0.1:3101
+tailscale serve --https=8443 http://127.0.0.1:20128
+tailscale serve status
+tailscale funnel status
 ```
 
-That report never asks for, displays, stores, or changes a password. Service
-recovery and automatic desktop logon are separate decisions.
+Do **not** use `tailscale serve reset`; unrelated Serve configuration must be
+preserved. Do not enable Funnel. Forwarded requests never receive implicit owner
+access: complete the age gate and use the owner-key unlock for owner features.
+The owner must then run the full private verifier and perform the phone check;
+local loopback success is not phone evidence.
 
-## Development launcher
+## Verification and troubleshooting
 
-`npm run dev:api` uses `app/scripts/dev-api.mjs`, which sets `PORT=3001` through
-Node rather than Unix-only shell assignment. It works in PowerShell, cmd, and
-POSIX shells. `npm run dev` remains the Vite frontend launcher.
+```powershell
+# Read-only service and scheduled-task checks.
+.\scripts\verify-startup-recovery.ps1
 
-## Verification limits
+# Redaction-only check; no provider activation.
+.\scripts\verify-private-deployment.ps1 -RedactionSelfTest
+```
 
-The test suite uses temporary directories, fake HTTP services, and temporary
-Node children; it never registers tasks. A real cold start and one bounded
-watchdog restart can be checked locally with `-Once`. A true power-loss/reboot
-recovery claim requires an actual reboot and inspection of the scheduled task,
-selected URL, and health routes afterward; a local smoke test alone does not
-prove it.
+Without `-RedactionSelfTest`, the private verifier activates/restores providers
+and performs live Tailscale/authentication checks. Run it only when those live
+mutations are authorized. It redacts configured secrets, but never paste its
+runtime environment into logs or chat.
+
+For startup failures, inspect `%LOCALAPPDATA%\HerMeStudio\boot.log` and
+`state.json`, confirm each health gate in order, and verify listener ownership.
+Do not kill or adopt an unknown process. A local `-Once` smoke test, direct task
+execution, and an actual reboot are different evidence levels; only the last
+proves reboot/power-loss recovery.
