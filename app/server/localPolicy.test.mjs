@@ -55,12 +55,16 @@ function chatPayload(verdict = clearVerdict()) {
   return { choices: [{ message: { content: JSON.stringify(verdict) } }] };
 }
 
-test('loopback validation accepts only explicit local HTTP hosts', async () => {
+test('loopback validation accepts only literal 127.0.0.1 HTTP hosts', async () => {
   const { isLoopbackUrl } = await import('./localPolicy.mjs');
-  for (const value of ['http://localhost:11434/v1', 'https://127.0.0.1/v1', 'http://[::1]:4310']) {
+  for (const value of ['http://127.0.0.1:11434/v1', 'https://127.0.0.1/v1']) {
     assert.equal(isLoopbackUrl(value), true, value);
   }
   for (const value of [
+    'http://localhost:11434/v1',
+    'https://localhost:11434/v1',
+    'http://[::1]:4310',
+    'https://[::1]:4310',
     'https://api.x.ai/v1',
     'http://localhost.evil.example/v1',
     'http://user:pass@127.0.0.1/v1',
@@ -452,6 +456,38 @@ test('runAgent propagates owner authorization through a model tool call', async 
     assert.equal(steps.length, 1);
     assert.equal(steps[0].tool, 'generate_image');
     assert.equal(steps[0].ok, true);
+  } finally {
+    await server.close();
+  }
+});
+
+test('agent system prompt routes guided dynamics and vibes with the world context', async () => {
+  const { db } = await setupStore();
+  const world = db.worlds.find((entry) => entry.lane === 'sfw');
+  world.dynamics = ['Slow burn', 'Found family'];
+  world.vibes = ['Dreamlike', 'Playful'];
+  let requestBody;
+  const server = await fakeServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      requestBody = JSON.parse(raw);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { content: 'Guided context received.' } }] }));
+    });
+  });
+  try {
+    const result = await runAgent({
+      provider: { label: 'Local agent', baseUrl: server.baseUrl, model: 'local-agent', apiKey: '' },
+      world,
+      lane: 'sfw',
+      messages: [{ role: 'user', content: 'Continue the story.' }],
+    });
+    assert.equal(result.reply, 'Guided context received.');
+    const system = requestBody.messages.find((message) => message.role === 'system');
+    assert.ok(system);
+    assert.ok(system.content.includes('"dynamics":["Slow burn","Found family"]'));
+    assert.ok(system.content.includes('"vibes":["Dreamlike","Playful"]'));
   } finally {
     await server.close();
   }

@@ -38,7 +38,7 @@ export function toggleChip(values: string[], value: string): string[] {
 function isLoopback(baseUrl: string): boolean {
   try {
     const url = new URL(baseUrl);
-    return ['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+    return ['http:', 'https:'].includes(url.protocol) && url.hostname === '127.0.0.1';
   } catch {
     return false;
   }

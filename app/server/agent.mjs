@@ -524,6 +524,8 @@ function systemPrompt(world, lane) {
     title: world.title,
     genre: world.genre,
     logline: world.logline,
+    dynamics: Array.isArray(world.dynamics) ? world.dynamics : [],
+    vibes: Array.isArray(world.vibes) ? world.vibes : [],
     lane,
     lore: bundle.lore.map((l) => ({ kind: l.kind, title: l.title })),
     cast: bundle.characters.map((c) => ({ name: c.name, age: c.age, role: c.role })),

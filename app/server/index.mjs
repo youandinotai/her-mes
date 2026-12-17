@@ -318,7 +318,11 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
   }
   const logline = clean(req.body?.logline, 600);
   const genre = clean(req.body?.genre, 80);
-  const providerId = clean(req.body?.providerId, 100);
+  const rawProviderId = req.body?.providerId;
+  if (rawProviderId !== undefined && rawProviderId !== null && typeof rawProviderId !== 'string') {
+    return fail(res, 400, 'World provider ID must be a string or null.', 'invalid_world_provider');
+  }
+  const providerId = clean(rawProviderId, 100);
   let provider = null;
   let model = '';
   if (providerId) {
@@ -334,7 +338,14 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
       throw error;
     }
   }
-  const blocked = guardText(`${title} ${logline} ${genre}`, lane) || guardAgeText(`${title} ${logline} ${genre}`);
+  const dynamics = Array.isArray(req.body?.dynamics)
+    ? [...new Set(req.body.dynamics.map((value) => clean(value, 60)).filter(Boolean))].slice(0, 12)
+    : [];
+  const vibes = Array.isArray(req.body?.vibes)
+    ? [...new Set(req.body.vibes.map((value) => clean(value, 60)).filter(Boolean))].slice(0, 12)
+    : [];
+  const worldText = [title, logline, genre, ...dynamics, ...vibes].join(' ');
+  const blocked = guardText(worldText, lane) || guardAgeText(worldText);
   if (blocked) {
     alertLine('content guard refused a world create');
     return fail(res, 422, blocked, 'CONTENT_GUARD');
@@ -347,12 +358,8 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
     lane,
     providerId: provider?.id || null,
     model,
-    dynamics: Array.isArray(req.body?.dynamics)
-      ? [...new Set(req.body.dynamics.map((value) => clean(value, 60)).filter(Boolean))].slice(0, 12)
-      : [],
-    vibes: Array.isArray(req.body?.vibes)
-      ? [...new Set(req.body.vibes.map((value) => clean(value, 60)).filter(Boolean))].slice(0, 12)
-      : [],
+    dynamics,
+    vibes,
     designDoc: '',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),

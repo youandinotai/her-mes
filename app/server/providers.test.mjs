@@ -340,6 +340,33 @@ test('explicit local metadata does not make a remote route eligible for NSFW', a
   assert.equal(activated.body.code, 'adult_local_only');
 });
 
+test('NSFW provider tests reject non-literal loopback hosts before inference', async () => {
+  for (const hostname of ['localhost', '[::1]']) {
+    const baseUrl = sfwProvider.baseUrl.replace('127.0.0.1', hostname);
+    const created = await request('/api/providers', {
+      method: 'POST',
+      body: {
+        label: `Non-literal ${hostname}`,
+        baseUrl,
+        model: 'local-model',
+        kind: 'openai',
+        execution: 'local',
+        allowedLanes: ['sfw', 'nsfw'],
+      },
+    });
+    assert.equal(created.status, 201, created.text);
+    const callsBefore = sfwProvider.calls.length;
+    const tested = await request(`/api/providers/${created.body.provider.id}/test`, {
+      cookie: adultCookie,
+      method: 'POST',
+      body: { lane: 'nsfw' },
+    });
+    assert.equal(tested.status, 400, `${baseUrl}: ${tested.text}`);
+    assert.equal(tested.body.code, 'adult_local_only');
+    assert.equal(sfwProvider.calls.length, callsBefore);
+  }
+});
+
 test('deleting the adult provider clears only adult selection and fails closed', async () => {
   const removed = await request('/api/providers/adult-local', { method: 'DELETE' });
   assert.equal(removed.status, 200);

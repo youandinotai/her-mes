@@ -280,6 +280,49 @@ test('hosted and incomplete explicit NSFW routes are rejected during creation', 
   assert.equal(missingModel.body.code, 'world_model_required');
 });
 
+test('present malformed provider IDs return 400 instead of selecting the active provider', async () => {
+  for (const providerId of [42, { id: 'local-b' }, ['local-b'], false]) {
+    const created = await call('/api/worlds', 'POST', {
+      title: 'Malformed Route',
+      logline: 'A malformed selection must fail closed.',
+      genre: 'Drama',
+      lane: 'nsfw',
+      providerId,
+      model: 'world-local-b',
+      dynamics: [],
+      vibes: [],
+    }, nsfwCookie);
+    assert.equal(created.status, 400, `${JSON.stringify(providerId)}: ${JSON.stringify(created.body)}`);
+    assert.equal(created.body.code, 'invalid_world_provider');
+  }
+
+  const legacyNull = await call('/api/worlds', 'POST', {
+    title: 'Null Legacy Route',
+    logline: 'An explicit null retains the legacy active-provider fallback.',
+    genre: 'Drama',
+    lane: 'nsfw',
+    providerId: null,
+    dynamics: [],
+    vibes: [],
+  }, nsfwCookie);
+  assert.equal(legacyNull.status, 201, JSON.stringify(legacyNull.body));
+  assert.equal(legacyNull.body.world.providerId, null);
+});
+
+test('guided dynamics and vibes remain inside world content guards', async () => {
+  for (const field of ['dynamics', 'vibes']) {
+    const created = await call('/api/worlds', 'POST', {
+      title: `Guarded ${field}`,
+      logline: 'Guided chips use the same content protections as other world fields.',
+      genre: 'Drama',
+      lane: 'sfw',
+      [field]: ['under 21'],
+    }, sfwCookie);
+    assert.equal(created.status, 422, `${field}: ${JSON.stringify(created.body)}`);
+    assert.equal(created.body.code, 'CONTENT_GUARD');
+  }
+});
+
 test('legacy worlds without provider selection retain active-provider behavior', async () => {
   const created = await call('/api/worlds', 'POST', {
     title: 'Legacy Route',

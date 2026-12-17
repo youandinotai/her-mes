@@ -72,6 +72,18 @@ test('hosted providers are excluded from NSFW even behind loopback; SFW keeps lo
   assert.deepEqual(filterProvidersForLane([httpsLocal, remoteLocal], 'nsfw').map((p) => p.id), ['https-local']);
 });
 
+test('NSFW provider filtering requires literal 127.0.0.1 loopback URLs', () => {
+  for (const baseUrl of [
+    'http://localhost:11434/v1',
+    'https://localhost:11434/v1',
+    'http://[::1]:11434/v1',
+    'https://[::1]:11434/v1',
+  ]) {
+    const nonLiteral = { ...local, id: `non-literal-${baseUrl}`, baseUrl };
+    assert.deepEqual(filterProvidersForLane([nonLiteral], 'nsfw'), [], baseUrl);
+  }
+});
+
 test('provider route labels distinguish local from SFW cloud', () => {
   assert.equal(providerRouteLabel(local), 'Local');
   assert.equal(providerRouteLabel(hosted), 'SFW cloud');

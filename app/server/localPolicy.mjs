@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { AssetError, ProviderError } from './errors.mjs';
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1']);
 
 export function isLoopbackUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return false;
