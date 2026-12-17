@@ -159,6 +159,7 @@ setTimeout(() => process.exit(0), Number(process.env.HM_FAKE_EXIT_MS || 800));
     def run_boot(
         self, *args, env=None, timeout=35, with_node=False, auto_port=True,
         fake_dependencies=True, events=None, recognize_fake_listeners=True,
+        no_browser=True,
     ):
         self.require_scripts()
         child_env = os.environ.copy()
@@ -205,7 +206,7 @@ setTimeout(() => process.exit(0), Number(process.env.HM_FAKE_EXIT_MS || 800));
             str(BOOT),
             "-RepoRoot",
             str(self.fixture),
-            "-NoBrowser",
+            *(["-NoBrowser"] if no_browser else []),
             *( [] if with_node else ["-NoStudioNode"] ),
             "-Quiet",
             *map(str, args),
@@ -531,65 +532,83 @@ function Start-ScheduledTask { param([string]$TaskName) }
         self.assertFalse(first.is_alive(), "the first boot did not finish")
         self.assertEqual(first_results[0].returncode, 0, first_results[0].stdout + first_results[0].stderr)
 
-    def test_global_core_mutex_blocks_second_core_but_allows_logon_gui(self):
-        """Global-mutex coordination is tested across processes, not Windows sessions."""
-        ready = self.base / "global-mutex-ready"
-        release = self.base / "global-mutex-release"
-        holder_script = self.base / "global-mutex-holder.ps1"
-        holder_script.write_text(
+    def test_global_sid_mutex_coordinates_real_boot_and_logon_processes(self):
+        """Real processes prove Global\\SID ownership, not separate Windows sessions."""
+        probe_script = self.base / "global-sid-mutex-probe.ps1"
+        probe_script.write_text(
             """
 $ErrorActionPreference = 'Stop'
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$name = 'Global\\HerMeStudioBoot-' + $identity.User.Value
+$name = 'Global\\HerMeStudioBoot-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $created = $false
 $mutex = [System.Threading.Mutex]::new($false, $name, [ref]$created)
+$acquired = $false
 try {
-  if (-not $mutex.WaitOne(0)) { throw 'Synthetic global mutex was already owned.' }
-  [IO.File]::WriteAllText($env:HM_MUTEX_READY, 'ready')
-  for ($i = 0; $i -lt 600 -and -not (Test-Path $env:HM_MUTEX_RELEASE); $i++) {
-    Start-Sleep -Milliseconds 50
-  }
+  $acquired = $mutex.WaitOne(0)
+  [pscustomobject]@{ CreatedNew = $created; Acquired = $acquired } | ConvertTo-Json -Compress
 } finally {
-  try { $mutex.ReleaseMutex() } catch {}
+  if ($acquired) { $mutex.ReleaseMutex() }
   $mutex.Dispose()
 }
 """.strip() + "\n",
             encoding="utf-8",
         )
-        env = os.environ.copy()
-        env.update(HM_MUTEX_READY=str(ready), HM_MUTEX_RELEASE=str(release))
-        holder = subprocess.Popen(
-            [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(holder_script)],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        try:
-            deadline = time.time() + 10
-            while not ready.exists() and holder.poll() is None and time.time() < deadline:
-                time.sleep(0.05)
-            self.assertTrue(ready.exists(), "the synthetic global mutex owner did not start")
-            pinokio = self.base / "pinokio.exe"
-            pinokio.write_bytes(b"")
-            events = []
 
-            result = self.run_boot(
+        def probe_mutex():
+            probe = self.run_powershell("-File", probe_script)
+            self.assertEqual(probe.returncode, 0, probe.stderr + probe.stdout)
+            return json.loads(probe.stdout)
+
+        boot_events = []
+        gated = self.start_fake_api(401, events=boot_events)
+        pinokio = self.base / "pinokio.exe"
+        pinokio.write_bytes(b"")
+        boot_results = []
+        boot = threading.Thread(
+            target=lambda: boot_results.append(self.run_boot(
+                "-Once", "-BootMode", "-WithPinokio", "-Port", gated.server_address[1],
+                "-WatchdogIntervalSeconds", "10", "-RestartDelaySeconds", "0",
+                env={"HM_PINOKIO_EXE": str(pinokio)}, events=boot_events, timeout=25,
+            )),
+        )
+        boot.start()
+        state_path = self.state / "HerMeStudio" / "state.json"
+        try:
+            deadline = time.time() + 15
+            while not state_path.exists() and not boot_results and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(state_path.exists(), "the real boot contender did not enter core supervision")
+            initial_state = self.state_json()
+            self.assertTrue(initial_state["bootMode"])
+
+            held = probe_mutex()
+            self.assertFalse(held["CreatedNew"], "boot did not create the exact Global\\user-SID mutex")
+            self.assertFalse(held["Acquired"], "the Global\\user-SID mutex was not owned by boot")
+
+            sentinel = dict(initial_state, sentinel="logon-must-not-write-core-state")
+            state_path.write_text(json.dumps(sentinel), encoding="utf-8")
+            logon_events = []
+            logon = self.run_boot(
                 "-DryRun", "-WithPinokio", "-StartupRetries", "1",
-                "-HealthTimeoutSeconds", "1",
-                env={"HM_PINOKIO_EXE": str(pinokio)}, events=events,
+                "-HealthTimeoutSeconds", "1", env={"HM_PINOKIO_EXE": str(pinokio)},
+                events=logon_events, no_browser=False, timeout=15,
             )
 
-            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-            self.assertEqual(events, [], "a second core supervisor probed dependencies")
-            self.assertFalse((self.state / "HerMeStudio" / "state.json").exists())
+            self.assertEqual(logon.returncode, 0, logon.stderr + logon.stdout)
+            self.assertEqual(logon_events, [], "the logon contender ran core dependency probes")
+            self.assertEqual(self.state_json(), sentinel, "the logon contender overwrote core state")
+            self.assertEqual(boot_events[:2], [("ollama", "/api/tags"), ("omniroute", "/api/health")])
+            self.assertIn(("express", "/api/health"), boot_events)
             log = self.boot_log().lower()
-            self.assertIn("another boot", log)
+            self.assertIn("another boot is already running across sessions", log)
+            self.assertIn("optional gui applications suppressed in boot mode", log)
             self.assertIn("dry would start pinokio", log)
+            self.assertIn("dry would open http://127.0.0.1:", log)
         finally:
-            release.write_text("release", encoding="utf-8")
-            try:
-                holder.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                holder.terminate()
-                holder.communicate(timeout=5)
+            boot.join(timeout=30)
+
+        self.assertFalse(boot.is_alive(), "the real boot contender did not finish")
+        self.assertEqual(boot_results[0].returncode, 0, boot_results[0].stdout + boot_results[0].stderr)
+        self.assertTrue(probe_mutex()["Acquired"], "boot did not release the Global\\user-SID mutex")
 
     def test_once_watchdog_restarts_one_owned_child_with_bounded_backoff(self):
         result = self.run_boot(
