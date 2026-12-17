@@ -1,0 +1,29 @@
+{
+  "tagOwners": {
+    "tag:hermes-server": ["autogroup:admin"]
+  },
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["youandinotai@github"],
+      "dst": ["tag:hermes-server:443,8443"]
+    }
+  ],
+  "tests": [
+    {
+      "src": "youandinotai@github",
+      "accept": [
+        "tag:hermes-server:443",
+        "tag:hermes-server:8443"
+      ],
+      "deny": [
+        "tag:hermes-server:20128",
+        "tag:hermes-server:3101",
+        "tag:hermes-server:4311",
+        "tag:hermes-server:11434",
+        "tag:hermes-server:8080",
+        "tag:hermes-server:8188"
+      ]
+    }
+  ]
+}

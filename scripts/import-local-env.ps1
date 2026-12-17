@@ -36,7 +36,7 @@ function Import-HerMeEnv {
     throw "Source environment file was not found: $sourceFullPath"
   }
 
-  $source = Read-HerMeEnv -Path $sourceFullPath
+  $source = Read-HerMeEnv -Path $sourceFullPath -NameAllowlist @('OMNIROUTE_API_KEY', 'CHEAPER_INFERENCE_API_KEY')
   $existing = if ([IO.File]::Exists($destinationFullPath)) {
     Read-HerMeEnv -Path $destinationFullPath
   } else {
@@ -52,10 +52,12 @@ function Import-HerMeEnv {
     HOSTNAME = '127.0.0.1'
   }
 
-  if ($source.ContainsKey('OMNIROUTE_API_KEY')) {
-    $imported['OMNIROUTE_API_KEY'] = $source['OMNIROUTE_API_KEY']
-  } elseif ($existing.ContainsKey('OMNIROUTE_API_KEY')) {
-    $imported['OMNIROUTE_API_KEY'] = $existing['OMNIROUTE_API_KEY']
+  foreach ($name in @('OMNIROUTE_API_KEY', 'CHEAPER_INFERENCE_API_KEY')) {
+    if ($source.ContainsKey($name)) {
+      $imported[$name] = $source[$name]
+    } elseif ($existing.ContainsKey($name)) {
+      $imported[$name] = $existing[$name]
+    }
   }
 
   foreach ($name in @('HM_ADMIN_KEY', 'STUDIO_TOKEN')) {

@@ -639,7 +639,7 @@ try {
             "OLLAMA_URL": "http://127.0.0.1:11434",
             "HOSTNAME": "127.0.0.1",
         }
-        secret_names = {"OMNIROUTE_API_KEY", "HM_ADMIN_KEY", "STUDIO_TOKEN"}
+        secret_names = {"OMNIROUTE_API_KEY", "CHEAPER_INFERENCE_API_KEY", "HM_ADMIN_KEY", "STUDIO_TOKEN"}
         self.assertEqual(set(values), set(expected) | secret_names)
         for name, expected_value in expected.items():
             self.assertEqual(values[name], expected_value, name)
@@ -966,7 +966,7 @@ $values = Read-HerMeEnv -Path $args[1]
 
     def test_boot_defaults_and_process_environment_precedence(self):
         default_result = self.run_boot("-DryRun", auto_port=False)
-        self.assertEqual(default_result.returncode, 0, default_result.stderr + default_result.stdout)
+        self.assertEqual(default_result.returncode, 0, default_result.stderr + default_result.stdout + self.boot_log())
         default_state = self.state_json()
         self.assertGreaterEqual(default_state["port"], 3101)
         self.assertLess(default_state["port"], 3201)

@@ -2,7 +2,8 @@ function Read-HerMeEnv {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory = $true)]
-    [string]$Path
+    [string]$Path,
+    [string[]]$NameAllowlist = @()
   )
 
   $values = @{}
@@ -11,6 +12,12 @@ function Read-HerMeEnv {
   foreach ($line in [IO.File]::ReadAllLines($Path)) {
     $trimmed = $line.Trim()
     if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+
+    if ($NameAllowlist.Count -gt 0) {
+      $allowlistSeparator = $line.IndexOf('=')
+      $candidate = if ($allowlistSeparator -ge 0) { $line.Substring(0, $allowlistSeparator).Trim() } else { '' }
+      if ($candidate -notin $NameAllowlist) { continue }
+    }
 
     $separator = $line.IndexOf('=')
     if ($separator -lt 1) { throw "Invalid environment entry in $Path." }
