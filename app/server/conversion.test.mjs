@@ -246,7 +246,7 @@ test.before(async () => {
   process.env.HM_DATA_DIR = dataDir;
   await initStore(dataDir);
   const db = getDb();
-  db.providers = [{ id: 'local-judge', name: 'Local judge', kind: 'openai', baseUrl: `http://127.0.0.1:4310/v1`, model: 'local-judge', apiKey: '' }];
+  db.providers = [{ id: 'local-judge', name: 'Local judge', kind: 'openai', baseUrl: `http://127.0.0.1:4310/v1`, model: 'local-judge', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
   db.activeProviderId = 'local-judge';
   db.activeAdultProviderId = 'local-judge';
   db.studio.judgePrimaryId = 'local-judge';

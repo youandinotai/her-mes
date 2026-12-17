@@ -335,7 +335,7 @@ test('adult direct text uses only the local node and never the active hosted pro
   assert.equal(studio.state.lastLane, 'nsfw');
   assert.equal(hostedRequests, 0);
   const providers = await request(appPort, '/api/providers', { cookie: adultCookie });
-  assert.equal(providers.data.activeAdultProviderId, 'hosted-narration-trap');
+  assert.equal(providers.data.activeAdultProviderId, null);
 });
 
 test('lane lock and cross-world entity references cannot reach synthesis', async () => {
