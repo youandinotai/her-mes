@@ -78,6 +78,12 @@ test('NSFW provider filtering requires literal 127.0.0.1 loopback URLs', () => {
     'https://localhost:11434/v1',
     'http://[::1]:11434/v1',
     'https://[::1]:11434/v1',
+    'http://127.1:11434/v1',
+    'https://127.1:11434/v1',
+    'http://2130706433:11434/v1',
+    'https://2130706433:11434/v1',
+    'http://0x7f000001:11434/v1',
+    'https://0x7f000001:11434/v1',
   ]) {
     const nonLiteral = { ...local, id: `non-literal-${baseUrl}`, baseUrl };
     assert.deepEqual(filterProvidersForLane([nonLiteral], 'nsfw'), [], baseUrl);

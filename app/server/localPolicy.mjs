@@ -8,6 +8,9 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1']);
 export function isLoopbackUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return false;
   try {
+    // WHATWG normalizes IPv4 aliases, so validate the source hostname too.
+    const source = /^https?:\/\/([^/:?#]+)(?::\d*)?(?:[/?#]|$)/i.exec(value.trim());
+    if (!source || !LOOPBACK_HOSTS.has(source[1])) return false;
     const url = new URL(value);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
     if (url.username || url.password) return false;

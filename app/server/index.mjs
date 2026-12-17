@@ -319,8 +319,12 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
   const logline = clean(req.body?.logline, 600);
   const genre = clean(req.body?.genre, 80);
   const rawProviderId = req.body?.providerId;
-  if (rawProviderId !== undefined && rawProviderId !== null && typeof rawProviderId !== 'string') {
-    return fail(res, 400, 'World provider ID must be a string or null.', 'invalid_world_provider');
+  if (
+    rawProviderId !== undefined
+    && rawProviderId !== null
+    && (typeof rawProviderId !== 'string' || !rawProviderId.trim())
+  ) {
+    return fail(res, 400, 'World provider ID must be a non-empty string or null.', 'invalid_world_provider');
   }
   const providerId = clean(rawProviderId, 100);
   let provider = null;

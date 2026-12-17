@@ -341,7 +341,7 @@ test('explicit local metadata does not make a remote route eligible for NSFW', a
 });
 
 test('NSFW provider tests reject non-literal loopback hosts before inference', async () => {
-  for (const hostname of ['localhost', '[::1]']) {
+  for (const hostname of ['localhost', '[::1]', '127.1', '2130706433', '0x7f000001']) {
     const baseUrl = sfwProvider.baseUrl.replace('127.0.0.1', hostname);
     const created = await request('/api/providers', {
       method: 'POST',

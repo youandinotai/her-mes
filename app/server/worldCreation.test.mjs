@@ -281,7 +281,7 @@ test('hosted and incomplete explicit NSFW routes are rejected during creation', 
 });
 
 test('present malformed provider IDs return 400 instead of selecting the active provider', async () => {
-  for (const providerId of [42, { id: 'local-b' }, ['local-b'], false]) {
+  for (const providerId of [42, { id: 'local-b' }, ['local-b'], false, '', '   ', '\t\n']) {
     const created = await call('/api/worlds', 'POST', {
       title: 'Malformed Route',
       logline: 'A malformed selection must fail closed.',

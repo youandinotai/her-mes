@@ -37,6 +37,9 @@ export function toggleChip(values: string[], value: string): string[] {
 
 function isLoopback(baseUrl: string): boolean {
   try {
+    // WHATWG normalizes IPv4 aliases, so validate the source hostname too.
+    const source = /^https?:\/\/([^/:?#]+)(?::\d*)?(?:[/?#]|$)/i.exec(baseUrl.trim());
+    if (!source || source[1] !== '127.0.0.1') return false;
     const url = new URL(baseUrl);
     return ['http:', 'https:'].includes(url.protocol) && url.hostname === '127.0.0.1';
   } catch {
