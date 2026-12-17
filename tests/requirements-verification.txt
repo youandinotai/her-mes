@@ -1,0 +1,4 @@
+# Additional isolated dependencies for the full Windows verification suite.
+# Keep the Kokoro runtime in studio_node/requirements.txt separate.
+mcp==2.3.0
+pywin32==311

@@ -152,14 +152,18 @@ checklist and `skills/nsfw-local-studio/SKILL.md` for the procedure.
 
 `app/` is the 21+ browser studio: world book, cast, quest lab, live 3D blockout,
 guided creator, narration, and an agent that writes to the active world. This
-deployment is **personal, single-admin, and pre-commercial**; it has no checkout,
-payment, customer, or multi-tenant flow.
+deployment is **personal, single-admin, and pre-commercial**: no customers,
+shipping, acceptance of funds, checkout, payments, commerce, multi-tenancy, or
+paywalls. All admin capabilities remain visible to the owner; authentication is
+for privacy and adult-lane safety, not monetization.
 
 ### Runtime configuration and secrets
 
 The real runtime file is `%LOCALAPPDATA%\HerMeStudio\studio.env`. The repository’s
 `.env.example` is a placeholder reference, not the file loaded by the launcher.
-Import an owner-supplied source file without displaying its contents:
+GitHub Secrets are CI-only and are not read by this local deployment; no GitHub
+token is needed to run Mission Control locally. Import an owner-supplied source
+file without displaying its contents:
 
 ```powershell
 .\scripts\import-local-env.ps1 `
@@ -227,8 +231,34 @@ synthetic-input mode and must not be run where that media is off limits.
 
 ### Verification and current access status
 
+The full Python suite needs MCP and pywin32 in addition to the established global
+test interpreter. Keep these verification dependencies out of Kokoro’s
+`studio_node/requirements.txt`. From the repository root, create the ignored
+scratch target and use global `python` directly—not `uv` or a venv launcher—to
+preserve process identity. Run this setup and the tests in the same PowerShell
+session:
+
 ```powershell
+New-Item -ItemType Directory -Force '.tmp\task8-test-env\Lib\site-packages' | Out-Null
+python -m pip install --disable-pip-version-check --target '.tmp\task8-test-env\Lib\site-packages' -r 'tests\requirements-verification.txt'
+$site = (Resolve-Path '.tmp\task8-test-env\Lib\site-packages').Path
+$env:PYTHONPATH = "$site;$site\pywin32_system32;$site\win32;$site\win32\lib"
+python -c "import sys; from importlib.metadata import version; print('executable=' + sys.executable); print('mcp==' + version('mcp')); print('pywin32==' + version('pywin32'))"
 python -m pytest tests -q
+```
+
+The identity check must report `mcp==2.3.0` and `pywin32==311`. On the current
+host, the pre-existing unrecognized listener on `127.0.0.1:3101` causes exactly
+one startup-environment test to fail. The verified complementary invocation
+excludes only that case; do not use this deselect to hide a product failure:
+
+```powershell
+python -m pytest tests -q --deselect tests/test_startup_scripts.py::StartupScriptTests::test_boot_defaults_and_process_environment_precedence
+```
+
+Run the remaining verification from the repository root:
+
+```powershell
 node --test app/server/*.test.mjs
 node --test app/src/worldCreation.test.ts app/src/narrationVoices.test.ts app/src/modalFocus.test.ts
 npm --prefix app run build
