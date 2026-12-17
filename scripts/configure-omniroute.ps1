@@ -32,7 +32,12 @@ foreach ($model in $models) {
   }
 }
 
+. (Join-Path $PSScriptRoot 'private-deployment-policy.ps1')
+
 if ($DryRun) {
+  $comboPolicy = New-AdultComboPolicyBody -Models @($models | ForEach-Object {
+    [ordered]@{ providerId = 'ollama-local'; model = ('ollama-local/{0}' -f $_) }
+  })
   $preview = [ordered]@{
     providers = [ordered]@{
       local = [ordered]@{
@@ -52,17 +57,8 @@ if ($DryRun) {
         allowedLanes = @('sfw')
       }
     }
-    combo = [ordered]@{
-      name = $comboName
-      strategy = 'priority'
-      adultOnly = $true
-      global = $false
-      auto = $false
-      fallbackProviders = @()
-      models = @($models | ForEach-Object {
-        [ordered]@{ providerId = 'ollama-local'; model = ('ollama-local/{0}' -f $_) }
-      })
-    }
+    combo = $comboPolicy
+    globalSelection = 'not_selected'
     processEnvironment = [ordered]@{ HOSTNAME = '127.0.0.1' }
     remoteMcp = [ordered]@{ enabled = $false; scopeValidation = 'not_passed' }
   }
@@ -191,10 +187,77 @@ function Get-ProviderConnections {
   return @($result)
 }
 
-function Get-Combos {
+function Get-ComboState {
   $result = Invoke-OmniRouteJson -Arguments @('combo', 'list', '--json')
-  if ($result.PSObject.Properties.Name -contains 'combos') { return @($result.combos) }
-  return @($result)
+  if (-not (Test-PolicyProperty $result 'combos') -or -not (Test-PolicyProperty $result 'active')) {
+    throw 'OmniRoute did not return both combo state and global selection.'
+  }
+  if ((Get-PolicyProperty $result 'error') -eq $true) {
+    throw 'OmniRoute returned an error while reading combo state.'
+  }
+  $active = Get-PolicyProperty $result 'active'
+  if ($null -eq $active) {
+    $activeToken = $null
+  } elseif ($active -is [string]) {
+    $activeToken = $active
+  } elseif (Test-PolicyObject $active) {
+    $activeId = [string](Get-PolicyProperty $active 'id')
+    $activeName = [string](Get-PolicyProperty $active 'name')
+    if (-not [string]::IsNullOrWhiteSpace($activeId)) { $activeToken = $activeId }
+    elseif (-not [string]::IsNullOrWhiteSpace($activeName)) { $activeToken = $activeName }
+    else { throw 'OmniRoute returned an unrecognized global combo selection.' }
+  } else {
+    throw 'OmniRoute returned an unrecognized global combo selection.'
+  }
+  return [ordered]@{ combos = @($result.combos); active = $activeToken; error = (Get-PolicyProperty $result 'error') }
+}
+
+function Get-CompleteCombo {
+  param([Parameter(Mandatory = $true)][string]$ComboId)
+  $escapedId = [uri]::EscapeDataString($ComboId)
+  return Invoke-RestMethod -Uri "http://127.0.0.1:20128/api/combos/$escapedId" -Method Get `
+    -Headers @{ Authorization = "Bearer $env:OMNIROUTE_API_KEY" } -TimeoutSec 20
+}
+
+function Set-HerMeAdultCombo {
+  param(
+    [Parameter(Mandatory = $true)][array]$Models,
+    [string[]]$DisallowedProviderTokens = @('cheaperinference')
+  )
+
+  $targetName = 'hermes-local-nsfw'
+  $state = Get-ComboState
+  $combo = @($state.combos | Where-Object { $_.name -eq $targetName }) | Select-Object -First 1
+  $active = [string]$state.active
+  if ($active -and ($active -eq $targetName -or ($combo -and $active -eq [string]$combo.id))) {
+    $clearSelection = @{ activeCombo = $null } | ConvertTo-Json -Compress
+    $null = Invoke-OmniRouteRaw -Arguments @(
+      'api', 'settings', 'patch-api-settings', '--body', $clearSelection
+    )
+  }
+
+  if (-not $combo) {
+    $modelsJson = ConvertTo-Json -InputObject $Models -Compress
+    $null = Invoke-OmniRouteRaw -Arguments @(
+      'combo', 'create', $targetName, '--strategy', 'priority', '--models', $modelsJson
+    )
+    $state = Get-ComboState
+    $combo = @($state.combos | Where-Object { $_.name -eq $targetName }) | Select-Object -First 1
+  }
+  if (-not $combo -or -not $combo.id) { throw 'Adult combo setup did not return an id.' }
+
+  $body = New-AdultComboPolicyBody -Models $Models | ConvertTo-Json -Depth 12 -Compress
+  $null = Invoke-OmniRouteRaw -Arguments @(
+    'api', 'combos', 'patch-api-combos-id-', '--id', [string]$combo.id, '--body', $body
+  )
+  $complete = Get-CompleteCombo -ComboId ([string]$combo.id)
+  $selectedState = Get-ComboState
+  $policy = Test-AdultComboPolicy -Combo $complete -ActiveCombo ([string]$selectedState.active) `
+    -ActiveSelectionObserved $true -DisallowedProviderTokens $DisallowedProviderTokens
+  if (-not $policy.passed) {
+    throw "Adult combo policy failed after complete re-fetch: $($policy.errors -join '; ')"
+  }
+  return [ordered]@{ combo = $complete; active = $selectedState.active; policy = $policy }
 }
 
 if (-not [IO.File]::Exists($RuntimeEnvPath)) {
@@ -291,19 +354,17 @@ if (-not $local -or -not $hosted) {
 $comboModels = @($models | ForEach-Object {
   @{ providerId = 'ollama-local'; model = ('ollama-local/{0}' -f $_) }
 })
-$modelsJson = ConvertTo-Json -InputObject $comboModels -Compress
-$combos = Get-Combos
-$combo = @($combos | Where-Object { $_.name -eq $comboName }) | Select-Object -First 1
-if (-not $combo) {
-  $null = Invoke-OmniRouteRaw -Arguments @(
-    'combo', 'create', $comboName, '--strategy', 'priority', '--models', $modelsJson
-  )
-} else {
-  $body = @{ name = $comboName; strategy = 'priority'; models = $comboModels } | ConvertTo-Json -Compress -Depth 6
-  $null = Invoke-OmniRouteRaw -Arguments @(
-    'api', 'combos', 'patch-api-combos-id-', '--id', [string]$combo.id, '--body', $body
-  )
-}
+$disallowedProviderTokens = @('cheaperinference', 'api.cheaperinference.com') + @(
+  $providers |
+    Where-Object { $null -eq $local -or (Get-PolicyProperty $_ 'id') -ne $local.id } |
+    ForEach-Object {
+      Get-PolicyProperty $_ 'id'
+      Get-PolicyProperty $_ 'name'
+      $providerData = Get-PolicyProperty $_ 'providerSpecificData'
+      if (Test-PolicyObject $providerData) { Get-PolicyProperty $providerData 'baseUrl' }
+    }
+)
+$comboResult = Set-HerMeAdultCombo -Models $comboModels -DisallowedProviderTokens $disallowedProviderTokens
 
 $null = Invoke-OmniRouteRaw -Arguments @('restart')
 $deadline = (Get-Date).AddSeconds(90)
@@ -320,9 +381,50 @@ do {
 if (-not $loopback) {
   throw 'OmniRoute did not return as a loopback-only listener.'
 }
-$mcpStatus = Invoke-OmniRouteJson -Arguments @('--output', 'json', 'mcp', 'status')
+$mcpStatus = $null
+$mcpReadError = $null
+$mcpReadDeadline = (Get-Date).AddSeconds(60)
+do {
+  try {
+    $mcpStatus = Invoke-OmniRouteJson -Arguments @('--output', 'json', 'mcp', 'status')
+  } catch {
+    $mcpReadError = $_.Exception.Message
+    Start-Sleep -Seconds 2
+  }
+} while ($null -eq $mcpStatus -and (Get-Date) -lt $mcpReadDeadline)
+if ($null -eq $mcpStatus) {
+  throw "MCP status was not readable after OmniRoute restarted: $mcpReadError"
+}
 if ($mcpStatus.enabled -ne $false -or $mcpStatus.online -ne $false) {
   throw 'Remote MCP did not remain disabled after OmniRoute restarted.'
+}
+$persistedCombo = $null
+$persistedReadError = $null
+$comboReadDeadline = (Get-Date).AddSeconds(60)
+do {
+  try {
+    $persistedCombo = Get-CompleteCombo -ComboId ([string]$comboResult.combo.id)
+  } catch {
+    $persistedReadError = $_.Exception.Message
+    Start-Sleep -Seconds 2
+  }
+} while ($null -eq $persistedCombo -and (Get-Date) -lt $comboReadDeadline)
+if ($null -eq $persistedCombo) {
+  throw "Complete combo was not readable after OmniRoute restarted: $persistedReadError"
+}
+$persistedSelection = Get-ComboState
+$persistedPolicy = Test-AdultComboPolicy -Combo $persistedCombo -ActiveCombo ([string]$persistedSelection.active) `
+  -ActiveSelectionObserved $true -DisallowedProviderTokens $disallowedProviderTokens
+if (-not $persistedPolicy.passed) {
+  throw "Adult combo policy did not persist across restart: $($persistedPolicy.errors -join '; ')"
+}
+$null = Invoke-RestMethod -Uri 'http://127.0.0.1:3101/api/session' -Method Post `
+  -ContentType 'application/json' -Body '{"dob":"1990-01-01","lane":"nsfw"}' -SessionVariable herMeWebSession -TimeoutSec 20
+$herMePayload = Invoke-RestMethod -Uri 'http://127.0.0.1:3101/api/providers' -Method Get `
+  -WebSession $herMeWebSession -TimeoutSec 20
+$herMePolicy = Test-HerMeProviderPolicy -ProviderPayload $herMePayload
+if (-not $herMePolicy.passed) {
+  throw "Her-Me provider lane policy failed: $($herMePolicy.errors -join '; ')"
 }
 
 [ordered]@{
@@ -331,12 +433,15 @@ if ($mcpStatus.enabled -ne $false -or $mcpStatus.online -ne $false) {
   localProvider = $localProviderName
   localBaseUrl = $localBaseUrl
   hostedProvider = $hostedProviderName
-  hostedLane = 'sfw'
+  hostedExecution = $herMePolicy.hostedExecution
+  hostedLanes = $herMePolicy.hostedLanes
+  hostedAdultSelected = $herMePolicy.hostedAdultSelected
   combo = $comboName
-  strategy = 'priority'
+  strategy = $persistedPolicy.evidence.strategy
   models = $models
-  hostedFallback = $false
-  global = $false
+  hostedFallback = -not $persistedPolicy.hostedFallbackAbsent
+  global = -not $persistedPolicy.nonGlobal
+  nonAuto = $persistedPolicy.nonAuto
   remoteMcp = 'disabled; scope validation not passed'
   archive = $archivePath
   restarted = $true
