@@ -18,6 +18,7 @@ import type {
   StudioJob,
   StudioSettings,
   World,
+  WorldCreationInput,
 } from './types';
 
 export class ApiError extends Error {
@@ -64,7 +65,7 @@ export const api = {
   world: (id: string) => request<{ bundle: Bundle }>(`/api/worlds/${id}`),
   importWorld: (body: { bundle?: unknown; text?: string; title?: string }) =>
     request<{ bundle: Bundle }>('/api/worlds/import', post(body)),
-  createWorld: (body: { title: string; logline: string; genre: string; lane: Lane }) =>
+  createWorld: (body: WorldCreationInput) =>
     request<{ world: World; bundle: Bundle }>('/api/worlds', post(body)),
   patchWorld: (id: string, body: Partial<Pick<World, 'title' | 'logline' | 'genre'>>) =>
     request<{ world: World }>(`/api/worlds/${id}`, patch(body)),
@@ -106,8 +107,11 @@ export const api = {
       `/api/providers/${id}/activate`,
       post({ lane }),
     ),
-  testProvider: (id: string) =>
-    request<{ ok: boolean; models: string[] }>(`/api/providers/${id}/test`, { method: 'POST' }),
+  testProvider: (id: string, lane?: Lane) =>
+    request<{ ok: boolean; models: string[] }>(`/api/providers/${id}/test`, {
+      method: 'POST',
+      ...(lane ? { body: JSON.stringify({ lane }) } : {}),
+    }),
 
   chat: (
     worldId: string,

@@ -41,6 +41,8 @@ async function fakeProvider(reply) {
       res.setHeader('Content-Type', 'application/json');
       if (req.url === '/v1/chat/completions') {
         res.end(JSON.stringify({ choices: [{ message: { content: reply } }] }));
+      } else if (req.url === '/v1/models') {
+        res.end(JSON.stringify({ data: [{ id: 'sfw-spy-model' }] }));
       } else {
         res.statusCode = 404;
         res.end('{}');
@@ -97,6 +99,8 @@ before(async () => {
       model: 'sfw-spy-model',
       kind: 'openai',
       apiKey: 'synthetic-sfw-key',
+      execution: 'hosted',
+      allowedLanes: ['sfw'],
     },
     {
       id: 'adult-local',
@@ -105,6 +109,8 @@ before(async () => {
       model: 'hermes-local-nsfw',
       kind: 'openai',
       apiKey: 'synthetic-adult-key',
+      execution: 'local',
+      allowedLanes: ['sfw', 'nsfw'],
     },
     {
       id: 'adult-cloud',
@@ -113,6 +119,8 @@ before(async () => {
       model: 'hosted-model',
       kind: 'openai',
       apiKey: 'synthetic-cloud-key',
+      execution: 'hosted',
+      allowedLanes: ['sfw'],
     },
   ];
   db.activeProviderId = 'sfw-spy';
@@ -195,6 +203,11 @@ test('provider responses expose adult selection separately from SFW selection', 
   assert.equal(sfw.activeAdult, false);
   assert.equal(adult.active, false);
   assert.equal(adult.activeAdult, false);
+  assert.equal(sfw.execution, 'hosted');
+  assert.deepEqual(sfw.allowedLanes, ['sfw']);
+  assert.equal(adult.execution, 'local');
+  assert.deepEqual(adult.allowedLanes, ['sfw', 'nsfw']);
+  assert.equal(sfw.apiKey, undefined);
 });
 
 test('adult activation isolates chat routes and omitted lane preserves SFW activation', async () => {
@@ -205,6 +218,13 @@ test('adult activation isolates chat routes and omitted lane preserves SFW activ
   assert.equal(activated.status, 200);
   assert.equal(activated.body.activeProviderId, 'sfw-spy');
   assert.equal(activated.body.activeAdultProviderId, 'adult-local');
+
+  const invalidLane = await request('/api/providers/adult-local/activate', {
+    method: 'POST',
+    body: { lane: 'sideways' },
+  });
+  assert.equal(invalidLane.status, 400);
+  assert.equal(invalidLane.body.code, 'invalid_lane');
 
   const sfwActivated = await request('/api/providers/sfw-spy/activate', { method: 'POST' });
   assert.equal(sfwActivated.status, 200);
@@ -257,6 +277,69 @@ test('cloud adult activation is rejected without changing either selection', asy
   assert.equal(listed.body.activeAdultProviderId, 'adult-local');
 });
 
+test('hosted loopback cannot activate or test in NSFW even if its lanes claim adult support', async () => {
+  const created = await request('/api/providers', {
+    method: 'POST',
+    body: {
+      label: 'Hosted behind loopback',
+      baseUrl: sfwProvider.baseUrl,
+      model: 'hosted-loopback-model',
+      kind: 'openai',
+      execution: 'hosted',
+      allowedLanes: ['sfw', 'nsfw'],
+    },
+  });
+  assert.equal(created.status, 201, created.text);
+  const callsBefore = sfwProvider.calls.length;
+  const activated = await request(`/api/providers/${created.body.provider.id}/activate`, {
+    cookie: adultCookie,
+    method: 'POST',
+    body: { lane: 'nsfw' },
+  });
+  assert.equal(activated.status, 400);
+  assert.equal(activated.body.code, 'adult_local_only');
+  const tested = await request(`/api/providers/${created.body.provider.id}/test`, {
+    cookie: adultCookie,
+    method: 'POST',
+    body: { lane: 'nsfw' },
+  });
+  assert.equal(tested.status, 400);
+  assert.equal(tested.body.code, 'adult_local_only');
+  assert.equal(sfwProvider.calls.length, callsBefore);
+  const sfwModels = await request(`/api/providers/${created.body.provider.id}/test`, {
+    cookie: adultCookie,
+    method: 'POST',
+    body: { lane: 'sfw' },
+  });
+  assert.equal(sfwModels.status, 200, sfwModels.text);
+  assert.ok(sfwModels.body.models.includes('sfw-spy-model'));
+  assert.equal(sfwProvider.calls.length, callsBefore + 1);
+  const listed = await request('/api/providers');
+  assert.equal(listed.body.activeAdultProviderId, 'adult-local');
+});
+
+test('explicit local metadata does not make a remote route eligible for NSFW', async () => {
+  const created = await request('/api/providers', {
+    method: 'POST',
+    body: {
+      label: 'Remote route marked local',
+      baseUrl: 'https://remote.example/v1',
+      model: 'local-model',
+      kind: 'openai',
+      execution: 'local',
+      allowedLanes: ['sfw', 'nsfw'],
+    },
+  });
+  assert.equal(created.status, 201, created.text);
+  const activated = await request(`/api/providers/${created.body.provider.id}/activate`, {
+    cookie: adultCookie,
+    method: 'POST',
+    body: { lane: 'nsfw' },
+  });
+  assert.equal(activated.status, 400);
+  assert.equal(activated.body.code, 'adult_local_only');
+});
+
 test('deleting the adult provider clears only adult selection and fails closed', async () => {
   const removed = await request('/api/providers/adult-local', { method: 'DELETE' });
   assert.equal(removed.status, 200);
@@ -279,13 +362,13 @@ test('deleting the adult provider clears only adult selection and fails closed',
   assert.equal(sfwProvider.calls.length, sfwCalls);
 });
 
-test('store migration persists a null adult selection without changing SFW selection', async () => {
+test('store migration clears a legacy adult selection and defaults providers to hosted SFW', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-provider-migration-'));
   temporaryDirs.push(dir);
   await initStore(dir);
   const legacy = JSON.parse(JSON.stringify(getDb()));
   legacy.activeProviderId = legacy.providers[0].id;
-  delete legacy.activeAdultProviderId;
+  legacy.activeAdultProviderId = legacy.providers[0].id;
   await fs.writeFile(path.join(dir, 'studio.json'), JSON.stringify(legacy), 'utf8');
 
   await initStore(dir);
@@ -294,4 +377,8 @@ test('store migration persists a null adult selection without changing SFW selec
   const persisted = JSON.parse(await fs.readFile(path.join(dir, 'studio.json'), 'utf8'));
   assert.equal(persisted.activeProviderId, legacy.activeProviderId);
   assert.equal(persisted.activeAdultProviderId, null);
+  for (const provider of persisted.providers) {
+    assert.equal(provider.execution, 'hosted');
+    assert.deepEqual(provider.allowedLanes, ['sfw']);
+  }
 });

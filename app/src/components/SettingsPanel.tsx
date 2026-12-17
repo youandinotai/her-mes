@@ -6,6 +6,7 @@ import { CheckIcon, LockIcon, PlusIcon, RefreshIcon, SparkIcon, TrashIcon, XIcon
 import { SafetySettings } from './SafetySettings';
 import { PetPanel } from './PetPanel';
 import type { PetConfig } from '../pets';
+import { providerRouteLabel } from '../worldCreation';
 
 export type SettingsView = 'harness' | 'pet';
 
@@ -22,19 +23,105 @@ type Props = {
   notify: (message: string) => void;
 };
 
-type Draft = { label: string; baseUrl: string; model: string; apiKey: string; kind: 'openai' | 'ollama' };
+type Draft = {
+  label: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  kind: 'openai' | 'ollama';
+  execution: Provider['execution'];
+  allowedLanes: Lane[];
+  verifiedLocal: boolean;
+};
+
+const emptyDraft = (): Draft => ({
+  label: '',
+  baseUrl: '',
+  model: '',
+  apiKey: '',
+  kind: 'openai',
+  execution: 'hosted',
+  allowedLanes: ['sfw'],
+  verifiedLocal: false,
+});
+
+const providerPayload = (draft: Draft) => ({
+  label: draft.label,
+  baseUrl: draft.baseUrl,
+  model: draft.model,
+  apiKey: draft.apiKey,
+  kind: draft.kind,
+  execution: draft.execution,
+  allowedLanes: draft.allowedLanes,
+});
+
+function ProviderCapabilityFields({ draft, onChange, idPrefix }: { draft: Draft; onChange: (next: Draft) => void; idPrefix: string }) {
+  const hosted = draft.execution === 'hosted';
+  const toggleLane = (lane: Lane, checked: boolean) => {
+    if (hosted || (lane === 'nsfw' && !draft.verifiedLocal)) return;
+    onChange({
+      ...draft,
+      allowedLanes: checked
+        ? [...new Set([...draft.allowedLanes, lane])]
+        : draft.allowedLanes.filter((entry) => entry !== lane),
+    });
+  };
+  return (
+    <fieldset className="provider-capabilities">
+      <legend>Execution and allowed lanes</legend>
+      <label className="field">
+        <span>Execution</span>
+        <select
+          value={draft.execution}
+          onChange={(event) => {
+            const execution = event.target.value as Provider['execution'];
+            onChange({
+              ...draft,
+              execution,
+              allowedLanes: execution === 'hosted' ? ['sfw'] : draft.allowedLanes,
+              verifiedLocal: execution === 'local' ? draft.verifiedLocal : false,
+            });
+          }}
+        >
+          <option value="hosted">Hosted · SFW cloud only</option>
+          <option value="local">Local · explicitly verified</option>
+        </select>
+      </label>
+      {draft.execution === 'local' && (
+        <label className="capability-check local-attestation" htmlFor={`${idPrefix}-verified-local`}>
+          <input
+            id={`${idPrefix}-verified-local`}
+            type="checkbox"
+            checked={draft.verifiedLocal}
+            onChange={(event) => onChange({
+              ...draft,
+              verifiedLocal: event.target.checked,
+              allowedLanes: event.target.checked ? draft.allowedLanes : draft.allowedLanes.filter((lane) => lane !== 'nsfw'),
+            })}
+          />
+          <span>I explicitly verified this is my local service. A loopback URL alone is not proof.</span>
+        </label>
+      )}
+      <div className="capability-lanes">
+        <label className="capability-check">
+          <input type="checkbox" checked={hosted || draft.allowedLanes.includes('sfw')} disabled={hosted} onChange={(event) => toggleLane('sfw', event.target.checked)} />
+          <span>SFW</span>
+        </label>
+        <label className="capability-check">
+          <input type="checkbox" checked={!hosted && draft.allowedLanes.includes('nsfw')} disabled={hosted || !draft.verifiedLocal} onChange={(event) => toggleLane('nsfw', event.target.checked)} />
+          <span>NSFW · adult 21+ local only</span>
+        </label>
+      </div>
+      <p className="capability-note">Hosted providers are always SFW-only. NSFW also requires a literal loopback URL and a non-cloud model; invalid routes fail closed on the server.</p>
+    </fieldset>
+  );
+}
 
 export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefresh, onLane, onLogout, notify }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<Draft>({ label: '', baseUrl: '', model: '', apiKey: '', kind: 'openai' });
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [showNew, setShowNew] = useState(false);
-  const [newDraft, setNewDraft] = useState<Draft>({
-    label: '',
-    baseUrl: '',
-    model: '',
-    apiKey: '',
-    kind: 'openai',
-  });
+  const [newDraft, setNewDraft] = useState<Draft>(emptyDraft);
   const [working, setWorking] = useState<string | null>(null);
   const [tested, setTested] = useState<Record<string, string>>({});
 
@@ -49,6 +136,9 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
       model: provider.model,
       apiKey: '',
       kind: provider.kind,
+      execution: provider.execution,
+      allowedLanes: [...provider.allowedLanes],
+      verifiedLocal: provider.execution === 'local',
     });
   };
 
@@ -57,7 +147,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
     if (!editingId) return;
     setWorking(editingId);
     try {
-      await api.patchProvider(editingId, { ...draft, ...(draft.apiKey ? { apiKey: draft.apiKey } : {}) });
+      await api.patchProvider(editingId, providerPayload(draft));
       await onRefresh();
       setEditingId(null);
       notify('Provider saved.');
@@ -72,9 +162,9 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
     event.preventDefault();
     setWorking('new');
     try {
-      await api.addProvider(newDraft);
+      await api.addProvider(providerPayload(newDraft));
       await onRefresh();
-      setNewDraft({ label: '', baseUrl: '', model: '', apiKey: '', kind: 'openai' });
+      setNewDraft(emptyDraft());
       setShowNew(false);
       notify('Provider added. Set it active to use it.');
     } catch (error) {
@@ -135,8 +225,8 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
           <h1>{view === 'pet' ? 'The pet that moves' : 'Any model, one studio'}</h1>
           <p className="world-logline">
             {view === 'pet'
-              ? 'A floating mascot with room mode, agent reactions and a cheaper path for chat lip sync. Paid when it ships; admin is unlocked now.'
-              : 'Configure clean-lane providers here. Adult-lane chat, judging, and image generation require loopback local services; missing services fail closed. Keys stay on this server and never reach the browser.'}
+              ? 'A floating mascot with room mode, agent reactions and a cheaper path for chat lip sync. Personal single-admin studio; every pet is available to the owner.'
+              : 'Personal single-admin, pre-commercial studio with no paywall. Configure SFW and adult-lane providers here. Adult chat, judging, and image generation require explicitly local loopback services; missing services fail closed. Keys stay on this server and never reach the browser.'}
           </p>
         </div>
         {view === 'harness' && (
@@ -168,7 +258,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
           className={view === 'pet' ? 'on' : ''}
           onClick={() => onView('pet')}
         >
-          Pet <span>{me.admin ? 'unlocked' : 'paid'}</span>
+          Pet <span>{me.admin ? 'owner unlocked' : 'owner only'}</span>
         </button>
       </div>
 
@@ -235,6 +325,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
                   />
                 </label>
               </div>
+              <ProviderCapabilityFields draft={newDraft} onChange={setNewDraft} idPrefix="new-provider" />
               <button className="btn primary" type="submit" disabled={working === 'new'}>Add provider</button>
             </form>
           )}
@@ -251,6 +342,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
                       {provider.hasKey ? 'key set' : 'no key'}
                     </span>
                   </div>
+                  <span className={`route-badge ${provider.execution}`}>{providerRouteLabel(provider)}</span>
                   <div className="provider-actions">
                     {provider.active ? (
                       <span className="chip on">
@@ -261,7 +353,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
                         className="btn ghost small"
                         type="button"
                         onClick={() => activate(provider)}
-                        disabled={working === provider.id}
+                        disabled={working === provider.id || !provider.allowedLanes.includes('sfw')}
                       >
                         Use
                       </button>
@@ -275,7 +367,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
                         className="btn ghost small"
                         type="button"
                         onClick={() => activate(provider, 'nsfw')}
-                        disabled={working === provider.id}
+                        disabled={working === provider.id || provider.execution !== 'local' || !provider.allowedLanes.includes('nsfw')}
                       >
                         Use for adult 21+
                       </button>
@@ -340,6 +432,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
                         />
                       </label>
                     </div>
+                    <ProviderCapabilityFields draft={draft} onChange={setDraft} idPrefix={`provider-${provider.id}`} />
                     <div className="row">
                       <button className="btn primary small" type="submit" disabled={working === provider.id}>
                         Save

@@ -7,7 +7,7 @@ import { afterEach, test } from 'node:test';
 
 import { runAgent } from './agent.mjs';
 import { generateImage, judgeImage, publicAsset } from './assets.mjs';
-import { getDb, initStore } from './store.mjs';
+import { getDb, initStore, mutate } from './store.mjs';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -163,6 +163,34 @@ test('adult judging holds without an adult selection even when a local SFW judge
   }
 });
 
+test('adult judging and mediation hold for a hosted provider behind loopback', async () => {
+  const { db } = await setupStore();
+  let hostedCalls = 0;
+  const server = await fakeServer((req, res) => {
+    hostedCalls += 1;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(chatPayload(clearVerdict())));
+  });
+  try {
+    db.providers = [{
+      id: 'hosted-loopback',
+      label: 'Hosted loopback judge',
+      baseUrl: server.baseUrl,
+      model: 'hosted-vision',
+      apiKey: '',
+      execution: 'hosted',
+      allowedLanes: ['sfw', 'nsfw'],
+    }];
+    db.activeAdultProviderId = 'hosted-loopback';
+    await mutate(() => {});
+    const result = await judgeImage({ buffer: PNG, mime: 'image/png', prompt: 'private adult prompt', lane: 'nsfw' });
+    assert.equal(result.status, 'held');
+    assert.equal(hostedCalls, 0);
+  } finally {
+    await server.close();
+  }
+});
+
 test('adult judging uses only the selected local provider when cloud judges are configured', async () => {
   const { db } = await setupStore();
   let localCalls = 0;
@@ -238,7 +266,7 @@ test('loopback generation and judging succeed without a cloud request', async ()
   });
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
-    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
@@ -292,7 +320,7 @@ test('adult asset responses and audit output do not disclose prompt or negative-
   });
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
-    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
@@ -327,7 +355,7 @@ test('local base64 and data URL image results are decoded and reviewed', async (
   });
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
-    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
@@ -353,7 +381,7 @@ test('owner-authorized agent image tools reach the local image pipeline', async 
   });
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
-    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
@@ -405,7 +433,7 @@ test('runAgent propagates owner authorization through a model tool call', async 
   });
   try {
     db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
-    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '' }];
+    db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';

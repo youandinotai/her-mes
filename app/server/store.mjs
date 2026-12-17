@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
+import { assertLocalProvider } from './localPolicy.mjs';
+
 let DB = null;
 let DB_FILE = null;
 let writeChain = Promise.resolve();
@@ -308,9 +310,83 @@ export async function initStore(dataDir) {
     if (migrate(DB)) await persist();
   } catch {
     DB = freshDb();
+    migrate(DB);
     await persist();
   }
   return DB_FILE;
+}
+
+export function providerSupportsLane(provider, lane) {
+  if (!provider || (lane !== 'sfw' && lane !== 'nsfw')) return false;
+  if (lane === 'nsfw') {
+    return provider.execution === 'local'
+      && Array.isArray(provider.allowedLanes)
+      && provider.allowedLanes.includes('nsfw');
+  }
+  return Array.isArray(provider.allowedLanes)
+    ? provider.allowedLanes.includes('sfw')
+    : provider.execution !== 'local';
+}
+
+function adultProviderEligible(provider) {
+  if (!providerSupportsLane(provider, 'nsfw')) return false;
+  try {
+    assertLocalProvider(provider, 'nsfw', 'provider');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeAdultSelection(db) {
+  if (!db.activeAdultProviderId) return false;
+  const provider = db.providers.find((entry) => entry.id === db.activeAdultProviderId);
+  if (adultProviderEligible(provider)) return false;
+  db.activeAdultProviderId = null;
+  return true;
+}
+
+function normalizeCapabilities(db) {
+  let changed = false;
+  for (const provider of db.providers) {
+    const validExecution = provider.execution === 'local' || provider.execution === 'hosted';
+    if (!validExecution || !Array.isArray(provider.allowedLanes)) {
+      if (provider.execution !== 'hosted' || JSON.stringify(provider.allowedLanes) !== JSON.stringify(['sfw'])) {
+        changed = true;
+      }
+      provider.execution = 'hosted';
+      provider.allowedLanes = ['sfw'];
+      continue;
+    }
+    const allowedLanes = provider.execution === 'hosted'
+      ? ['sfw']
+      : [...new Set(provider.allowedLanes.filter((lane) => lane === 'sfw' || lane === 'nsfw'))];
+    if (JSON.stringify(provider.allowedLanes) !== JSON.stringify(allowedLanes)) changed = true;
+    provider.allowedLanes = allowedLanes;
+  }
+  return changed;
+}
+
+function normalizeWorldRouting(db) {
+  let changed = false;
+  for (const world of db.worlds) {
+    if (typeof world.providerId !== 'string' || !world.providerId) {
+      if (world.providerId !== null) changed = true;
+      world.providerId = null;
+      if (world.model !== '') changed = true;
+      world.model = '';
+    } else if (typeof world.model !== 'string') {
+      world.model = '';
+      changed = true;
+    }
+    for (const key of ['dynamics', 'vibes']) {
+      if (!Array.isArray(world[key])) {
+        world[key] = [];
+        changed = true;
+      }
+    }
+  }
+  return changed;
 }
 
 /** Keep the model list honest: two cloud models plus local Ollama. */
@@ -374,6 +450,9 @@ function migrate(db) {
     db.activeProviderId = minimaxNow?.id || db.providers[0]?.id || null;
     changed = true;
   }
+  if (normalizeCapabilities(db)) changed = true;
+  if (normalizeWorldRouting(db)) changed = true;
+  if (sanitizeAdultSelection(db)) changed = true;
   return changed;
 }
 
@@ -396,6 +475,7 @@ async function persist() {
 export function mutate(fn) {
   const run = writeChain.then(async () => {
     const result = await fn(DB);
+    sanitizeAdultSelection(DB);
     await persist();
     return result;
   });

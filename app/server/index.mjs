@@ -47,6 +47,7 @@ import {
   listWorlds,
   mutate,
   newId,
+  providerSupportsLane,
   worldById,
 } from './store.mjs';
 
@@ -120,6 +121,34 @@ function clean(value, max = 500) {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
+function providerCapabilities(input, current = {}) {
+  const execution = input.execution === undefined ? current.execution || 'hosted' : input.execution;
+  if (execution !== 'local' && execution !== 'hosted') {
+    throw new ProviderError('Choose local or hosted execution.', 400, 'invalid_execution');
+  }
+  const requestedLanes = input.allowedLanes === undefined
+    ? current.allowedLanes || ['sfw']
+    : input.allowedLanes;
+  if (!Array.isArray(requestedLanes) || requestedLanes.some((lane) => lane !== 'sfw' && lane !== 'nsfw')) {
+    throw new ProviderError('Provider lanes must contain only SFW and NSFW.', 400, 'invalid_provider_lanes');
+  }
+  return {
+    execution,
+    allowedLanes: execution === 'hosted' ? ['sfw'] : [...new Set(requestedLanes)],
+  };
+}
+
+function assertProviderLane(provider, lane, purpose) {
+  if (!providerSupportsLane(provider, lane)) {
+    if (lane === 'nsfw') {
+      throw new ProviderError(`Adult ${purpose} requires an explicitly local provider with NSFW enabled.`, 400, 'adult_local_only');
+    }
+    throw new ProviderError(`This provider is not enabled for ${purpose} in the SFW lane.`, 400, 'provider_lane');
+  }
+  assertLocalProvider(provider, lane, purpose);
+  return provider;
+}
+
 function alertLine(line) {
   try {
     fs.appendFileSync(
@@ -152,6 +181,8 @@ function publicProvider(p, activeId, activeAdultId) {
     baseUrl: p.baseUrl,
     model: p.model,
     kind: p.kind,
+    execution: p.execution,
+    allowedLanes: Array.isArray(p.allowedLanes) ? [...p.allowedLanes] : [],
     hasKey: Boolean(p.apiKey),
     active: p.id === activeId,
     activeAdult: p.id === activeAdultId,
@@ -287,6 +318,22 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
   }
   const logline = clean(req.body?.logline, 600);
   const genre = clean(req.body?.genre, 80);
+  const providerId = clean(req.body?.providerId, 100);
+  let provider = null;
+  let model = '';
+  if (providerId) {
+    provider = getDb().providers.find((entry) => entry.id === providerId);
+    if (!provider) return fail(res, 409, 'The selected world provider no longer exists. Choose another provider.', 'world_provider_not_found');
+    model = clean(req.body?.model, 160);
+    if (!provider.baseUrl) return fail(res, 400, 'The selected provider needs a base URL.', 'incomplete');
+    if (!model) return fail(res, 400, 'Choose a live model for this world.', 'world_model_required');
+    try {
+      assertProviderLane({ ...provider, model }, lane, 'world creation');
+    } catch (error) {
+      if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+      throw error;
+    }
+  }
   const blocked = guardText(`${title} ${logline} ${genre}`, lane) || guardAgeText(`${title} ${logline} ${genre}`);
   if (blocked) {
     alertLine('content guard refused a world create');
@@ -298,6 +345,14 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
     logline,
     genre,
     lane,
+    providerId: provider?.id || null,
+    model,
+    dynamics: Array.isArray(req.body?.dynamics)
+      ? [...new Set(req.body.dynamics.map((value) => clean(value, 60)).filter(Boolean))].slice(0, 12)
+      : [],
+    vibes: Array.isArray(req.body?.vibes)
+      ? [...new Set(req.body.vibes.map((value) => clean(value, 60)).filter(Boolean))].slice(0, 12)
+      : [],
     designDoc: '',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -315,6 +370,10 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
     logline: '',
     genre: '',
     lane: sessionLane,
+    providerId: null,
+    model: '',
+    dynamics: [],
+    vibes: [],
     designDoc: '',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -654,6 +713,12 @@ app.post('/api/providers', adultOnly, ownerOnly, async (req, res) => {
   const model = clean(req.body?.model, 160);
   if (!label) return fail(res, 400, 'Give the provider a name.', 'BAD_PROVIDER');
   if (!baseUrl) return fail(res, 400, 'A base URL is required, for example https://api.openai.com/v1.', 'BAD_PROVIDER');
+  let capabilities;
+  try {
+    capabilities = providerCapabilities(req.body || {});
+  } catch (error) {
+    return fail(res, error.status, error.message, error.code);
+  }
   const provider = {
     id: newId(),
     label,
@@ -661,6 +726,7 @@ app.post('/api/providers', adultOnly, ownerOnly, async (req, res) => {
     model,
     kind: req.body?.kind === 'ollama' ? 'ollama' : 'openai',
     apiKey: clean(req.body?.apiKey, 500),
+    ...capabilities,
   };
   await mutate((db) => db.providers.push(provider));
   res.status(201).json({
@@ -671,16 +737,25 @@ app.post('/api/providers', adultOnly, ownerOnly, async (req, res) => {
 app.patch('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
+  const nextProvider = { ...provider };
   for (const key of ['label', 'baseUrl', 'model']) {
-    if (typeof req.body?.[key] === 'string') provider[key] = clean(req.body[key], 500);
+    if (typeof req.body?.[key] === 'string') nextProvider[key] = clean(req.body[key], 500);
   }
-  if (req.body?.kind === 'ollama' || req.body?.kind === 'openai') provider.kind = req.body.kind;
+  if (req.body?.kind === 'ollama' || req.body?.kind === 'openai') nextProvider.kind = req.body.kind;
   if (typeof req.body?.apiKey === 'string' && req.body.apiKey.trim()) {
-    provider.apiKey = req.body.apiKey.trim().slice(0, 500);
+    nextProvider.apiKey = req.body.apiKey.trim().slice(0, 500);
   }
-  if (req.body?.apiKey === null) provider.apiKey = '';
-  await mutate(() => {});
-  res.json({ provider: publicProvider(provider, getDb().activeProviderId, getDb().activeAdultProviderId) });
+  if (req.body?.apiKey === null) nextProvider.apiKey = '';
+  try {
+    Object.assign(nextProvider, providerCapabilities(req.body || {}, nextProvider));
+  } catch (error) {
+    return fail(res, error.status, error.message, error.code);
+  }
+  await mutate((db) => {
+    Object.assign(db.providers.find((entry) => entry.id === provider.id), nextProvider);
+  });
+  const saved = getDb().providers.find((entry) => entry.id === provider.id);
+  res.json({ provider: publicProvider(saved, getDb().activeProviderId, getDb().activeAdultProviderId) });
 });
 
 app.delete('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
@@ -699,17 +774,18 @@ app.delete('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
 app.post('/api/providers/:id/activate', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
+  if (req.body?.lane !== undefined && req.body.lane !== 'sfw' && req.body.lane !== 'nsfw') {
+    return fail(res, 400, 'Lane must be SFW or NSFW.', 'invalid_lane');
+  }
   if (!provider.baseUrl || !provider.model) {
     return fail(res, 400, 'Set the base URL and model before you activate this provider.', 'INCOMPLETE');
   }
   const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
-  if (lane === 'nsfw') {
-    try {
-      assertLocalProvider(provider, 'nsfw', 'provider activation');
-    } catch (error) {
-      if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
-      throw error;
-    }
+  try {
+    assertProviderLane(provider, lane, 'provider activation');
+  } catch (error) {
+    if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+    throw error;
   }
   await mutate((db) => {
     if (lane === 'nsfw') db.activeAdultProviderId = provider.id;
@@ -724,17 +800,23 @@ app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
   const base = (provider.baseUrl || '').replace(/\/+$/, '');
   if (!base) return fail(res, 400, 'This provider has no base URL yet.', 'INCOMPLETE');
+  const explicitLane = req.body?.lane !== undefined;
+  const lane = explicitLane ? req.body.lane : laneOf(req);
+  if (lane !== 'sfw' && lane !== 'nsfw') {
+    return fail(res, 400, 'Lane must be SFW or NSFW.', 'invalid_lane');
+  }
   const headers = {};
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   try {
-    assertLocalProvider(provider, laneOf(req), 'provider test');
-    const response = await fetchWithLane(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) }, laneOf(req));
+    if (explicitLane) assertProviderLane(provider, lane, 'provider test');
+    else assertLocalProvider(provider, lane, 'provider test');
+    const response = await fetchWithLane(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) }, lane);
     const raw = await response.text();
     if (!response.ok) {
       return fail(
         res,
         502,
-        laneOf(req) === 'nsfw' ? `The local provider returned HTTP ${response.status}.` : `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`,
+        lane === 'nsfw' ? `The local provider returned HTTP ${response.status}.` : `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`,
         'TEST_FAILED',
       );
     }
@@ -751,7 +833,7 @@ app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
     res.json({ ok: true, models });
   } catch (error) {
     if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
-    fail(res, 502, laneOf(req) === 'nsfw' ? 'Could not reach the local provider.' : `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
+    fail(res, 502, lane === 'nsfw' ? 'Could not reach the local provider.' : `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
   }
 });
 
@@ -774,8 +856,19 @@ app.post('/api/chat', adultOnly, async (req, res) => {
 
   const db = getDb();
   const lane = laneOf(req);
-  const provider = db.providers.find((p) =>
-    p.id === (lane === 'nsfw' ? db.activeAdultProviderId : db.activeProviderId));
+  let provider;
+  if (world.providerId) {
+    const configured = db.providers.find((entry) => entry.id === world.providerId);
+    if (!configured) {
+      return fail(res, 409, 'This world’s selected provider no longer exists. Choose another provider for the world.', 'world_provider_not_found');
+    }
+    if (!configured.baseUrl) return fail(res, 400, 'This world’s provider needs a base URL.', 'incomplete');
+    if (!world.model) return fail(res, 400, 'This world needs a model selection.', 'world_model_required');
+    provider = { ...configured, model: world.model };
+  } else {
+    provider = db.providers.find((p) =>
+      p.id === (lane === 'nsfw' ? db.activeAdultProviderId : db.activeProviderId));
+  }
   if (!provider) {
     if (lane === 'nsfw') {
       return fail(res, 409, 'No adult local model is connected. Open Settings and activate a provider for adult 21+.', 'NO_ADULT_PROVIDER');
@@ -784,6 +877,12 @@ app.post('/api/chat', adultOnly, async (req, res) => {
   }
   if (!provider.model) {
     return fail(res, 409, `${provider.label} has no model set. Add one in Settings.`, 'NO_MODEL');
+  }
+  try {
+    assertProviderLane(provider, lane, 'chat');
+  } catch (error) {
+    if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+    throw error;
   }
 
   try {

@@ -1662,3 +1662,78 @@
     animation: none !important;
   }
 }
+
+/* ---------- explicit provider capabilities ---------- */
+
+.provider-capabilities {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.7fr) minmax(260px, 1.3fr);
+  gap: 12px 16px;
+  margin: 2px 0;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.provider-capabilities legend {
+  padding: 0 6px;
+  color: var(--ink-mute);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.capability-lanes {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.capability-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ink-dim);
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.capability-check input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.capability-check:has(input:disabled) {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.local-attestation {
+  align-self: center;
+}
+
+.capability-note {
+  grid-column: 1 / -1;
+  color: var(--ink-mute);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  .provider-capabilities {
+    grid-template-columns: 1fr;
+  }
+
+  .capability-note {
+    grid-column: 1;
+  }
+}

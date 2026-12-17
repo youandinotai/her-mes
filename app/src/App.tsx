@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ComponentType, FormEvent } from 'react';
+import type { ComponentType } from 'react';
 import { api, ApiError } from './api';
 import type { Bundle, ChatMessage, Lane, Me, Provider, Tab, World } from './types';
 import { AgeGate } from './components/AgeGate';
@@ -12,6 +12,7 @@ import { Scene3D } from './components/Scene3D';
 import { SettingsPanel } from './components/SettingsPanel';
 import type { SettingsView } from './components/SettingsPanel';
 import { WorldBook } from './components/WorldBook';
+import { WorldCreator } from './components/WorldCreator';
 import { BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
 import { DEFAULT_PET, petById } from './pets';
 import type { PetConfig, PetMood } from './pets';
@@ -82,7 +83,6 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
-  const [newWorld, setNewWorld] = useState({ title: '', genre: '', logline: '', lane: 'sfw' as Lane });
   const [clock, setClock] = useState(stamp);
   const [settingsView, setSettingsView] = useState<SettingsView>('harness');
   const [initialPet] = useState(loadPetState);
@@ -329,21 +329,14 @@ export default function App() {
     setTab('world');
   };
 
-  const createWorld = async (event: FormEvent) => {
-    event.preventDefault();
-    try {
-      const result = await api.createWorld(newWorld);
-      setWorlds((prev) => [result.world, ...prev]);
-      applyBundle(result.bundle);
-      setMessages([]);
-      setSelectedId(null);
-      setShowNew(false);
-      setNewWorld({ title: '', genre: '', logline: '', lane: me?.lane || 'sfw' });
-      setTab('studio');
-      notify('World created.');
-    } catch (error) {
-      handleError(error);
-    }
+  const finishCreatedWorld = (result: { world: World; bundle: Bundle }) => {
+    setWorlds((prev) => [result.world, ...prev]);
+    applyBundle(result.bundle);
+    setMessages([]);
+    setSelectedId(null);
+    setShowNew(false);
+    setTab('studio');
+    notify('World and lorebook created.');
   };
 
   if (!me) {
@@ -365,7 +358,12 @@ export default function App() {
     );
   }
 
-  const activeProvider = providers.find((provider) => provider.active) || null;
+  const worldProvider = bundle?.world.providerId
+    ? providers.find((provider) => provider.id === bundle.world.providerId) || null
+    : null;
+  const activeProvider = bundle?.world.providerId
+    ? worldProvider ? { ...worldProvider, model: bundle.world.model || '' } : null
+    : providers.find((provider) => me.lane === 'nsfw' ? provider.activeAdult : provider.active) || null;
   const accent = '#FFD21E';
 
   return (
@@ -403,10 +401,7 @@ export default function App() {
             className="btn icon"
             type="button"
             aria-label="New world"
-            onClick={() => {
-              setNewWorld({ title: '', genre: '', logline: '', lane: me.lane });
-              setShowNew(true);
-            }}
+            onClick={() => setShowNew(true)}
           >
             <PlusIcon />
           </button>
@@ -467,10 +462,7 @@ export default function App() {
                 <button
                   className="btn primary"
                   type="button"
-                  onClick={() => {
-                    setNewWorld({ title: '', genre: '', logline: '', lane: me.lane });
-                    setShowNew(true);
-                  }}
+                  onClick={() => setShowNew(true)}
                 >
                   <PlusIcon /> Create world
                 </button>
@@ -640,66 +632,12 @@ export default function App() {
       )}
 
       {showNew && (
-        <div className="modal-backdrop" onClick={() => setShowNew(false)}>
-          <form className="modal panel" onClick={(event) => event.stopPropagation()} onSubmit={createWorld}>
-            <header className="panel-head">
-              <div>
-                <p className="eyebrow">New world</p>
-                <h2>Name the place</h2>
-              </div>
-              <button type="button" className="icon-btn" aria-label="Close" onClick={() => setShowNew(false)}>
-                <XIcon />
-              </button>
-            </header>
-            <label className="field">
-              <span>Title</span>
-              <input
-                value={newWorld.title}
-                onChange={(event) => setNewWorld({ ...newWorld, title: event.target.value })}
-                placeholder="The Glass Coast"
-                required
-                autoFocus
-              />
-            </label>
-            <label className="field">
-              <span>Genre</span>
-              <input
-                value={newWorld.genre}
-                onChange={(event) => setNewWorld({ ...newWorld, genre: event.target.value })}
-                placeholder="Coastal science fantasy"
-              />
-            </label>
-            <label className="field">
-              <span>Logline</span>
-              <textarea
-                rows={3}
-                value={newWorld.logline}
-                onChange={(event) => setNewWorld({ ...newWorld, logline: event.target.value })}
-                placeholder="One sentence the whole world has to earn."
-              />
-            </label>
-            <label className="field">
-              <span>Lane</span>
-              <select
-                value={newWorld.lane}
-                onChange={(event) => setNewWorld({ ...newWorld, lane: event.target.value as Lane })}
-              >
-                <option value="sfw">Safe for work</option>
-                <option value="nsfw" disabled={me.lane !== 'nsfw'}>
-                  Adult 21+ {me.lane !== 'nsfw' ? '(switch lane first)' : ''}
-                </option>
-              </select>
-            </label>
-            <div className="row">
-              <button className="btn primary" type="submit" disabled={!newWorld.title.trim()}>
-                Create world
-              </button>
-              <button className="btn ghost" type="button" onClick={() => setShowNew(false)}>
-                Cancel
-              </button>
-            </div>
-          </form>
-        </div>
+        <WorldCreator
+          sessionLane={me.lane}
+          providers={providers}
+          onClose={() => setShowNew(false)}
+          onCreated={finishCreatedWorld}
+        />
       )}
     </div>
   );

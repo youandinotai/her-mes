@@ -34,9 +34,24 @@ export interface World {
   logline: string;
   genre: string;
   lane: Lane;
+  providerId?: string | null;
+  model?: string;
+  dynamics?: string[];
+  vibes?: string[];
   designDoc: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorldCreationInput {
+  title: string;
+  logline: string;
+  genre: string;
+  lane: Lane;
+  providerId?: string | null;
+  model?: string;
+  dynamics?: string[];
+  vibes?: string[];
 }
 
 export interface LoreEntry {
@@ -101,6 +116,8 @@ export interface Provider {
   model: string;
   kind: 'openai' | 'ollama';
   hasKey: boolean;
+  execution: 'local' | 'hosted';
+  allowedLanes: Lane[];
   active: boolean;
   activeAdult: boolean;
 }
