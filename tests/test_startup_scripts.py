@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -157,16 +158,18 @@ setTimeout(() => process.exit(0), Number(process.env.HM_FAKE_EXIT_MS || 800));
 
     def run_boot(
         self, *args, env=None, timeout=35, with_node=False, auto_port=True,
-        fake_dependencies=True, events=None,
+        fake_dependencies=True, events=None, recognize_fake_listeners=True,
     ):
         self.require_scripts()
         child_env = os.environ.copy()
         for name in (
             "PORT", "STUDIO_PORT", "STUDIO_NODE_URL", "OMNIROUTE_URL",
             "OLLAMA_URL", "HOSTNAME", "HM_HOST", "STUDIO_HOST",
-            "HM_OLLAMA_EXE", "HM_OMNIROUTE_EXE",
+            "HM_OLLAMA_EXE", "HM_OMNIROUTE_EXE", "HM_REUSE_LOOPBACK_EXECUTABLES",
         ):
             child_env.pop(name, None)
+        if recognize_fake_listeners:
+            child_env["HM_REUSE_LOOPBACK_EXECUTABLES"] = str(Path(sys.executable).resolve())
         child_env["LOCALAPPDATA"] = str(self.state)
         child_env["HM_STUDIO_STATE_DIR"] = str(self.state / "HerMeStudio")
         child_env["HM_FAKE_EXIT_MS"] = "800"
@@ -233,8 +236,8 @@ setTimeout(() => process.exit(0), Number(process.env.HM_FAKE_EXIT_MS || 800));
         self.server_threads.append(thread)
         return server
 
-    def start_fake_dependency(self, service_name, body, status=200, events=None):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeDependencyHandler)
+    def start_fake_dependency(self, service_name, body, status=200, events=None, host="127.0.0.1"):
+        server = ThreadingHTTPServer((host, 0), FakeDependencyHandler)
         server.service_name = service_name
         server.health_body = body
         server.health_status = status
@@ -276,7 +279,9 @@ setTimeout(() => process.exit(0), Number(process.env.HM_FAKE_EXIT_MS || 800));
             sock.bind(("127.0.0.1", 0))
             return sock.getsockname()[1]
 
-    def make_fake_dependency_executable(self, service_name, executable_name=None, listen=True):
+    def make_fake_dependency_executable(
+        self, service_name, executable_name=None, listen=True, bind_host="127.0.0.1",
+    ):
         node = shutil.which("node.exe") or shutil.which("node")
         self.assertIsNotNone(node, "Node.js is required for owned synthetic children")
         directory = self.base / f"{service_name}-child"
@@ -293,7 +298,7 @@ const server = http.createServer((req, res) => {{
     res.end('{response}');
   }} else {{ res.writeHead(404); res.end(); }}
 }});
-server.listen(port, '127.0.0.1');
+server.listen(port, '{bind_host}');
 """ if listen else ""
         (directory / "serve").write_text(
             f"""
@@ -525,6 +530,66 @@ function Start-ScheduledTask { param([string]$TaskName) }
         first.join(timeout=20)
         self.assertFalse(first.is_alive(), "the first boot did not finish")
         self.assertEqual(first_results[0].returncode, 0, first_results[0].stdout + first_results[0].stderr)
+
+    def test_global_core_mutex_blocks_second_core_but_allows_logon_gui(self):
+        """Global-mutex coordination is tested across processes, not Windows sessions."""
+        ready = self.base / "global-mutex-ready"
+        release = self.base / "global-mutex-release"
+        holder_script = self.base / "global-mutex-holder.ps1"
+        holder_script.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$name = 'Global\\HerMeStudioBoot-' + $identity.User.Value
+$created = $false
+$mutex = [System.Threading.Mutex]::new($false, $name, [ref]$created)
+try {
+  if (-not $mutex.WaitOne(0)) { throw 'Synthetic global mutex was already owned.' }
+  [IO.File]::WriteAllText($env:HM_MUTEX_READY, 'ready')
+  for ($i = 0; $i -lt 600 -and -not (Test-Path $env:HM_MUTEX_RELEASE); $i++) {
+    Start-Sleep -Milliseconds 50
+  }
+} finally {
+  try { $mutex.ReleaseMutex() } catch {}
+  $mutex.Dispose()
+}
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        env.update(HM_MUTEX_READY=str(ready), HM_MUTEX_RELEASE=str(release))
+        holder = subprocess.Popen(
+            [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(holder_script)],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            deadline = time.time() + 10
+            while not ready.exists() and holder.poll() is None and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(ready.exists(), "the synthetic global mutex owner did not start")
+            pinokio = self.base / "pinokio.exe"
+            pinokio.write_bytes(b"")
+            events = []
+
+            result = self.run_boot(
+                "-DryRun", "-WithPinokio", "-StartupRetries", "1",
+                "-HealthTimeoutSeconds", "1",
+                env={"HM_PINOKIO_EXE": str(pinokio)}, events=events,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertEqual(events, [], "a second core supervisor probed dependencies")
+            self.assertFalse((self.state / "HerMeStudio" / "state.json").exists())
+            log = self.boot_log().lower()
+            self.assertIn("another boot", log)
+            self.assertIn("dry would start pinokio", log)
+        finally:
+            release.write_text("release", encoding="utf-8")
+            try:
+                holder.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                holder.terminate()
+                holder.communicate(timeout=5)
 
     def test_once_watchdog_restarts_one_owned_child_with_bounded_backoff(self):
         result = self.run_boot(
@@ -995,7 +1060,137 @@ $values = Read-HerMeEnv -Path $args[1]
 
     def test_unknown_ollama_listener_blocks_all_dependents_and_is_left_running(self):
         events = []
-        unknown = self.start_fake_dependency("ollama", b'{"models":{}}', events=events)
+        unknown = self.start_fake_dependency("ollama", b'{"models":[]}', events=events)
+        omniroute = self.start_fake_dependency("omniroute", b'{"status":"ok"}', events=events)
+        python = self.start_fake_node(
+            b'{"ok":true,"service":"hermes-studio-node"}', events=events,
+        )
+        express = self.start_fake_api(401, events=events)
+        env = {
+            "OLLAMA_URL": f"http://127.0.0.1:{unknown.server_address[1]}",
+            "OMNIROUTE_URL": f"http://127.0.0.1:{omniroute.server_address[1]}",
+        }
+
+        result = self.run_boot(
+            "-Once", "-Port", express.server_address[1],
+            "-StudioPort", python.server_address[1],
+            "-StartupRetries", "1", "-HealthTimeoutSeconds", "1",
+            env=env, with_node=True, fake_dependencies=False,
+            recognize_fake_listeners=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, [("ollama", "/api/tags")])
+        self.assertTrue(self.server_threads[0].is_alive(), "the unknown listener was stopped")
+        self.assertIn("unrecognized", self.boot_log().lower())
+        self.assertNotIn("studio node started", self.boot_log().lower())
+        self.assertNotIn("api started", self.boot_log().lower())
+
+        events.clear()
+        recognized = self.run_boot(
+            "-DryRun", "-Port", express.server_address[1],
+            "-StudioPort", python.server_address[1],
+            "-StartupRetries", "1", "-HealthTimeoutSeconds", "1",
+            env=env, with_node=True, fake_dependencies=False,
+            recognize_fake_listeners=True,
+        )
+        self.assertEqual(recognized.returncode, 0, recognized.stderr + recognized.stdout)
+        self.assertIsNone(self.state_json()["ollamaPid"])
+        self.assertTrue(self.server_threads[0].is_alive(), "a recognized reused listener was stopped")
+        self.assertIn("reusing healthy ollama", self.boot_log().lower())
+
+    def test_unknown_omniroute_health_payload_is_refused_without_termination(self):
+        ollama_port = self.free_port()
+        ollama = self.make_fake_dependency_executable("ollama")
+        events = []
+        unknown = self.start_fake_dependency("omniroute", b'{"status":"ok"}', events=events)
+        python = self.start_fake_node(
+            b'{"ok":true,"service":"hermes-studio-node"}', events=events,
+        )
+        express = self.start_fake_api(401, events=events)
+
+        result = self.run_boot(
+            "-Once", "-Port", express.server_address[1],
+            "-StudioPort", python.server_address[1],
+            "-StartupRetries", "20", "-StartupRetryDelayMilliseconds", "25",
+            "-HealthTimeoutSeconds", "1",
+            env={
+                "OLLAMA_URL": f"http://127.0.0.1:{ollama_port}",
+                "OMNIROUTE_URL": f"http://127.0.0.1:{unknown.server_address[1]}",
+                "HM_OLLAMA_EXE": str(ollama),
+            },
+            with_node=True, fake_dependencies=False, recognize_fake_listeners=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, [("omniroute", "/api/health")])
+        self.assertTrue(self.server_threads[0].is_alive(), "the unknown OmniRoute listener was stopped")
+        self.assertIn("unrecognized", self.boot_log().lower())
+        self.assert_owned_port_closed(ollama_port)
+
+    def test_unknown_python_health_payload_is_refused_before_express(self):
+        ollama_port, omniroute_port = self.free_port(), self.free_port()
+        ollama = self.make_fake_dependency_executable("ollama")
+        omniroute = self.make_fake_dependency_executable("omniroute")
+        events = []
+        unknown = self.start_fake_node(
+            b'{"ok":true,"service":"hermes-studio-node"}', events=events,
+        )
+        express = self.start_fake_api(401, events=events)
+
+        result = self.run_boot(
+            "-Once", "-Port", express.server_address[1],
+            "-StudioPort", unknown.server_address[1],
+            "-StartupRetries", "20", "-StartupRetryDelayMilliseconds", "25",
+            "-HealthTimeoutSeconds", "1",
+            env={
+                "OLLAMA_URL": f"http://127.0.0.1:{ollama_port}",
+                "OMNIROUTE_URL": f"http://127.0.0.1:{omniroute_port}",
+                "HM_OLLAMA_EXE": str(ollama),
+                "HM_OMNIROUTE_EXE": str(omniroute),
+            },
+            with_node=True, fake_dependencies=False, recognize_fake_listeners=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, [("python", "/health")])
+        self.assertTrue(self.server_threads[0].is_alive(), "the unknown Python listener was stopped")
+        self.assertIn("unrecognized", self.boot_log().lower())
+        self.assert_owned_port_closed(ollama_port)
+        self.assert_owned_port_closed(omniroute_port)
+
+    def test_unknown_express_health_payload_is_refused_without_termination(self):
+        ollama_port, omniroute_port = self.free_port(), self.free_port()
+        ollama = self.make_fake_dependency_executable("ollama")
+        omniroute = self.make_fake_dependency_executable("omniroute")
+        events = []
+        unknown = self.start_fake_api(200, events=events)
+
+        result = self.run_boot(
+            "-DryRun", "-Port", unknown.server_address[1],
+            "-StartupRetries", "20", "-StartupRetryDelayMilliseconds", "25",
+            "-HealthTimeoutSeconds", "1",
+            env={
+                "OLLAMA_URL": f"http://127.0.0.1:{ollama_port}",
+                "OMNIROUTE_URL": f"http://127.0.0.1:{omniroute_port}",
+                "HM_OLLAMA_EXE": str(ollama),
+                "HM_OMNIROUTE_EXE": str(omniroute),
+            },
+            fake_dependencies=False, recognize_fake_listeners=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, [("express", "/api/health")])
+        self.assertTrue(self.server_threads[0].is_alive(), "the unknown Express listener was stopped")
+        self.assertIn("unrecognized", self.boot_log().lower())
+        self.assert_owned_port_closed(ollama_port)
+        self.assert_owned_port_closed(omniroute_port)
+
+    def test_recognized_wildcard_dependency_listener_fails_before_dependents(self):
+        events = []
+        wildcard = self.start_fake_dependency(
+            "ollama", b'{"models":[]}', events=events, host="0.0.0.0",
+        )
         omniroute = self.start_fake_dependency("omniroute", b'{"status":"ok"}', events=events)
         python = self.start_fake_node(
             b'{"ok":true,"service":"hermes-studio-node"}', events=events,
@@ -1007,7 +1202,7 @@ $values = Read-HerMeEnv -Path $args[1]
             "-StudioPort", python.server_address[1],
             "-StartupRetries", "1", "-HealthTimeoutSeconds", "1",
             env={
-                "OLLAMA_URL": f"http://127.0.0.1:{unknown.server_address[1]}",
+                "OLLAMA_URL": f"http://127.0.0.1:{wildcard.server_address[1]}",
                 "OMNIROUTE_URL": f"http://127.0.0.1:{omniroute.server_address[1]}",
             },
             with_node=True, fake_dependencies=False,
@@ -1015,10 +1210,36 @@ $values = Read-HerMeEnv -Path $args[1]
 
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(events, [("ollama", "/api/tags")])
-        self.assertTrue(self.server_threads[0].is_alive(), "the unknown listener was stopped")
-        self.assertIn("occupied", self.boot_log().lower())
-        self.assertNotIn("studio node started", self.boot_log().lower())
-        self.assertNotIn("api started", self.boot_log().lower())
+        self.assertTrue(self.server_threads[0].is_alive(), "the wildcard listener was stopped")
+        self.assertIn("loopback", self.boot_log().lower())
+
+    def test_owned_child_binding_wildcard_fails_and_is_cleaned_up(self):
+        ollama_port = self.free_port()
+        ollama = self.make_fake_dependency_executable("ollama", bind_host="0.0.0.0")
+        events = []
+        omniroute = self.start_fake_dependency("omniroute", b'{"status":"ok"}', events=events)
+        python = self.start_fake_node(
+            b'{"ok":true,"service":"hermes-studio-node"}', events=events,
+        )
+        express = self.start_fake_api(401, events=events)
+
+        result = self.run_boot(
+            "-Once", "-Port", express.server_address[1],
+            "-StudioPort", python.server_address[1],
+            "-StartupRetries", "20", "-StartupRetryDelayMilliseconds", "25",
+            "-HealthTimeoutSeconds", "1",
+            env={
+                "OLLAMA_URL": f"http://127.0.0.1:{ollama_port}",
+                "OMNIROUTE_URL": f"http://127.0.0.1:{omniroute.server_address[1]}",
+                "HM_OLLAMA_EXE": str(ollama),
+            },
+            with_node=True, fake_dependencies=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, [])
+        self.assertIn("loopback", self.boot_log().lower())
+        self.assert_owned_port_closed(ollama_port)
 
     def test_failed_dependency_health_uses_bounded_retries_and_cleans_owned_child(self):
         ollama_port = self.free_port()
@@ -1150,7 +1371,7 @@ $script:Captures | ConvertTo-Json -Depth 5 | Set-Content -Path $env:HM_TASK_CAPT
         self.assertIn("-NoBrowser", boot["Arguments"])
         self.assertNotIn("-NoOllama", boot["Arguments"])
         self.assertNotIn("-NoOmniRoute", boot["Arguments"])
-        self.assertEqual(logon["Principal"], {"LogonType": "S4U", "RunLevel": "Limited"})
+        self.assertEqual(logon["Principal"], {"LogonType": "Interactive", "RunLevel": "Limited"})
         self.assertEqual(boot["Principal"], {"LogonType": "S4U", "RunLevel": "Highest"})
         for task in (logon, boot):
             self.assertTrue(task["StartWhenAvailable"])

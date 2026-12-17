@@ -13,6 +13,10 @@
   bounded restart), then stop only child processes started by this invocation.
   -DryRun performs no launches, builds, or browser opening and changes no tasks.
 
+  Existing listeners must be loopback-only and have a recognized process owner.
+  HM_REUSE_LOOPBACK_EXECUTABLES optionally supplies a semicolon-separated full-
+  path allowlist for recognized externally managed listener executables.
+
   State and logs live under %LOCALAPPDATA%\HerMeStudio. No passwords or private
   prompt content are read or written by this script.
 #>
@@ -49,8 +53,11 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'studio-env.ps1')
 $script:Api = $null
 $script:ApiOwned = $false
+$script:ApiExecutable = $null
 $script:StudioNode = $null
 $script:StudioNodeOwned = $false
+$script:StudioNodeExecutable = $null
+$script:ReuseLoopbackExecutables = @()
 $script:Ollama = $null
 $script:OllamaOwned = $false
 $script:OmniRoute = $null
@@ -87,6 +94,15 @@ $defaults = [ordered]@{
 foreach ($name in $defaults.Keys) {
   if ($null -eq [Environment]::GetEnvironmentVariable($name)) {
     [Environment]::SetEnvironmentVariable($name, $defaults[$name])
+  }
+}
+if ($env:HM_REUSE_LOOPBACK_EXECUTABLES) {
+  foreach ($path in ($env:HM_REUSE_LOOPBACK_EXECUTABLES -split ';')) {
+    if (-not $path.Trim()) { continue }
+    if (-not [IO.Path]::IsPathRooted($path.Trim())) {
+      throw 'HM_REUSE_LOOPBACK_EXECUTABLES must contain only full executable paths.'
+    }
+    $script:ReuseLoopbackExecutables += [IO.Path]::GetFullPath($path.Trim())
   }
 }
 
@@ -220,19 +236,168 @@ function Get-ApiHealth {
   return $result
 }
 
-function Test-ApiHealth { return (Get-ApiHealth).Ready }
-function Test-StudioNode { return (Get-HealthResult 'Python' "http://127.0.0.1:$StudioPort").Ready }
-function Test-Ollama { return (Get-HealthResult 'Ollama' $OllamaBaseUrl).Ready }
-function Test-OmniRoute { return (Get-HealthResult 'OmniRoute' $OmniRouteBaseUrl).Ready }
+function Get-PortListeners([int]$Candidate) {
+  try {
+    return @(Get-NetTCPConnection -State Listen -LocalPort $Candidate -ErrorAction Stop)
+  } catch {
+    $listeners = @()
+    foreach ($line in ((& netstat -ano -p tcp 2>$null | Out-String) -split "`r?`n")) {
+      $match = [regex]::Match($line, "^\s*TCP\s+(\S+):$Candidate\s+\S+\s+LISTENING\s+(\d+)\s*$")
+      if ($match.Success) {
+        $listeners += [pscustomobject]@{
+          LocalAddress = $match.Groups[1].Value.Trim('[', ']')
+          OwningProcess = [int]$match.Groups[2].Value
+        }
+      }
+    }
+    return $listeners
+  }
+}
 
 function Test-PortInUse([int]$Candidate) {
+  return @(Get-PortListeners -Candidate $Candidate).Count -gt 0
+}
+
+function Get-ProcessIdentity([int]$ProcessId) {
   try {
-    $listeners = Get-NetTCPConnection -State Listen -LocalPort $Candidate -ErrorAction Stop
-    return ($null -ne $listeners -and @($listeners).Count -gt 0)
+    return Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction Stop |
+      Select-Object -First 1
   } catch {
-    $raw = (& netstat -ano -p tcp 2>$null | Out-String)
-    return ($raw -match "(?m)^\s*TCP\s+\S+:$Candidate\s+\S+\s+LISTENING\b")
+    return $null
   }
+}
+
+function Test-OwnedProcessTree([int]$ProcessId, $OwnedProcess) {
+  if ($null -eq $OwnedProcess -or $null -eq $OwnedProcess.Id) { return $false }
+  $rootId = [int]$OwnedProcess.Id
+  if ($ProcessId -eq $rootId) { return $true }
+  $currentId = $ProcessId
+  $seen = @{}
+  for ($depth = 0; $depth -lt 32; $depth++) {
+    if ($seen.ContainsKey($currentId)) { return $false }
+    $seen[$currentId] = $true
+    $identity = Get-ProcessIdentity -ProcessId $currentId
+    if ($null -eq $identity) { return $false }
+    $parentId = [int]$identity.ParentProcessId
+    if ($parentId -eq $rootId) { return $true }
+    if ($parentId -le 0) { return $false }
+    $currentId = $parentId
+  }
+  return $false
+}
+
+function Assert-ServiceListener {
+  param(
+    [string]$Name,
+    [int]$Port,
+    $OwnedProcess,
+    [string]$ExpectedExecutable,
+    [string[]]$CommandLineMarkers = @()
+  )
+  $listeners = @(Get-PortListeners -Candidate $Port)
+  if ($listeners.Count -eq 0) {
+    throw "$Name health responded but its port $Port listener could not be inspected; leaving its owner untouched."
+  }
+  foreach ($listener in $listeners) {
+    if ([string]$listener.LocalAddress -cne '127.0.0.1') {
+      throw "$Name port $Port is not loopback-only; every listener must use literal 127.0.0.1. Leaving its owner untouched."
+    }
+  }
+  foreach ($listener in $listeners) {
+    $processId = [int]$listener.OwningProcess
+    if (Test-OwnedProcessTree -ProcessId $processId -OwnedProcess $OwnedProcess) { continue }
+    $identity = Get-ProcessIdentity -ProcessId $processId
+    if ($null -eq $identity -or -not $identity.ExecutablePath) {
+      throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+    }
+    try {
+      $actualExecutable = [IO.Path]::GetFullPath([string]$identity.ExecutablePath)
+    } catch {
+      throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+    }
+    if ($script:ReuseLoopbackExecutables.Count -gt 0) {
+      if ($script:ReuseLoopbackExecutables -contains $actualExecutable) { continue }
+      throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+    }
+    if (-not $ExpectedExecutable) {
+      throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+    }
+    $expectedPath = [IO.Path]::GetFullPath($ExpectedExecutable)
+    if ($actualExecutable -ne $expectedPath) {
+      throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+    }
+    if ($CommandLineMarkers.Count -gt 0) {
+      $commandLine = [string]$identity.CommandLine
+      $recognized = $false
+      foreach ($marker in $CommandLineMarkers) {
+        if ($commandLine.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+          $recognized = $true
+          break
+        }
+      }
+      if (-not $recognized) {
+        throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+      }
+    }
+  }
+}
+
+function Get-StudioNodeExecutable {
+  if ($script:StudioNodeExecutable) { return $script:StudioNodeExecutable }
+  $ttsPython = Join-Path $localAppData 'HerMeStudio\venvs\tts\Scripts\python.exe'
+  $python = if (Test-Path $ttsPython) {
+    Get-Command $ttsPython -ErrorAction SilentlyContinue
+  } elseif ($env:PYTHON) {
+    Get-Command $env:PYTHON -ErrorAction SilentlyContinue
+  } else {
+    Get-Command python -ErrorAction SilentlyContinue
+  }
+  if (-not $python) { throw 'Python was not found. Install Python or use -NoStudioNode.' }
+  $script:StudioNodeExecutable = $python.Source
+  return $script:StudioNodeExecutable
+}
+
+function Get-ApiExecutable {
+  if ($script:ApiExecutable) { return $script:ApiExecutable }
+  $node = Get-Command node -ErrorAction SilentlyContinue
+  if (-not $node) { throw 'Node.js was not found on PATH.' }
+  $script:ApiExecutable = $node.Source
+  return $script:ApiExecutable
+}
+
+function Assert-OllamaListener {
+  Assert-ServiceListener -Name 'Ollama' -Port ([uri]$OllamaBaseUrl).Port -OwnedProcess $script:Ollama -ExpectedExecutable $OllamaExecutable
+}
+function Assert-OmniRouteListener {
+  Assert-ServiceListener -Name 'OmniRoute' -Port ([uri]$OmniRouteBaseUrl).Port -OwnedProcess $script:OmniRoute -ExpectedExecutable $OmniRouteExecutable
+}
+function Assert-StudioNodeListener {
+  $expected = if ($script:ReuseLoopbackExecutables.Count -eq 0) { Get-StudioNodeExecutable } else { $null }
+  Assert-ServiceListener -Name 'Studio Node' -Port $StudioPort -OwnedProcess $script:StudioNode -ExpectedExecutable $expected -CommandLineMarkers @('studio_node/server.py', 'studio_node\server.py')
+}
+function Assert-ApiListener {
+  $expected = if ($script:ReuseLoopbackExecutables.Count -eq 0) { Get-ApiExecutable } else { $null }
+  Assert-ServiceListener -Name 'Express' -Port $Port -OwnedProcess $script:Api -ExpectedExecutable $expected -CommandLineMarkers @('server/index.mjs', 'server\index.mjs')
+}
+function Test-ApiHealth {
+  $health = Get-ApiHealth
+  if ($health.Ready) { Assert-ApiListener }
+  return $health.Ready
+}
+function Test-StudioNode {
+  $health = Get-HealthResult 'Python' "http://127.0.0.1:$StudioPort"
+  if ($health.Ready) { Assert-StudioNodeListener }
+  return $health.Ready
+}
+function Test-Ollama {
+  $health = Get-HealthResult 'Ollama' $OllamaBaseUrl
+  if ($health.Ready) { Assert-OllamaListener }
+  return $health.Ready
+}
+function Test-OmniRoute {
+  $health = Get-HealthResult 'OmniRoute' $OmniRouteBaseUrl
+  if ($health.Ready) { Assert-OmniRouteListener }
+  return $health.Ready
 }
 
 function Find-FreePort {
@@ -240,6 +405,7 @@ function Find-FreePort {
   $script:Port = $candidate
   $health = Get-ApiHealth
   if ($health.Ready) {
+    Assert-ApiListener
     Write-Log "reusing healthy Her-Me at http://127.0.0.1:$candidate"
     return $candidate
   }
@@ -285,13 +451,12 @@ function Start-Api {
   if (-not (Test-Path (Join-Path $app 'node_modules'))) {
     throw 'app/node_modules is missing. Run npm install in app first.'
   }
-  $node = Get-Command node -ErrorAction SilentlyContinue
-  if (-not $node) { throw 'Node.js was not found on PATH.' }
+  $node = Get-ApiExecutable
   $env:PORT = [string]$Port
   $env:NODE_ENV = 'production'
   $env:HM_HOST = '127.0.0.1'
   $env:STUDIO_NODE_URL = "http://127.0.0.1:$StudioPort"
-  $script:Api = Start-Process -FilePath $node.Source `
+  $script:Api = Start-Process -FilePath $node `
     -ArgumentList @('server/index.mjs') -WorkingDirectory $app `
     -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $LogDir 'api.out.log') `
@@ -320,18 +485,10 @@ function Start-StudioNode {
     Write-Log "DRY would start Python studio node on http://127.0.0.1:$StudioPort"
     return
   }
-  $ttsPython = Join-Path $localAppData 'HerMeStudio\venvs\tts\Scripts\python.exe'
-  $python = if (Test-Path $ttsPython) {
-    Get-Command $ttsPython -ErrorAction SilentlyContinue
-  } elseif ($env:PYTHON) {
-    Get-Command $env:PYTHON -ErrorAction SilentlyContinue
-  } else {
-    Get-Command python -ErrorAction SilentlyContinue
-  }
-  if (-not $python) { throw 'Python was not found. Install Python or use -NoStudioNode.' }
+  $python = Get-StudioNodeExecutable
   $env:STUDIO_HOST = '127.0.0.1'
   $env:STUDIO_PORT = [string]$StudioPort
-  $script:StudioNode = Start-Process -FilePath $python.Source `
+  $script:StudioNode = Start-Process -FilePath $python `
     -ArgumentList @('studio_node/server.py') -WorkingDirectory $RepoRoot `
     -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $LogDir 'studio-node.out.log') `
@@ -375,6 +532,7 @@ function Ensure-Integration {
     $health = Get-HealthResult $Name $BaseUrl
     Write-Log "$Name health attempt $attempt/$StartupRetries status=$($health.Status)"
     if ($health.Ready) {
+      Assert-ServiceListener -Name $Name -Port $port -OwnedProcess $Process.Value -ExpectedExecutable $Executable
       if (-not $Process.Value -or $Process.Value.HasExited) {
         $Process.Value = $null
         $Owned.Value = $false
@@ -531,12 +689,17 @@ function Stop-OwnedChildren {
   $script:ExternalChildren = @()
 }
 
-$mutex = New-Object System.Threading.Mutex($false, 'Local\HerMeStudioBoot')
+$mutexName = 'Global\HerMeStudioBoot-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$mutex = New-Object System.Threading.Mutex($false, $mutexName)
 $script:ExitCode = 0
 $script:MutexAcquired = $false
 try {
   if (-not $mutex.WaitOne(0)) {
-    Write-Log 'another boot is already running in this session; exiting'
+    Write-Log 'another boot is already running across sessions; core supervision skipped'
+    if (-not $BootMode) {
+      Start-ExternalApps
+      Open-Studio
+    }
     $script:ExitCode = 0
   } else {
     $script:MutexAcquired = $true

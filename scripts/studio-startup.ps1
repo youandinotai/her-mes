@@ -3,10 +3,11 @@
   Register or remove Her-Me's per-user scheduled startup tasks.
 
 .DESCRIPTION
-  Uses the current user's S4U token, never a stored password. Logon recovery is
-  the default; -AtBoot also registers a missed-start recovery task. The boot
-  task does not open a browser. No automatic Windows logon or lock-screen
-  setting is changed. Run this installer only after studio-boot.ps1 checks pass.
+  Uses an interactive token for logon recovery and the current user's S4U token
+  for boot recovery, never a stored password. Logon recovery is the default;
+  -AtBoot also registers a missed-start recovery task. The boot task does not
+  open a browser. No automatic Windows logon or lock-screen setting is changed.
+  Run this installer only after studio-boot.ps1 checks pass.
 #>
 [CmdletBinding()]
 param(
@@ -73,7 +74,7 @@ foreach ($entry in @(
 $logonAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($logonArguments -join ' ')
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
   -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 $registered = @()
 
 try {
