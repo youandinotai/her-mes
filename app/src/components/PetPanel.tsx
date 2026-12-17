@@ -61,10 +61,10 @@ export function PetPanel({ me, pet, onPet }: Props) {
           </div>
           <div>
             <p className="eyebrow">Still in the egg</p>
-            <h3>Pet settings ship with Studio Plus.</h3>
+            <h3>Pet settings are part of this personal studio.</h3>
             <p>
-              You can look through the set now. When the paid tier is live, one hatch unlocks the pet, room
-              mode, size control and the voice proxy. This build does not charge anyone yet.
+              Browse the set now. Hatching unlocks the pet, room mode, size control and voice proxy for the
+              single local admin. There is no paid tier, checkout or customer account flow.
             </p>
           </div>
         </section>

@@ -270,6 +270,7 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
                   <h3>{entry.title}</h3>
                   <NarrationButton
                     worldId={world.id}
+                    lane={lane}
                     entityKind="lore"
                     entityId={entry.id}
                     label={entry.title}
@@ -378,6 +379,7 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
                     <span className={`age-pill ${character.age < 21 ? 'warn' : ''}`}>{character.age}</span>
                     <NarrationButton
                       worldId={world.id}
+                      lane={lane}
                       entityKind="characters"
                       entityId={character.id}
                       label={character.name}

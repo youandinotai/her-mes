@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
-import type { NarrationEntityKind, NarrationVoice } from '../types';
+import type { Lane, NarrationEntityKind, NarrationVoice } from '../types';
+import { loadNarrationVoiceCatalog } from '../narrationVoices';
 
 type Props = {
   worldId: string;
+  lane: Lane;
   entityKind: NarrationEntityKind;
   entityId: string;
   label: string;
@@ -14,7 +16,7 @@ function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : 'Local narration is unavailable.';
 }
 
-export function NarrationButton({ worldId, entityKind, entityId, label, onError }: Props) {
+export function NarrationButton({ worldId, lane, entityKind, entityId, label, onError }: Props) {
   const [voices, setVoices] = useState<NarrationVoice[]>([]);
   const [voiceId, setVoiceId] = useState<NarrationVoice['id']>('af_heart');
   const [busy, setBusy] = useState(false);
@@ -38,19 +40,19 @@ export function NarrationButton({ worldId, entityKind, entityId, label, onError 
 
   useEffect(() => {
     let active = true;
-    api.narrationVoices()
-      .then((result) => {
+    loadNarrationVoiceCatalog(lane, () => api.narrationVoices().then((result) => result.voices))
+      .then((catalog) => {
         if (!active) return;
-        setVoices(result.voices);
-        if (result.voices.length > 0 && !result.voices.some((voice) => voice.id === voiceId)) {
-          setVoiceId(result.voices[0].id);
-        }
+        setVoices(catalog);
+        setVoiceId((current) => catalog.length > 0 && !catalog.some((voice) => voice.id === current)
+          ? catalog[0].id
+          : current);
       })
       .catch((cause: unknown) => {
         if (active) setError(errorMessage(cause));
       });
     return () => { active = false; };
-  }, []);
+  }, [lane]);
 
   useEffect(() => {
     mountedRef.current = true;

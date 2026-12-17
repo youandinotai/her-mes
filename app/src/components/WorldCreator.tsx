@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '../api';
 import type { Bundle, Lane, Provider, World } from '../types';
 import { CHIP_GROUPS, filterProvidersForLane, LANE_OPTIONS, providerRouteLabel, toggleChip } from '../worldCreation';
+import { focusWrapTarget } from '../modalFocus';
 
 interface Props {
   sessionLane: Lane;
@@ -29,6 +30,10 @@ export function WorldCreator({ sessionLane, providers, onClose, onCreated }: Pro
   const [reloadNonce, setReloadNonce] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const dialogRef = useRef<HTMLElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
 
   const availableProviders = useMemo(() => filterProvidersForLane(providers, lane), [providers, lane]);
   const selectedProvider = providers.find((provider) => provider.id === providerId);
@@ -67,12 +72,32 @@ export function WorldCreator({ sessionLane, providers, onClose, onCreated }: Pro
     return () => { cancelled = true; };
   }, [providerId, lane, providers, reloadNonce]);
 
+  useEffect(() => () => {
+    previousFocusRef.current?.focus();
+  }, []);
+
   useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => {
+    const containFocusAndClose = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !submitting) onClose();
+      if (event.key !== 'Tab') return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      ));
+      if (!controls.length) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const target = focusWrapTarget(controls, document.activeElement as HTMLElement | null, event.shiftKey);
+      if (target) {
+        event.preventDefault();
+        target.focus();
+      }
     };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
+    window.addEventListener('keydown', containFocusAndClose);
+    return () => window.removeEventListener('keydown', containFocusAndClose);
   }, [onClose, submitting]);
 
   const chooseLane = (nextLane: Lane) => {
@@ -127,7 +152,7 @@ export function WorldCreator({ sessionLane, providers, onClose, onCreated }: Pro
         if (event.target === event.currentTarget && !submitting) onClose();
       }}
     >
-      <section className="modal panel world-creator" role="dialog" aria-modal="true" aria-labelledby="world-creator-title">
+      <section ref={dialogRef} tabIndex={-1} className="modal panel world-creator" role="dialog" aria-modal="true" aria-labelledby="world-creator-title">
         <header className="world-creator-header">
           <div>
             <p className="eyebrow">Guided World / Lorebook</p>

@@ -296,6 +296,18 @@ test('app voice endpoint is age-gated and returns both stock voices', async () =
   assert.deepEqual(response.data, { voices });
 });
 
+test('raw narration over 12000 code points is rejected before trimming or synthesis', async () => {
+  const before = studio.state.synthesisRequests;
+  const response = await request(appPort, '/api/narration', {
+    cookie: adultCookie,
+    method: 'POST',
+    body: { worldId: adultWorld.id, text: `${'🙂'.repeat(12000)} `, voiceId: 'af_heart' },
+  });
+  assert.equal(response.status, 413, response.data?.code || 'synthesis succeeded');
+  assert.equal(response.data.code, 'NARRATION_TOO_LONG');
+  assert.equal(studio.state.synthesisRequests, before);
+});
+
 test('entity narration resolves server-side text and returns WAV base64', async () => {
   const response = await request(appPort, '/api/narration', {
     cookie: adultCookie,

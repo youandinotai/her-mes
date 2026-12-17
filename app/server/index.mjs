@@ -954,6 +954,9 @@ app.post('/api/narration', adultOnly, async (req, res) => {
     if (!item) return fail(res, 404, 'Narration entity not found in this world.', 'NOT_FOUND');
     text = entityNarrationText(entityKind, item);
   } else if (typeof req.body?.text === 'string') {
+    if (Array.from(req.body.text).length > 12000) {
+      return fail(res, 413, 'Narration text is limited to 12,000 characters.', 'NARRATION_TOO_LONG');
+    }
     text = req.body.text.trim();
   }
   if (!text) return fail(res, 400, 'Narration text is required.', 'NARRATION_TEXT_REQUIRED');

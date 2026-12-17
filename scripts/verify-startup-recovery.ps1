@@ -116,6 +116,7 @@ foreach ($gate in $gates) {
 }
 
 $tasksHealthy = $true
+$healthyTaskStates = @('Ready', 'Running', 'Queued')
 foreach ($name in @('HerMe-Studio-Logon', 'HerMe-Studio-Boot')) {
   $state = 'NotFound'
   try {
@@ -126,6 +127,7 @@ foreach ($name in @('HerMe-Studio-Logon', 'HerMe-Studio-Boot')) {
     $tasksHealthy = $false
   }
   Write-Output "task=$name state=$state"
+  if ($healthyTaskStates -notcontains $state) { $tasksHealthy = $false }
 }
 
 if (-not $tasksHealthy) { exit 1 }

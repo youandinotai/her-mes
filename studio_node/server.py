@@ -1089,7 +1089,16 @@ class JobRunner:
 
     @classmethod
     def _snapshot(cls, job):
-        return json.loads(json.dumps({key: job.get(key) for key in cls.JOB_FIELDS if key in job}))
+        return json.loads(json.dumps(
+            {key: job.get(key) for key in cls.JOB_FIELDS if key in job}, allow_nan=False,
+        ))
+
+    @staticmethod
+    def _finite_scalar(value):
+        return (
+            value is None or type(value) in (str, int, bool)
+            or (type(value) is float and math.isfinite(value))
+        )
 
     def _persist_locked(self):
         records = [
@@ -1099,7 +1108,7 @@ class JobRunner:
         PENDING.mkdir(parents=True, exist_ok=True)
         temporary = PENDING / ("%s.%d.%d.tmp" % (MOTION_STATE, os.getpid(), threading.get_ident()))
         with temporary.open("w", encoding="utf-8") as stream:
-            json.dump({"version": 1, "jobs": records}, stream, separators=(",", ":"), sort_keys=True)
+            json.dump({"version": 1, "jobs": records}, stream, separators=(",", ":"), sort_keys=True, allow_nan=False)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(str(temporary), str(PENDING / MOTION_STATE))
@@ -1236,27 +1245,28 @@ class JobRunner:
                 continue
             job = None
             try:
-                job = self._snapshot(record)
-                job["createdAt"] = _recovered_timestamp(job.get("createdAt"))
-                job["startedAt"] = _recovered_timestamp(job.get("startedAt"), optional=True)
-                job["finishedAt"] = _recovered_timestamp(job.get("finishedAt"), optional=True)
-                if job.get("error") is not None and not isinstance(job.get("error"), str):
-                    job["error"] = "Stored motion state contained an invalid error field."
-                if type(job.get("progress")) not in (int, float) or not math.isfinite(job["progress"]):
-                    job["progress"] = 0
-                raw_options = job.get("options")
-                job["options"] = {
+                candidate = {key: record.get(key) for key in self.JOB_FIELDS if key in record}
+                candidate["createdAt"] = _recovered_timestamp(candidate.get("createdAt"))
+                candidate["startedAt"] = _recovered_timestamp(candidate.get("startedAt"), optional=True)
+                candidate["finishedAt"] = _recovered_timestamp(candidate.get("finishedAt"), optional=True)
+                if candidate.get("error") is not None and not isinstance(candidate.get("error"), str):
+                    candidate["error"] = "Stored motion state contained an invalid error field."
+                if type(candidate.get("progress")) not in (int, float) or not math.isfinite(candidate["progress"]):
+                    candidate["progress"] = 0
+                raw_options = candidate.get("options")
+                candidate["options"] = {
                     key: value for key, value in raw_options.items()
                     if key in ("frames", "size", "mode", "chunkFrames", "device")
-                    and (value is None or type(value) in (str, int, float, bool))
+                    and self._finite_scalar(value)
                 } if isinstance(raw_options, dict) else {}
-                raw_motion = job.get("motion")
-                job["motion"] = {
+                raw_motion = candidate.get("motion")
+                candidate["motion"] = {
                     key: value for key, value in raw_motion.items()
                     if key in ("decodedFrames", "processedFrames", "chunkFrames", "dinoBatchSize", "chunks", "rig", "stitched")
-                    and (value is None or type(value) in (str, int, float, bool))
+                    and self._finite_scalar(value)
                 } if isinstance(raw_motion, dict) else {}
-                job["releaseEligible"] = False
+                candidate["releaseEligible"] = False
+                job = self._snapshot(candidate)
                 job["artifacts"] = []
                 job["logs"] = [item for item in job.get("logs", []) if isinstance(item, str)][-80:]
                 if job["status"] in ("queued", "running"):
@@ -1320,6 +1330,7 @@ class JobRunner:
                 "options": {
                     k: v for k, v in (options or {}).items()
                     if k in ("frames", "size", "mode", "chunkFrames", "device")
+                    and self._finite_scalar(v)
                 },
                 "lane": lane,
             }
@@ -1589,8 +1600,8 @@ class JobRunner:
             for index, (temporary, target) in enumerate(staged):
                 if target.exists():
                     raise RuntimeError("A pending motion artifact appeared during storage.")
-                os.replace(str(temporary), str(target))
                 finalized_files.append((target, entries[index]))
+                os.replace(str(temporary), str(target))
             for entry in entries:
                 lanes_changed = True
                 _remember_lane(PENDING, entry["name"], entry["lane"])

@@ -238,6 +238,7 @@ INSTALLER = ROOT / "scripts" / "install-local-tts.ps1"
 POWERSHELL = shutil.which("powershell.exe") or shutil.which("powershell")
 INSTALLER_ASSET_HARNESS = r"""
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -Force
 Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 $tokens = $null
 $errors = $null

@@ -588,7 +588,7 @@ try {
             state_path.write_text(json.dumps(sentinel), encoding="utf-8")
             logon_events = []
             logon = self.run_boot(
-                "-DryRun", "-WithPinokio", "-StartupRetries", "1",
+                "-DryRun", "-WithPinokio", "-Port", "0", "-StartupRetries", "1",
                 "-HealthTimeoutSeconds", "1", env={"HM_PINOKIO_EXE": str(pinokio)},
                 events=logon_events, no_browser=False, timeout=15,
             )
@@ -602,7 +602,8 @@ try {
             self.assertIn("another boot is already running across sessions", log)
             self.assertIn("optional gui applications suppressed in boot mode", log)
             self.assertIn("dry would start pinokio", log)
-            self.assertIn("dry would open http://127.0.0.1:", log)
+            self.assertIn("dry would open http://127.0.0.1:3101", log)
+            self.assertNotIn("http://127.0.0.1:0", log)
         finally:
             boot.join(timeout=30)
 
@@ -1446,6 +1447,47 @@ exit $LASTEXITCODE
         self.assertIn("task=HerMe-Studio-Logon state=Ready", result.stdout)
         self.assertIn("task=HerMe-Studio-Boot state=Ready", result.stdout)
         self.assertNotIn(str(self.base), result.stdout + result.stderr)
+
+    def test_verifier_rejects_disabled_and_unknown_task_states_without_secret_output(self):
+        events = []
+        ollama = self.start_fake_dependency("ollama", b'{"models":[]}', events=events)
+        omniroute = self.start_fake_dependency("omniroute", b'{"status":"ok"}', events=events)
+        python = self.start_fake_node(
+            b'{"ok":true,"service":"hermes-studio-node"}', events=events,
+        )
+        express = self.start_fake_api(401, events=events)
+        harness = self.base / "verify-task-state-harness.ps1"
+        harness.write_text(
+            """
+$ErrorActionPreference = 'Stop'
+function Get-ScheduledTask {
+  param([string]$TaskName, $ErrorAction)
+  return [pscustomobject]@{ TaskName = $TaskName; State = $env:HM_TEST_TASK_STATE }
+}
+. $env:HM_VERIFY_SCRIPT -OllamaPort $env:HM_OLLAMA_PORT -OmniRoutePort $env:HM_OMNIROUTE_PORT -StudioPort $env:HM_STUDIO_PORT -Port $env:HM_EXPRESS_PORT -Retries 1 -RetryDelayMilliseconds 0 -HealthTimeoutSeconds 1
+exit $LASTEXITCODE
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+        for task_state in ("Disabled", "Unknown"):
+            with self.subTest(task_state=task_state):
+                env = os.environ.copy()
+                env.update(
+                    HM_VERIFY_SCRIPT=str(VERIFY),
+                    HM_OLLAMA_PORT=str(ollama.server_address[1]),
+                    HM_OMNIROUTE_PORT=str(omniroute.server_address[1]),
+                    HM_STUDIO_PORT=str(python.server_address[1]),
+                    HM_EXPRESS_PORT=str(express.server_address[1]),
+                    HM_TEST_TASK_STATE=task_state,
+                    HM_TEST_PRIVATE_SENTINEL="synthetic-secret-must-not-leak",
+                )
+                result = subprocess.run(
+                    [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                    env=env, capture_output=True, text=True, timeout=20,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("state=" + task_state, result.stdout)
+                self.assertNotIn("synthetic-secret-must-not-leak", result.stdout + result.stderr)
 
     def test_verifier_stops_after_bounded_failed_required_gate(self):
         self.assertTrue(VERIFY.is_file(), "verify-startup-recovery.ps1 is missing")

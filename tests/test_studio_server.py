@@ -460,6 +460,11 @@ class MotionServerTests(unittest.TestCase):
                 self.assertEqual(status, 200, released)
                 self.assertEqual(len(released["released"]), 5 * chunks + 1)
                 self.assertTrue(all((server.ARTIFACTS / name).is_file() for name in names))
+                if chunks == 32:
+                    self.assertEqual(decoded, 4096)
+                    released_manifest = json.loads((server.ARTIFACTS / names[-1]).read_text(encoding="utf-8"))
+                    self.assertEqual(released_manifest["status"], "done")
+                    self.assertIs(released_manifest["human_retargeting"], False)
 
     def test_legacy_motion_release_reconciles_the_complete_job(self):
         response = self.convert()[1]
@@ -541,6 +546,35 @@ class MotionServerTests(unittest.TestCase):
         self.assertEqual(len(payload["jobs"]), 3)
         self.assertTrue(all(isinstance(job.get("createdAt"), str) for job in payload["jobs"]))
 
+    def test_nonfinite_recovery_scalars_cannot_poison_jobs_or_hide_valid_siblings(self):
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        valid_id = "a" * 32
+        poisoned_id = "b" * 32
+        records = [{
+            "id": valid_id, "kind": "motion_glb", "status": "failed", "lane": "nsfw",
+            "createdAt": "2026-01-01T00:00:00Z", "artifacts": [], "logs": [],
+        }, {
+            "id": poisoned_id, "kind": "motion_glb", "status": "failed", "lane": "nsfw",
+            "createdAt": float("nan"), "startedAt": float("inf"), "finishedAt": float("-inf"),
+            "progress": float("nan"), "error": float("nan"), "artifacts": [], "logs": [],
+            "options": {"frames": float("nan"), "size": float("inf"), "mode": "motion"},
+            "motion": {"decodedFrames": float("nan"), "chunks": 1, "rig": "Bear"},
+        }]
+        (server.PENDING / server.MOTION_STATE).write_text(
+            json.dumps({"version": 1, "jobs": records}), encoding="utf-8"
+        )
+        server.JOBS = server.JobRunner()
+        request = urllib.request.Request(
+            "http://127.0.0.1:%s/jobs" % self.port, headers={"x-studio-lane": "nsfw"},
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertEqual(response.status, 200)
+            raw = response.read().decode("utf-8")
+        payload = json.loads(raw, parse_constant=lambda value: self.fail("nonstandard JSON: " + value))
+        self.assertIn(valid_id, {job["id"] for job in payload["jobs"]})
+        self.assertNotIn("NaN", raw)
+        self.assertNotIn("Infinity", raw)
+
     def test_finalized_motion_files_roll_back_when_a_later_rename_fails(self):
         output_dir = server.MOTION_WORK / "rename-rollback"
         output_dir.mkdir(parents=True)
@@ -566,6 +600,39 @@ class MotionServerTests(unittest.TestCase):
             return original_replace(source, target)
 
         with mock.patch.object(server.os, "replace", side_effect=fail_second_rename):
+            with self.assertRaises(OSError):
+                server.JOBS._store_motion_outputs(job, output_dir, manifest)
+        self.assertEqual(job["artifacts"], [])
+        self.assertFalse(any((server.PENDING / name).exists() for name in final_names))
+        self.assertEqual(unknown.read_bytes(), b"do-not-delete")
+        self.assertEqual(list(server.PENDING.glob("*.tmp")), [])
+
+    def test_rename_then_raise_rolls_back_the_in_flight_final_target(self):
+        output_dir = server.MOTION_WORK / "rename-then-raise"
+        output_dir.mkdir(parents=True)
+        job = {"id": "3" * 32, "lane": "nsfw", "artifacts": []}
+        manifest = {"status": "failed", "outputs": []}
+        for name, kind, mime in OUTPUTS:
+            (output_dir / name).write_bytes(("synthetic-" + name).encode("ascii"))
+            manifest["outputs"].append({"name": name, "kind": kind, "mime": mime})
+        (output_dir / "motion-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        server.PENDING.mkdir(parents=True, exist_ok=True)
+        unknown = server.PENDING / "unknown-sentinel"
+        unknown.write_bytes(b"do-not-delete")
+        final_names = {"%s-%s" % (job["id"], name) for name, _, _ in OUTPUTS}
+        final_names.add("%s-motion-manifest.json" % job["id"])
+        original_replace = server.os.replace
+        raised = False
+
+        def rename_then_raise(source, target):
+            nonlocal raised
+            result = original_replace(source, target)
+            if not raised and Path(target).name in final_names:
+                raised = True
+                raise OSError("synthetic post-rename failure")
+            return result
+
+        with mock.patch.object(server.os, "replace", side_effect=rename_then_raise):
             with self.assertRaises(OSError):
                 server.JOBS._store_motion_outputs(job, output_dir, manifest)
         self.assertEqual(job["artifacts"], [])

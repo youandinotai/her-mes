@@ -396,6 +396,10 @@ test('store migration clears a legacy adult selection and defaults providers to 
   const legacy = JSON.parse(JSON.stringify(getDb()));
   legacy.activeProviderId = legacy.providers[0].id;
   legacy.activeAdultProviderId = legacy.providers[0].id;
+  for (const provider of legacy.providers) {
+    delete provider.execution;
+    delete provider.allowedLanes;
+  }
   await fs.writeFile(path.join(dir, 'studio.json'), JSON.stringify(legacy), 'utf8');
 
   await initStore(dir);

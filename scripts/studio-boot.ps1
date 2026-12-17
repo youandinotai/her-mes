@@ -113,6 +113,7 @@ if (-not $PSBoundParameters.ContainsKey('Port') -and $Port -eq 0 -and $env:PORT)
   $Port = [int]$env:PORT
 }
 if ($Port -lt 0 -or $Port -gt 65535) { throw 'Port must be between 0 and 65535.' }
+if ($Port -eq 0) { $Port = 3101 }
 if ($StudioPort -lt 1 -or $StudioPort -gt 65535) { throw 'StudioPort must be a valid TCP port.' }
 if ($WatchdogIntervalSeconds -lt 1) { throw 'WatchdogIntervalSeconds must be at least 1.' }
 if ($MaxRestarts -lt 0) { throw 'MaxRestarts cannot be negative.' }
