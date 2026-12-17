@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, test } from 'node:test';
 
 import { runAgent } from './agent.mjs';
-import { generateImage, judgeImage, publicAsset } from './assets.mjs';
+import { generateImage, judgeImage, publicAsset, saveStudioSettings } from './assets.mjs';
 import { getDb, initStore, mutate } from './store.mjs';
 
 const PNG = Buffer.from(
@@ -121,7 +121,7 @@ test('adult chat never calls a cloud provider', async () => {
 
 test('adult image generation never calls a cloud image endpoint', async () => {
   const { db } = await setupStore();
-  db.studio.image = { baseUrl: 'https://cloud.example/v1', model: 'cloud-image', apiKey: 'secret' };
+  db.studio.image = { baseUrl: 'https://cloud.example/v1', model: 'cloud-image', apiKey: 'secret', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
   let cloudCalls = 0;
   globalThis.fetch = async () => {
     cloudCalls += 1;
@@ -132,6 +132,89 @@ test('adult image generation never calls a cloud image endpoint', async () => {
     /loopback|local/i,
   );
   assert.equal(cloudCalls, 0);
+});
+
+test('image settings require valid explicit execution and lane capabilities', async () => {
+  await setupStore();
+  const local = await saveStudioSettings({
+    imageBaseUrl: 'http://127.0.0.1:8188/v1',
+    imageModel: 'local-image',
+    imageExecution: 'local',
+    imageAllowedLanes: ['sfw', 'nsfw', 'nsfw'],
+  });
+  assert.equal(local.image.execution, 'local');
+  assert.deepEqual(local.image.allowedLanes, ['sfw', 'nsfw']);
+
+  const hosted = await saveStudioSettings({ imageExecution: 'hosted', imageAllowedLanes: ['sfw', 'nsfw'] });
+  assert.equal(hosted.image.execution, 'hosted');
+  assert.deepEqual(hosted.image.allowedLanes, ['sfw']);
+  await assert.rejects(saveStudioSettings({ imageExecution: 'remote' }), /local or hosted/i);
+  await assert.rejects(saveStudioSettings({ imageAllowedLanes: ['sfw', 'unknown'] }), /SFW and NSFW/i);
+});
+
+test('adult image generation rejects a hosted provider behind loopback before any request', async () => {
+  const { db } = await setupStore();
+  let hostedCalls = 0;
+  const server = await fakeServer((req, res) => {
+    hostedCalls += 1;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }));
+  });
+  try {
+    db.studio.image = {
+      baseUrl: server.baseUrl,
+      model: 'hosted-image',
+      apiKey: 'secret',
+      execution: 'hosted',
+      allowedLanes: ['sfw'],
+    };
+    await assert.rejects(
+      generateImage({ prompt: 'A consensual 30-year-old adult portrait.', lane: 'nsfw' }),
+      /explicitly local|NSFW enabled|local/i,
+    );
+    assert.equal(hostedCalls, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test('metadata-less hosted image settings retain SFW generation', async () => {
+  const { db } = await setupStore();
+  db.studio.image = { baseUrl: 'https://images.example/v1', model: 'hosted-image', apiKey: 'secret' };
+  db.providers = [{
+    id: 'hosted-judge',
+    label: 'Hosted SFW judge',
+    baseUrl: 'https://judge.example/v1',
+    model: 'hosted-vision',
+    apiKey: 'secret',
+    execution: 'hosted',
+    allowedLanes: ['sfw'],
+  }];
+  db.studio.judgePrimaryId = 'hosted-judge';
+  db.studio.judgeMediatorId = 'hosted-judge';
+  const requests = [];
+  globalThis.fetch = async (input) => {
+    requests.push(String(input));
+    if (String(input) === 'https://images.example/v1/images/generations') {
+      return new Response(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (String(input) === 'https://judge.example/v1/chat/completions') {
+      return new Response(JSON.stringify(chatPayload({ ...clearVerdict(), sexual_content: 'none' })), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error('Unexpected test request');
+  };
+  const asset = await generateImage({ prompt: 'A public mountain landscape.', lane: 'sfw' });
+  assert.equal(asset.status, 'clear');
+  assert.deepEqual(requests.sort(), [
+    'https://images.example/v1/images/generations',
+    'https://judge.example/v1/chat/completions',
+  ]);
 });
 
 test('adult judging holds instead of sending an image to a cloud judge', async () => {
@@ -275,7 +358,7 @@ test('loopback generation and judging succeed without a cloud request', async ()
     }
   });
   try {
-    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
@@ -303,7 +386,7 @@ test('adult generation rejects a remote image result before downloading it', asy
     return originalFetch(input, init);
   };
   try {
-    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
     await assert.rejects(
       generateImage({ prompt: 'A consensual 30-year-old adult portrait.', lane: 'nsfw' }),
       /local|loopback/i,
@@ -329,7 +412,7 @@ test('adult asset responses and audit output do not disclose prompt or negative-
     }
   });
   try {
-    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
@@ -364,7 +447,7 @@ test('local base64 and data URL image results are decoded and reviewed', async (
     }
   });
   try {
-    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
@@ -390,7 +473,7 @@ test('owner-authorized agent image tools reach the local image pipeline', async 
     }
   });
   try {
-    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
@@ -442,7 +525,7 @@ test('runAgent propagates owner authorization through a model tool call', async 
     });
   });
   try {
-    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only' };
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'local-only', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
     db.providers = [{ id: 'local', label: 'Local judge', baseUrl: server.baseUrl, model: 'local-vision', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] }];
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
@@ -501,7 +584,7 @@ test('agent system prompt routes guided dynamics and vibes with the world contex
 
 test('adult image generation rejects cloud-tagged models before any request', async () => {
   const { db } = await setupStore();
-  db.studio.image = { baseUrl: 'http://127.0.0.1:11434/v1', model: 'image-model:cloud', apiKey: 'private' };
+  db.studio.image = { baseUrl: 'http://127.0.0.1:11434/v1', model: 'image-model:cloud', apiKey: 'private', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
   let calls = 0;
   globalThis.fetch = async () => {
     calls += 1;
@@ -531,7 +614,7 @@ test('adult chat, generation, and judging never follow redirects to another host
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
-    db.studio.image = { baseUrl: source.baseUrl, model: 'local-image', apiKey: 'secret' };
+    db.studio.image = { baseUrl: source.baseUrl, model: 'local-image', apiKey: 'secret', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
     await assert.rejects(runAgent({
       provider: db.providers[0],
       world: db.worlds.find((world) => world.lane === 'nsfw'),
@@ -561,7 +644,7 @@ test('adult provider and judge errors never echo a private sentinel', async () =
     db.activeAdultProviderId = 'local';
     db.studio.judgePrimaryId = 'local';
     db.studio.judgeMediatorId = 'local';
-    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'secret' };
+    db.studio.image = { baseUrl: server.baseUrl, model: 'local-image', apiKey: 'secret', execution: 'local', allowedLanes: ['sfw', 'nsfw'] };
     await assert.rejects(
       runAgent({
         provider: db.providers[0],

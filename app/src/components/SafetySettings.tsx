@@ -13,6 +13,8 @@ export function SafetySettings({ notify }: Props) {
   const [model, setModel] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [localExecution, setLocalExecution] = useState(false);
+  const [adultEnabled, setAdultEnabled] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   const apply = (next: StudioSettings) => {
@@ -21,6 +23,8 @@ export function SafetySettings({ notify }: Props) {
     setMediator(next.judgeMediatorId);
     setModel(next.image.model);
     setBaseUrl(next.image.baseUrl);
+    setLocalExecution(next.image.execution === 'local');
+    setAdultEnabled(next.image.allowedLanes.includes('nsfw'));
   };
 
   useEffect(() => {
@@ -53,6 +57,8 @@ export function SafetySettings({ notify }: Props) {
         await api.saveStudioSettings({
           imageModel: model,
           imageBaseUrl: baseUrl,
+          imageExecution: localExecution ? 'local' : 'hosted',
+          imageAllowedLanes: localExecution && adultEnabled ? ['sfw', 'nsfw'] : ['sfw'],
           ...(apiKey.trim() ? { imageApiKey: apiKey.trim() } : {}),
         }),
       );
@@ -135,6 +141,34 @@ export function SafetySettings({ notify }: Props) {
             placeholder="Local image model name"
           />
         </label>
+        <label className="field">
+          <span>
+            <input
+              type="checkbox"
+              checked={localExecution}
+              onChange={(event) => {
+                setLocalExecution(event.target.checked);
+                if (!event.target.checked) setAdultEnabled(false);
+              }}
+            />{' '}
+            Verified local image execution
+          </span>
+        </label>
+        <label className="field">
+          <span>
+            <input
+              type="checkbox"
+              checked={adultEnabled}
+              onChange={(event) => setAdultEnabled(event.target.checked)}
+              disabled={!localExecution}
+            />{' '}
+            Allow adult 21+ image generation
+          </span>
+        </label>
+        <p className="settings-copy">
+          Select local execution only after verifying this exact endpoint runs on this machine. Loopback alone
+          never authorizes adult generation; both controls are required.
+        </p>
         <label className="field">
           <span>API key (optional) {settings?.image.hasKey ? '(key set — leave blank to keep)' : ''}</span>
           <input

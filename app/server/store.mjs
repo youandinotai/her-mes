@@ -346,6 +346,23 @@ function sanitizeAdultSelection(db) {
   return true;
 }
 
+function normalizeImageCapabilities(db) {
+  const image = db.studio.image;
+  let changed = false;
+  const validExecution = image.execution === 'local' || image.execution === 'hosted';
+  if (!validExecution || !Array.isArray(image.allowedLanes)) {
+    image.execution = 'hosted';
+    image.allowedLanes = ['sfw'];
+    return true;
+  }
+  const allowedLanes = image.execution === 'hosted'
+    ? ['sfw']
+    : [...new Set(image.allowedLanes.filter((lane) => lane === 'sfw' || lane === 'nsfw'))];
+  if (JSON.stringify(image.allowedLanes) !== JSON.stringify(allowedLanes)) changed = true;
+  image.allowedLanes = allowedLanes;
+  return changed;
+}
+
 function normalizeCapabilities(db) {
   let changed = false;
   for (const provider of db.providers) {
@@ -450,6 +467,7 @@ function migrate(db) {
     db.activeProviderId = minimaxNow?.id || db.providers[0]?.id || null;
     changed = true;
   }
+  if (normalizeImageCapabilities(db)) changed = true;
   if (normalizeCapabilities(db)) changed = true;
   if (normalizeWorldRouting(db)) changed = true;
   if (sanitizeAdultSelection(db)) changed = true;

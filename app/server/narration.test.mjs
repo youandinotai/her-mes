@@ -263,12 +263,86 @@ test('node client validates narration before fetch and enforces local inference 
   process.env.STUDIO_NODE_URL = `http://127.0.0.1:${studioPort}`;
 });
 
+test('node client rejects an oversized narration Content-Length before reading the body', async () => {
+  let readerCalls = 0;
+  let cancellations = 0;
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-length': String(node.MAX_NARRATION_WAV_BYTES + 1) }),
+    body: {
+      cancel: async () => { cancellations += 1; },
+      getReader: () => {
+        readerCalls += 1;
+        throw new Error('Oversized body must not be read.');
+      },
+    },
+  });
+  try {
+    await assert.rejects(
+      node.synthesizeNarration({ text: 'Public fixture.', voiceId: 'af_heart', lane: 'sfw' }),
+      (error) => {
+        assert.equal(error.status, 413);
+        assert.equal(error.code, 'NARRATION_TOO_LARGE');
+        assert.match(error.message, /64 MiB/);
+        return true;
+      },
+    );
+    assert.equal(readerCalls, 0);
+    assert.equal(cancellations, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('node client enforces the narration byte ceiling across streamed chunks', async () => {
+  const chunk = Buffer.alloc(1024 * 1024);
+  let reads = 0;
+  let cancellations = 0;
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    body: {
+      getReader: () => ({
+        read: async () => {
+          reads += 1;
+          return reads <= 65 ? { done: false, value: chunk } : { done: true };
+        },
+        cancel: async () => { cancellations += 1; },
+        releaseLock: () => {},
+      }),
+    },
+  });
+  try {
+    await assert.rejects(
+      node.synthesizeNarration({ text: 'Public fixture.', voiceId: 'af_heart', lane: 'sfw' }),
+      (error) => {
+        assert.equal(error.status, 413);
+        assert.equal(error.code, 'NARRATION_TOO_LARGE');
+        return true;
+      },
+    );
+    assert.equal(reads, 65);
+    assert.equal(cancellations, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('node client contains response-body failures without disclosing local error details', async () => {
   const privateSentinel = 'private-response-body-sentinel';
   globalThis.fetch = async () => ({
     ok: true,
     status: 200,
-    arrayBuffer: async () => { throw new Error(privateSentinel); },
+    headers: new Headers(),
+    body: {
+      getReader: () => ({
+        read: async () => { throw new Error(privateSentinel); },
+        cancel: async () => {},
+        releaseLock: () => {},
+      }),
+    },
   });
   try {
     for (const lane of ['sfw', 'nsfw']) {

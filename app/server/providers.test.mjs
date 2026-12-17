@@ -413,3 +413,23 @@ test('store migration clears a legacy adult selection and defaults providers to 
     assert.deepEqual(provider.allowedLanes, ['sfw']);
   }
 });
+
+test('store migration makes legacy image settings hosted and SFW-only', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-image-migration-'));
+  temporaryDirs.push(dir);
+  await initStore(dir);
+  const legacy = JSON.parse(JSON.stringify(getDb()));
+  legacy.studio.image = {
+    baseUrl: 'http://127.0.0.1:20128/v1',
+    model: 'legacy-image',
+    apiKey: 'legacy-secret',
+  };
+  await fs.writeFile(path.join(dir, 'studio.json'), JSON.stringify(legacy), 'utf8');
+
+  await initStore(dir);
+  assert.equal(getDb().studio.image.execution, 'hosted');
+  assert.deepEqual(getDb().studio.image.allowedLanes, ['sfw']);
+  const persisted = JSON.parse(await fs.readFile(path.join(dir, 'studio.json'), 'utf8'));
+  assert.equal(persisted.studio.image.execution, 'hosted');
+  assert.deepEqual(persisted.studio.image.allowedLanes, ['sfw']);
+});

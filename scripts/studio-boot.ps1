@@ -293,7 +293,9 @@ function Assert-ServiceListener {
     [int]$Port,
     $OwnedProcess,
     [string]$ExpectedExecutable,
-    [string[]]$CommandLineMarkers = @()
+    [string[]]$CommandLineMarkers = @(),
+    [string]$NodeExecutable,
+    [string[]]$NodeCommandLineMarkers = @()
   )
   $listeners = @(Get-PortListeners -Candidate $Port)
   if ($listeners.Count -eq 0) {
@@ -320,17 +322,26 @@ function Assert-ServiceListener {
       if ($script:ReuseLoopbackExecutables -contains $actualExecutable) { continue }
       throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
     }
-    if (-not $ExpectedExecutable) {
-      throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+    $markers = $CommandLineMarkers
+    $nodePath = if ($NodeExecutable) { [IO.Path]::GetFullPath($NodeExecutable) } else { $null }
+    if ($nodePath -and $actualExecutable -eq $nodePath) {
+      $markers = $NodeCommandLineMarkers
+      if ($markers.Count -eq 0) {
+        throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+      }
+    } else {
+      if (-not $ExpectedExecutable) {
+        throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+      }
+      $expectedPath = [IO.Path]::GetFullPath($ExpectedExecutable)
+      if ($actualExecutable -ne $expectedPath) {
+        throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
+      }
     }
-    $expectedPath = [IO.Path]::GetFullPath($ExpectedExecutable)
-    if ($actualExecutable -ne $expectedPath) {
-      throw "$Name port $Port has an unrecognized process owner; leaving it untouched."
-    }
-    if ($CommandLineMarkers.Count -gt 0) {
+    if ($markers.Count -gt 0) {
       $commandLine = [string]$identity.CommandLine
       $recognized = $false
-      foreach ($marker in $CommandLineMarkers) {
+      foreach ($marker in $markers) {
         if ($commandLine.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
           $recognized = $true
           break
@@ -370,7 +381,10 @@ function Assert-OllamaListener {
   Assert-ServiceListener -Name 'Ollama' -Port ([uri]$OllamaBaseUrl).Port -OwnedProcess $script:Ollama -ExpectedExecutable $OllamaExecutable
 }
 function Assert-OmniRouteListener {
-  Assert-ServiceListener -Name 'OmniRoute' -Port ([uri]$OmniRouteBaseUrl).Port -OwnedProcess $script:OmniRoute -ExpectedExecutable $OmniRouteExecutable
+  $node = if ($script:ReuseLoopbackExecutables.Count -eq 0) { Get-ApiExecutable } else { $null }
+  Assert-ServiceListener -Name 'OmniRoute' -Port ([uri]$OmniRouteBaseUrl).Port -OwnedProcess $script:OmniRoute `
+    -ExpectedExecutable $OmniRouteExecutable -NodeExecutable $node `
+    -NodeCommandLineMarkers @('node_modules/omniroute/bin/omniroute.mjs', 'node_modules\omniroute\bin\omniroute.mjs')
 }
 function Assert-StudioNodeListener {
   $expected = if ($script:ReuseLoopbackExecutables.Count -eq 0) { Get-StudioNodeExecutable } else { $null }
@@ -520,7 +534,9 @@ function Ensure-Integration {
     [string[]]$RecognizedNames,
     [ref]$Process,
     [ref]$Owned,
-    [hashtable]$ChildEnvironment = @{}
+    [hashtable]$ChildEnvironment = @{},
+    [string]$NodeExecutable,
+    [string[]]$NodeCommandLineMarkers = @()
   )
   if ($Disabled) {
     Write-Log "$Name skipped: disabled by command line"
@@ -533,7 +549,8 @@ function Ensure-Integration {
     $health = Get-HealthResult $Name $BaseUrl
     Write-Log "$Name health attempt $attempt/$StartupRetries status=$($health.Status)"
     if ($health.Ready) {
-      Assert-ServiceListener -Name $Name -Port $port -OwnedProcess $Process.Value -ExpectedExecutable $Executable
+      Assert-ServiceListener -Name $Name -Port $port -OwnedProcess $Process.Value -ExpectedExecutable $Executable `
+        -NodeExecutable $NodeExecutable -NodeCommandLineMarkers $NodeCommandLineMarkers
       if (-not $Process.Value -or $Process.Value.HasExited) {
         $Process.Value = $null
         $Owned.Value = $false
@@ -590,9 +607,12 @@ function Start-Ollama {
 }
 
 function Start-OmniRoute {
+  $node = if ($script:ReuseLoopbackExecutables.Count -eq 0) { Get-ApiExecutable } else { $null }
   Ensure-Integration -Name 'OmniRoute' -BaseUrl $OmniRouteBaseUrl -Disabled:$NoOmniRoute `
     -Executable $OmniRouteExecutable -RecognizedNames @('omniroute.cmd', 'omniroute.exe') `
     -Process ([ref]$script:OmniRoute) -Owned ([ref]$script:OmniRouteOwned) `
+    -NodeExecutable $node `
+    -NodeCommandLineMarkers @('node_modules/omniroute/bin/omniroute.mjs', 'node_modules\omniroute\bin\omniroute.mjs') `
     -ChildEnvironment @{
       HOSTNAME = '127.0.0.1'
       HOST = '127.0.0.1'

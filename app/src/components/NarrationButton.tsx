@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import type { Lane, NarrationEntityKind, NarrationVoice } from '../types';
-import { loadNarrationVoiceCatalog } from '../narrationVoices';
+import { applyNarrationVoiceCatalog, loadNarrationVoiceCatalog } from '../narrationVoices';
 
 type Props = {
   worldId: string;
@@ -42,11 +42,7 @@ export function NarrationButton({ worldId, lane, entityKind, entityId, label, on
     let active = true;
     loadNarrationVoiceCatalog(lane, () => api.narrationVoices().then((result) => result.voices))
       .then((catalog) => {
-        if (!active) return;
-        setVoices(catalog);
-        setVoiceId((current) => catalog.length > 0 && !catalog.some((voice) => voice.id === current)
-          ? catalog[0].id
-          : current);
+        applyNarrationVoiceCatalog({ active, catalog, setError, setVoices, setVoiceId });
       })
       .catch((cause: unknown) => {
         if (active) setError(errorMessage(cause));

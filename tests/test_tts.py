@@ -1,6 +1,7 @@
 """Local narration adapter and HTTP contract tests using a fake engine."""
 
 from array import array
+import builtins
 import hashlib
 import importlib
 import io
@@ -17,6 +18,7 @@ from urllib.request import Request, urlopen
 import wave
 
 import pytest
+import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "studio_node"))
@@ -232,6 +234,28 @@ def test_http_missing_model_returns_service_unavailable(http_node):
     )
     assert status == 503
     assert b"install-local-tts.ps1" in raw
+
+
+def test_verification_help_exits_before_narration_imports_or_file_creation(monkeypatch, capsys):
+    real_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        if name == "tts":
+            raise AssertionError("--help must not import the narration adapter")
+        return real_import(name, *args, **kwargs)
+
+    def forbidden_file_side_effect(*_args, **_kwargs):
+        raise AssertionError("--help must not create files or directories")
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    monkeypatch.setattr(Path, "mkdir", forbidden_file_side_effect)
+    monkeypatch.setattr(Path, "write_bytes", forbidden_file_side_effect)
+    script = ROOT / "scripts" / "verify-local-tts.py"
+    monkeypatch.setattr(sys, "argv", [str(script), "--help"])
+    with pytest.raises(SystemExit) as caught:
+        runpy.run_path(str(script), run_name="__main__")
+    assert caught.value.code == 0
+    assert "usage:" in capsys.readouterr().out.lower()
 
 
 INSTALLER = ROOT / "scripts" / "install-local-tts.ps1"

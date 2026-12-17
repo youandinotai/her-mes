@@ -15,8 +15,15 @@ POLICY_MODULE = ROOT / "scripts" / "private-deployment-policy.ps1"
 TAILNET = "studio-4070ti.tail58b3ed.ts.net"
 
 
-def run_powershell(script: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def run_powershell(
+    script: Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    remove_env: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
     process_env = os.environ.copy()
+    for name in remove_env:
+        process_env.pop(name, None)
     if env:
         process_env.update(env)
     return subprocess.run(
@@ -289,6 +296,43 @@ def test_combo_selection_rejects_explicit_error_payload(tmp_path: Path):
     assert selection["observed"] is False
     assert selection["active"] is None
     assert selection["error"] == "invalid_combo_selection_json"
+
+
+def test_combo_selection_scopes_runtime_cli_credentials_and_restores_unset_environment(tmp_path: Path):
+    command = tmp_path / "omniroute.bat"
+    key_capture = tmp_path / "key.txt"
+    url_capture = tmp_path / "url.txt"
+    command.write_text(
+        "@echo off\n"
+        f'if defined OMNIROUTE_API_KEY (echo %OMNIROUTE_API_KEY%>"{key_capture}") else (echo MISSING>"{key_capture}")\n'
+        f'if defined OMNIROUTE_BASE_URL (echo %OMNIROUTE_BASE_URL%>"{url_capture}") else (echo MISSING>"{url_capture}")\n'
+        'echo {"active":"hermes-local-nsfw"}\n'
+        "exit /b 0\n",
+        encoding="ascii",
+    )
+    command_literal = str(command).replace("'", "''")
+    result = run_function_harness(
+        "[Environment]::SetEnvironmentVariable('OMNIROUTE_API_KEY', $null)\n"
+        "[Environment]::SetEnvironmentVariable('OMNIROUTE_BASE_URL', $null)\n"
+        "$runtime = @{ OMNIROUTE_API_KEY = 'synthetic-cli-key'; OMNIROUTE_URL = 'http://127.0.0.1:20128' }\n"
+        f"$OmniRouteCommand = '{command_literal}'\n"
+        "$selection = Get-OmniRouteComboSelection\n"
+        "[ordered]@{\n"
+        "  selection = $selection\n"
+        "  keyAfter = [Environment]::GetEnvironmentVariable('OMNIROUTE_API_KEY')\n"
+        "  urlAfter = [Environment]::GetEnvironmentVariable('OMNIROUTE_BASE_URL')\n"
+        "} | ConvertTo-Json -Depth 5 -Compress",
+        scripts=[VERIFY],
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["selection"]["observed"] is True
+    assert payload["selection"]["active"] == "hermes-local-nsfw"
+    assert key_capture.read_text(encoding="utf-8").strip() == "synthetic-cli-key"
+    assert url_capture.read_text(encoding="utf-8").strip() == "http://127.0.0.1:20128"
+    assert payload["keyAfter"] is None
+    assert payload["urlAfter"] is None
 
 
 def test_live_combo_remediation_replaces_a_preexisting_unsafe_combo():
@@ -589,17 +633,73 @@ def test_policy_checks_allowed_and_denied_ports(policy):
     ]
 
 
-def test_verifier_redaction_self_test_neutralizes_every_secret():
+REDACTION_SECRET_NAMES = (
+    "OMNIROUTE_API_KEY",
+    "CHEAPER_INFERENCE_API_KEY",
+    "HM_ADMIN_KEY",
+    "STUDIO_TOKEN",
+)
+
+
+def assert_redacted_output(result: subprocess.CompletedProcess[str], secrets: dict[str, str]):
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert "<redacted>" in output
+    for secret in secrets.values():
+        assert secret not in output
+
+
+def test_verifier_redaction_self_test_neutralizes_process_environment_secrets(tmp_path: Path):
     secrets = {
         "OMNIROUTE_API_KEY": "omniroute-redaction-secret",
         "CHEAPER_INFERENCE_API_KEY": "cheaper-redaction-secret",
         "HM_ADMIN_KEY": "admin-redaction-secret",
         "STUDIO_TOKEN": "studio-redaction-secret",
     }
-    result = run_powershell(VERIFY, "-RedactionSelfTest", env=secrets)
+    result = run_powershell(
+        VERIFY,
+        "-RedactionSelfTest",
+        "-RuntimeEnvPath",
+        str(tmp_path / "missing.env"),
+        env=secrets,
+        remove_env=REDACTION_SECRET_NAMES,
+    )
 
-    assert result.returncode == 0, result.stdout + result.stderr
-    output = result.stdout + result.stderr
-    assert "<redacted>" in output
-    for secret in secrets.values():
-        assert secret not in output
+    assert_redacted_output(result, secrets)
+
+
+def test_verifier_redaction_self_test_neutralizes_file_only_secrets(tmp_path: Path):
+    secrets = {
+        "OMNIROUTE_API_KEY": "file-omniroute-redaction-secret",
+        "CHEAPER_INFERENCE_API_KEY": "file-cheaper-redaction-secret",
+        "HM_ADMIN_KEY": "file-admin-redaction-secret",
+        "STUDIO_TOKEN": "file-studio-redaction-secret",
+    }
+    runtime = tmp_path / "studio.env"
+    runtime.write_text("".join(f"{name}={value}\n" for name, value in secrets.items()), encoding="utf-8")
+
+    result = run_powershell(
+        VERIFY,
+        "-RedactionSelfTest",
+        "-RuntimeEnvPath",
+        str(runtime),
+        remove_env=REDACTION_SECRET_NAMES,
+    )
+
+    assert_redacted_output(result, secrets)
+
+
+def test_verifier_redaction_self_test_requires_a_nonempty_secret(tmp_path: Path):
+    runtime = tmp_path / "studio.env"
+    runtime.write_text("".join(f"{name}=\n" for name in REDACTION_SECRET_NAMES), encoding="utf-8")
+
+    result = run_powershell(
+        VERIFY,
+        "-RedactionSelfTest",
+        "-RuntimeEnvPath",
+        str(runtime),
+        remove_env=REDACTION_SECRET_NAMES,
+    )
+
+    assert result.returncode != 0
+    assert "non-empty secret" in (result.stdout + result.stderr).lower()

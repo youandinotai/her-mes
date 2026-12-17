@@ -11,6 +11,7 @@ const BASE = (process.env.STUDIO_NODE_URL || 'http://127.0.0.1:4311').replace(/\
 const ALLOWED = new Set(['scene_glb', 'avatar_glb', 'render_still', 'turntable', 'vrm']);
 const NARRATION_VOICES = new Set(['af_heart', 'af_bella']);
 const MAX_NARRATION_LENGTH = 12000;
+export const MAX_NARRATION_WAV_BYTES = 64 * 1024 * 1024;
 
 export class StudioError extends Error {
   constructor(message, status = 502, code = 'STUDIO_NODE') {
@@ -263,11 +264,34 @@ export async function synthesizeNarration({ text, voiceId, lane = 'sfw' }) {
       'NODE_DOWN',
     );
   }
+  const declaredLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_NARRATION_WAV_BYTES) {
+    try { await response.body?.cancel(); } catch { /* the size error remains authoritative */ }
+    throw new StudioError('Local narration WAV audio is limited to 64 MiB.', 413, 'NARRATION_TOO_LARGE');
+  }
   let buffer;
+  let reader;
   try {
-    buffer = Buffer.from(await response.arrayBuffer());
-  } catch {
+    reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (total + value.byteLength > MAX_NARRATION_WAV_BYTES) {
+        try { await reader.cancel(); } catch { /* the size error remains authoritative */ }
+        throw new StudioError('Local narration WAV audio is limited to 64 MiB.', 413, 'NARRATION_TOO_LARGE');
+      }
+      chunks.push(Buffer.from(value));
+      total += value.byteLength;
+    }
+    buffer = Buffer.concat(chunks, total);
+  } catch (error) {
+    if (error instanceof StudioError) throw error;
+    try { await reader?.cancel(); } catch { /* preserve the generic response error */ }
     throw new StudioError('The local narration response could not be read.', 502, 'NODE_DOWN');
+  } finally {
+    try { reader?.releaseLock(); } catch { /* no further reads remain */ }
   }
   if (!response.ok) {
     let message = `Local narration returned HTTP ${response.status}.`;

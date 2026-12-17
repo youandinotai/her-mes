@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-import { dataDir, getDb, mutate } from './store.mjs';
+import { dataDir, getDb, mutate, providerSupportsLane } from './store.mjs';
 import { guardImagePrompt } from './content.mjs';
 import { AssetError } from './errors.mjs';
 import { assertLocalImageResult, assertLocalProvider, fetchWithLane, isLoopbackUrl, readNegativePrompts } from './localPolicy.mjs';
@@ -530,6 +530,8 @@ function imageSettings() {
     baseUrl: (image.baseUrl || '').replace(/\/+$/, ''),
     model: image.model || '',
     apiKey: image.apiKey || '',
+    execution: image.execution,
+    allowedLanes: Array.isArray(image.allowedLanes) ? [...image.allowedLanes] : [],
   };
 }
 
@@ -537,6 +539,13 @@ export async function generateImage({ prompt, lane, aspectRatio }) {
   const blocked = guardImagePrompt(prompt);
   if (blocked) throw new AssetError(blocked, 422, 'CONTENT_GUARD');
   const settings = imageSettings();
+  if (lane === 'nsfw' && !providerSupportsLane(settings, 'nsfw')) {
+    throw new AssetError(
+      'Adult image generation requires an explicitly local image provider with NSFW enabled.',
+      400,
+      'adult_local_only',
+    );
+  }
   assertLocalProvider(settings, lane, 'image');
   if (!settings.baseUrl || !settings.model) {
     throw new AssetError('No image provider is configured. Choose a local image service in Setup.', 409, 'NO_IMAGE_PROVIDER');
@@ -631,7 +640,13 @@ export function studioSettings() {
   return {
     judgePrimaryId: studio.judgePrimaryId || '',
     judgeMediatorId: studio.judgeMediatorId || '',
-    image: { baseUrl: image.baseUrl, model: image.model, hasKey: Boolean(image.apiKey) },
+    image: {
+      baseUrl: image.baseUrl,
+      model: image.model,
+      hasKey: Boolean(image.apiKey),
+      execution: image.execution,
+      allowedLanes: image.allowedLanes,
+    },
     candidates: db.providers
       .filter((provider) => provider.baseUrl && provider.model)
       .map((provider) => ({ id: provider.id, label: provider.label, model: provider.model })),
@@ -655,6 +670,20 @@ export async function saveStudioSettings(body) {
     studio.image.apiKey = body.imageApiKey.trim().slice(0, 500);
   }
   if (body?.imageApiKey === null) studio.image.apiKey = '';
+  if (body?.imageExecution !== undefined) {
+    if (body.imageExecution !== 'local' && body.imageExecution !== 'hosted') {
+      throw new AssetError('Choose local or hosted image execution.', 400, 'invalid_execution');
+    }
+    studio.image.execution = body.imageExecution;
+  }
+  if (body?.imageAllowedLanes !== undefined) {
+    if (!Array.isArray(body.imageAllowedLanes)
+      || body.imageAllowedLanes.some((lane) => lane !== 'sfw' && lane !== 'nsfw')) {
+      throw new AssetError('Image provider lanes must contain only SFW and NSFW.', 400, 'invalid_provider_lanes');
+    }
+    studio.image.allowedLanes = [...new Set(body.imageAllowedLanes)];
+  }
+  if (studio.image.execution === 'hosted') studio.image.allowedLanes = ['sfw'];
   await mutate(() => {});
   return studioSettings();
 }

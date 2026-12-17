@@ -109,8 +109,17 @@ class StartupScriptTests(unittest.TestCase):
         self.make_fixture(self.fixture)
         self.servers = []
         self.server_threads = []
+        self.external_processes = []
 
     def tearDown(self):
+        for process in self.external_processes:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
         for server in self.servers:
             server.shutdown()
             server.server_close()
@@ -323,6 +332,44 @@ setTimeout(() => process.exit(0), 20000);
             encoding="utf-8",
         )
         return executable
+
+    def start_external_node_dependency(self, relative_script):
+        node = shutil.which("node.exe") or shutil.which("node")
+        self.assertIsNotNone(node, "Node.js is required for external listener checks")
+        script = self.fixture / relative_script
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(
+            """
+import http from 'node:http';
+const server = http.createServer((req, res) => {
+  if (req.url === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"status":"ok"}');
+  } else {
+    res.writeHead(404); res.end();
+  }
+});
+server.listen(Number(process.argv[2]), '127.0.0.1');
+""".strip() + "\n",
+            encoding="utf-8",
+        )
+        port = self.free_port()
+        process = subprocess.Popen(
+            [node, str(script), str(port)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.external_processes.append(process)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            if process.poll() is not None:
+                self.fail("external synthetic Node listener exited early")
+            with socket.socket() as sock:
+                sock.settimeout(0.1)
+                if sock.connect_ex(("127.0.0.1", port)) == 0:
+                    return port, process
+            time.sleep(0.05)
+        self.fail("external synthetic Node listener did not start")
 
     def assert_owned_port_closed(self, port):
         deadline = time.time() + 5
@@ -1118,6 +1165,46 @@ $values = Read-HerMeEnv -Path $args[1]
         self.assertIsNone(self.state_json()["ollamaPid"])
         self.assertTrue(self.server_threads[0].is_alive(), "a recognized reused listener was stopped")
         self.assertIn("reusing healthy ollama", self.boot_log().lower())
+
+    def test_external_omniroute_node_listener_is_reused_by_entry_point(self):
+        omniroute_port, process = self.start_external_node_dependency(
+            Path("node_modules") / "omniroute" / "bin" / "omniroute.mjs",
+        )
+        ollama = self.start_fake_dependency("ollama", b'{"models":[]}')
+
+        result = self.run_boot(
+            "-DryRun", "-StartupRetries", "1", "-HealthTimeoutSeconds", "1",
+            env={
+                "OLLAMA_URL": f"http://127.0.0.1:{ollama.server_address[1]}",
+                "OMNIROUTE_URL": f"http://127.0.0.1:{omniroute_port}",
+                "HM_OLLAMA_EXE": str(Path(sys.executable).resolve()),
+                "HM_OMNIROUTE_EXE": str(self.base / "unrelated-launcher" / "omniroute.cmd"),
+            },
+            fake_dependencies=False, recognize_fake_listeners=False,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout + self.boot_log())
+        self.assertIn("reusing healthy omniroute", self.boot_log().lower())
+        self.assertIsNone(process.poll(), "the reused external Node listener was stopped")
+
+    def test_unrelated_external_node_listener_is_refused_without_termination(self):
+        omniroute_port, process = self.start_external_node_dependency("unrelated-node-service.mjs")
+        ollama = self.start_fake_dependency("ollama", b'{"models":[]}')
+
+        result = self.run_boot(
+            "-DryRun", "-StartupRetries", "1", "-HealthTimeoutSeconds", "1",
+            env={
+                "OLLAMA_URL": f"http://127.0.0.1:{ollama.server_address[1]}",
+                "OMNIROUTE_URL": f"http://127.0.0.1:{omniroute_port}",
+                "HM_OLLAMA_EXE": str(Path(sys.executable).resolve()),
+                "HM_OMNIROUTE_EXE": str(self.base / "unrelated-launcher" / "omniroute.cmd"),
+            },
+            fake_dependencies=False, recognize_fake_listeners=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + self.boot_log())
+        self.assertIn("unrecognized", self.boot_log().lower())
+        self.assertIsNone(process.poll(), "the unrelated external Node listener was stopped")
 
     def test_unknown_omniroute_health_payload_is_refused_without_termination(self):
         ollama_port = self.free_port()

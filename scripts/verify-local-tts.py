@@ -1,5 +1,6 @@
 """Generate and validate both real local narration voices without network access."""
 
+import argparse
 from array import array
 import hashlib
 import json
@@ -11,8 +12,6 @@ import wave
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "studio_node"))
-
-import tts  # noqa: E402
 
 TEST_TEXT = "A quiet observatory opens its doors as the morning ferry crosses the bay."
 OUTPUT_DIR = ROOT / "outputs" / "tts-verification"
@@ -38,7 +37,12 @@ def inspect_wav(path):
     return count, peak
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.parse_args(argv)
+
+    import tts
+
     narrator = tts.Narrator()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     results = []
@@ -74,4 +78,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

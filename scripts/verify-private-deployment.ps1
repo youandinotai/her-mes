@@ -39,17 +39,27 @@ function Add-Check {
   $script:checks += [ordered]@{ name = $Name; passed = $Passed; evidence = $Evidence }
 }
 
-foreach ($name in @('OMNIROUTE_API_KEY', 'CHEAPER_INFERENCE_API_KEY', 'HM_ADMIN_KEY', 'STUDIO_TOKEN')) {
+. (Join-Path $PSScriptRoot 'studio-env.ps1')
+$secretNames = @('OMNIROUTE_API_KEY', 'CHEAPER_INFERENCE_API_KEY', 'HM_ADMIN_KEY', 'STUDIO_TOKEN')
+$runtime = Read-HerMeEnv -Path $RuntimeEnvPath
+foreach ($name in $secretNames) {
   if (Test-Path "Env:$name") { $script:secretValues += (Get-Item "Env:$name").Value }
+  if ($runtime.ContainsKey($name)) { $script:secretValues += $runtime[$name] }
 }
+$script:secretValues = @($script:secretValues |
+  Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
+  Select-Object -Unique)
 
 if ($RedactionSelfTest) {
+  if ($script:secretValues.Count -eq 0) {
+    Write-Error 'Redaction self-test requires at least one non-empty secret in the process environment or runtime file.'
+    exit 2
+  }
   $sample = @($script:secretValues | ForEach-Object { "credential=$_" }) -join "`n"
   Write-ProtectedJson -Value ([ordered]@{ redacted = (Protect-SecretText -Text $sample) })
   exit 0
 }
 
-. (Join-Path $PSScriptRoot 'studio-env.ps1')
 . (Join-Path $PSScriptRoot 'private-deployment-policy.ps1')
 
 function Invoke-Http {
@@ -113,12 +123,31 @@ function Get-OmniRouteComboSelection {
     $entryPoint = Join-Path (Split-Path -Parent $OmniRouteCommand) 'node_modules\omniroute\bin\omniroute.mjs'
     $nativeArguments = @($entryPoint) + $nativeArguments
   }
+  $runtimeValues = Get-Variable -Name 'runtime' -ValueOnly -ErrorAction SilentlyContinue
+  if ($null -eq $runtimeValues) { $runtimeValues = @{} }
+  $apiKey = if ($runtimeValues.ContainsKey('OMNIROUTE_API_KEY')) { [string]$runtimeValues['OMNIROUTE_API_KEY'] } else { $null }
+  $baseUrl = if ($runtimeValues.ContainsKey('OMNIROUTE_BASE_URL')) {
+    [string]$runtimeValues['OMNIROUTE_BASE_URL']
+  } elseif ($runtimeValues.ContainsKey('OMNIROUTE_URL')) {
+    [string]$runtimeValues['OMNIROUTE_URL']
+  } else {
+    'http://127.0.0.1:20128'
+  }
+  $previousEnvironment = @{}
+  foreach ($name in @('OMNIROUTE_API_KEY', 'OMNIROUTE_BASE_URL')) {
+    $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+  }
   $previousErrorActionPreference = $ErrorActionPreference
   try {
+    [Environment]::SetEnvironmentVariable('OMNIROUTE_API_KEY', $apiKey, 'Process')
+    [Environment]::SetEnvironmentVariable('OMNIROUTE_BASE_URL', $baseUrl, 'Process')
     $ErrorActionPreference = 'Continue'
     $raw = (& $executable @nativeArguments 2>&1 | Out-String)
     $exitCode = $LASTEXITCODE
   } finally {
+    foreach ($name in $previousEnvironment.Keys) {
+      [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
+    }
     $ErrorActionPreference = $previousErrorActionPreference
   }
   if ($exitCode -ne 0) {
@@ -260,10 +289,6 @@ function Test-HostedAdultActivation {
 
 try {
   if (-not [IO.File]::Exists($RuntimeEnvPath)) { throw "Runtime environment is missing: $RuntimeEnvPath" }
-  $runtime = Read-HerMeEnv -Path $RuntimeEnvPath
-  foreach ($name in @('OMNIROUTE_API_KEY', 'CHEAPER_INFERENCE_API_KEY', 'HM_ADMIN_KEY', 'STUDIO_TOKEN')) {
-    if ($runtime.ContainsKey($name)) { $script:secretValues += $runtime[$name] }
-  }
   foreach ($name in @('OMNIROUTE_API_KEY', 'CHEAPER_INFERENCE_API_KEY')) {
     Add-Check -Name "runtime_$name" -Passed ($runtime.ContainsKey($name) -and -not [string]::IsNullOrWhiteSpace([string]$runtime[$name])) -Evidence 'present'
   }

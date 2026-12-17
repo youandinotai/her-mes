@@ -268,7 +268,13 @@ export interface StudioAsset {
 export interface StudioSettings {
   judgePrimaryId: string;
   judgeMediatorId: string;
-  image: { baseUrl: string; model: string; hasKey: boolean };
+  image: {
+    baseUrl: string;
+    model: string;
+    hasKey: boolean;
+    execution: 'local' | 'hosted';
+    allowedLanes: Lane[];
+  };
   candidates: Array<{ id: string; label: string; model: string }>;
   retentionDays: number;
 }
