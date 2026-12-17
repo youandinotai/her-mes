@@ -37,6 +37,7 @@ provider's own safety layer still runs; this prompt does not remove it.
 - `HERMES_PROMPT.md` — Her-Me's adult soul.
 - `MISSION_OS_PROMPT.md` — clean-lane Mission OS 3D technical director.
 - `PROMPT_HANDOFF.md` — the index and the local app status.
+- `docs/HERMES-MAUS-HANDOFF.md` — current deployment state, safety boundaries, and the remaining owner-observed recovery sequence for the next agent.
 - Docs MCP: https://gitmcp.io/Youandinotai/her-mes
 
 Load one prompt per lane. The clean prompt is not part of Her-Me's soul, and the
