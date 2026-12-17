@@ -108,6 +108,12 @@ establish narration speed, motion/render concurrency, or lag-free rendering.
 .\scripts\verify-private-deployment.ps1
 ```
 
+The redaction self-test loads the protected runtime file without changing live
+configuration and also considers process-environment secrets. At least one
+nonempty `HM_ADMIN_KEY`, `OMNIROUTE_API_KEY`, `CHEAPER_INFERENCE_API_KEY`, or
+`STUDIO_TOKEN` must be available; file-only and process-only configurations are
+both valid. It reports only pass/fail status, never secret values.
+
 Run the full verifier only when its provider mutations are authorized. After the
 owner completes Tailscale ACL/tag/Serve setup, require the exact Serve routes,
 8443 authentication, tailnet age gate, non-admin default/forwarded session,

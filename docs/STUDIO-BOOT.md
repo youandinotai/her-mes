@@ -74,11 +74,14 @@ and `-NoOmniRoute` are deliberate exclusions, not the full deployment.
 | 4 | Express | `127.0.0.1:3101` | HTTP 200 `/api/health` with `node`; protected `AGE_GATE` is a compatibility fallback |
 
 An occupied port is never taken from its owner. Existing listeners must be
-loopback-only and have a recognized process executable. Unrecognized listeners
-are left untouched and startup fails. `HM_REUSE_LOOPBACK_EXECUTABLES` may contain
-a semicolon-separated list of full executable paths for externally managed
-listeners; relative paths are rejected. Do not add an executable merely to make
-an unknown listener pass.
+loopback-only and have a recognized process executable. An external OmniRoute
+listener must use the actual `node.exe` executable and the specific
+`node_modules/omniroute/bin/omniroute.mjs` entry-point marker (either Windows or
+POSIX separators); an unrelated Node listener remains unrecognized. Unrecognized
+listeners are left untouched and startup fails.
+`HM_REUSE_LOOPBACK_EXECUTABLES` may contain a semicolon-separated list of full
+executable paths for externally managed listeners; relative paths are rejected.
+Do not add an executable merely to make an unknown listener pass.
 
 The watchdog checks every 15 seconds by default, with bounded retries/restarts.
 State and logs are under `%LOCALAPPDATA%\HerMeStudio` (or the explicit
@@ -173,6 +176,12 @@ local loopback success is not phone evidence.
 # Redaction-only check; no provider activation.
 .\scripts\verify-private-deployment.ps1 -RedactionSelfTest
 ```
+
+The redaction self-test loads the protected runtime file without changing live
+configuration and also considers process-environment secrets. At least one
+nonempty allowlisted secret must be available; file-only and process-only
+configurations are both valid. It reports pass/fail status without printing
+secret values and does not activate providers or change Tailscale.
 
 Without `-RedactionSelfTest`, the private verifier activates/restores providers
 and performs live Tailscale/authentication checks. Run it only when those live

@@ -220,7 +220,10 @@ Narration uses pinned Kokoro ONNX assets on **CPU only**, with verified voices
 ```
 
 The verifier blocks socket connections and writes synthetic WAVs only to ignored
-`outputs/tts-verification`.
+`outputs/tts-verification`. `python scripts/verify-local-tts.py --help` exits
+before loading the narration adapter or creating output directories. The app
+rejects narration WAV responses over 64 MiB, using `Content-Length` when present
+and a streaming byte ceiling otherwise.
 
 Motion conversion uses the Bear compatibility rig, separate 128-frame chunks, at
 most 4096 frames / 32 chunks, `dino_batch_size=1`, and serialized jobs. It does
@@ -266,9 +269,13 @@ npm --prefix app run build
 .\scripts\verify-private-deployment.ps1 -RedactionSelfTest
 ```
 
-`verify-private-deployment.ps1` without `-RedactionSelfTest` is a live verifier
-that activates and restores providers; run it only when those mutations are
-authorized. The startup verifier is read-only, but healthy services do not prove
+The redaction self-test requires at least one nonempty owner, OmniRoute,
+Cheaper Inference, or Studio token secret in the protected runtime file or
+process environment. It supports file-only and process-only configurations and
+prints no secret values. `verify-private-deployment.ps1` without
+`-RedactionSelfTest` is a live verifier that activates and restores providers;
+run it only when those mutations are authorized. The startup verifier is
+read-only, but healthy services do not prove
 that scheduled tasks exist or that a reboot succeeded.
 
 The intended owner-only tailnet URLs are
@@ -291,7 +298,7 @@ wrong-scope rejection all pass.
   files in-house and drives Blender for renders.
 - **Export:** each world downloads as a design brief (Markdown), full world JSON,
   or a GLB. JSON and text also import back into a world.
-- **Images:** adult-lane generation and judging are loopback-only and fail closed when no local service is configured. Cloud image endpoints, cloud models, and remote adult result URLs are rejected before transmission. SFW image providers remain configurable.
+- **Images:** adult-lane generation and judging are loopback-only and fail closed when no local service is configured. Adult image generation additionally requires both explicit **Verified local image execution** and **Allow adult 21+ image generation** settings; a loopback URL alone never authorizes it. Cloud image endpoints, cloud models, and remote adult result URLs are rejected before transmission. SFW image providers remain configurable.
 
 ## Studio node (Python + Blender)
 
@@ -321,8 +328,10 @@ export BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe
   `docs/SETUP-PROVIDER-AUTH.md`. Do not configure `:cloud` models for NSFW work;
   the local provider URL is `http://127.0.0.1:11434/v1`.
 - **Images:** configure a local image endpoint and model in Setup for the adult
-  lane. No adult image key or cloud endpoint is seeded. Local services may use
-  an empty key; a remote SFW provider still needs its own key. Adult generation
+  lane, then explicitly enable verified local execution and the adult-image
+  capability. Legacy or incomplete settings migrate to hosted/SFW-only behavior.
+  No adult image key or cloud endpoint is seeded. Local services may use an
+  empty key; a remote SFW provider still needs its own key. Adult generation
   also reads optional negative prompts from `app/data/negative-prompts.json`
   (copy `app/negative-prompts.example.json`). That file is gitignored, is never
   printed or returned, and is sent only to the configured loopback image service.
