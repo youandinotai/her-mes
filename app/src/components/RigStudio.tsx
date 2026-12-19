@@ -11,6 +11,7 @@ import {
   prepareStudioImport,
   resolveMotionRequest,
   startMotionPlayback,
+  type RigEditStats,
 } from '../rigging/rigStudioModel';
 import { RIG_ROLES, type MotionPreset, type RigPlayback, type RigSource } from '../rigging/types';
 
@@ -18,6 +19,8 @@ type Props = {
   source: RigSource | null;
   onSource: (source: RigSource, baseline?: boolean) => void;
   onReset: () => void;
+  editStats: RigEditStats;
+  onEdit: (delta: RigEditStats) => void;
   showSkeleton: boolean;
   onShowSkeleton: (visible: boolean) => void;
   playback: RigPlayback;
@@ -31,6 +34,8 @@ export function RigStudio({
   source,
   onSource,
   onReset,
+  editStats,
+  onEdit,
   showSkeleton,
   onShowSkeleton,
   playback,
@@ -44,7 +49,6 @@ export function RigStudio({
   const [query, setQuery] = useState('');
   const [message, setMessage] = useState('Local only. Import a GLB or edit the supplied rig.');
   const [busy, setBusy] = useState(false);
-  const [editStats, setEditStats] = useState({ addedBones: 0, createdMeshes: 0, reboundVertices: 0 });
   const audit = useMemo(() => source ? inspectRig(source.root) : null, [source]);
   const activePreset = MOTION_PRESETS.find((preset) => preset.id === playback.presetId) ?? null;
   const filtered = useMemo(() => filterMotionPresets(query, activePreset?.id), [query, activePreset?.id]);
@@ -58,7 +62,6 @@ export function RigStudio({
     onSource(workspace.source, workspace.replaceBaseline);
     onPlayback(workspace.playback);
     onSeek(0);
-    if (workspace.replaceBaseline) setEditStats({ addedBones: 0, createdMeshes: 0, reboundVertices: 0 });
     setMessage(text);
   };
 
@@ -102,11 +105,7 @@ export function RigStudio({
         root: result.root,
         clips: currentSource.clips,
       });
-      setEditStats((current) => ({
-        addedBones: current.addedBones + result.addedBones,
-        createdMeshes: current.createdMeshes + result.createdMeshes,
-        reboundVertices: current.reboundVertices + result.reboundVertices,
-      }));
+      onEdit(result);
     }
     if (result.showSkeleton !== undefined) onShowSkeleton(result.showSkeleton);
     if (result.motionRequest) {
@@ -196,7 +195,6 @@ export function RigStudio({
           <button className="btn ghost small" type="button" disabled={!source || busy} onClick={() => void exportGlb()}>Export GLB</button>
           <button className="btn ghost small" type="button" disabled={!source || busy} onClick={() => {
             onReset();
-            setEditStats({ addedBones: 0, createdMeshes: 0, reboundVertices: 0 });
             setMessage('Restored the current import or template baseline.');
           }}>Reset</button>
         </div>

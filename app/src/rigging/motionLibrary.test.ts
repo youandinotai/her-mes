@@ -89,6 +89,18 @@ test('a role with multiple bones animates every articulated segment', () => {
   assert.deepEqual(compiled.clip.tracks.map((track) => track.name).sort(), ['tail_1.quaternion', 'tail_2.quaternion']);
 });
 
+test('fantasy fly clips include both generated secondary wing joints', () => {
+  const root = createTemplateRig('fantasy');
+  const preset = MOTION_PRESETS.find((candidate) => candidate.id === 'fly-1-0.85');
+  const compiled = createMotionClip(root, preset);
+  assert.deepEqual(compiled.clip.tracks.map((track) => track.name).sort(), [
+    'wing_left.quaternion',
+    'wing_left_2.quaternion',
+    'wing_right.quaternion',
+    'wing_right_2.quaternion',
+  ]);
+});
+
 test('generated quaternion tracks deform the actual target bone', () => {
   const root = suppliedRigAliases();
   const preset = MOTION_PRESETS.find((candidate) => candidate.family === 'wave');

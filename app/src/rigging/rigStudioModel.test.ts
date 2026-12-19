@@ -91,3 +91,37 @@ test('template workspace actions establish a reset baseline without reduced-moti
   assert.equal(result.playback.speed, 1.5);
   assert.equal(result.playback.loop, false);
 });
+
+test('edit history accumulates edits and survives append imports and Studio remounts', () => {
+  const empty = studioModel.emptyRigEditStats();
+  const first = studioModel.transitionRigEditStats(empty, {
+    type: 'edit',
+    delta: { addedBones: 4, createdMeshes: 1, reboundVertices: 20 },
+  });
+  const second = studioModel.transitionRigEditStats(first, {
+    type: 'edit',
+    delta: { addedBones: 15, createdMeshes: 2, reboundVertices: 30 },
+  });
+  assert.deepEqual(second, { addedBones: 19, createdMeshes: 3, reboundVertices: 50 });
+  const appended = studioModel.transitionRigEditStats(second, { type: 'append' });
+  assert.equal(appended, second);
+  const remounted = studioModel.transitionRigEditStats(appended, { type: 'remount' });
+  assert.equal(remounted, second);
+  assert.deepEqual(remounted, { addedBones: 19, createdMeshes: 3, reboundVertices: 50 });
+});
+
+test('edit history clears only for replacement baselines and Reset', () => {
+  const edited = {
+    addedBones: 19,
+    createdMeshes: 3,
+    reboundVertices: 50,
+  };
+  assert.deepEqual(
+    studioModel.transitionRigEditStats(edited, { type: 'replace' }),
+    { addedBones: 0, createdMeshes: 0, reboundVertices: 0 },
+  );
+  assert.deepEqual(
+    studioModel.transitionRigEditStats(edited, { type: 'reset' }),
+    { addedBones: 0, createdMeshes: 0, reboundVertices: 0 },
+  );
+});

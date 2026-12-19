@@ -89,6 +89,31 @@ function normalizedWeights(values: number[]) {
   return values.map((value) => Math.max(0, value) / sum);
 }
 
+function hasUnrepresentablePartialTransfer(
+  skin: SkinnedMesh,
+  vertex: number,
+  targetIndex: number,
+  sourceIndex: number,
+): boolean {
+  const indices = skin.geometry.getAttribute('skinIndex');
+  const weights = skin.geometry.getAttribute('skinWeight');
+  let hasDonor = false;
+  let hasTarget = false;
+  let hasFreeSlot = false;
+  for (let component = 0; component < 4; component += 1) {
+    const index = indices.getComponent(vertex, component);
+    const weight = Math.max(0, weights.getComponent(vertex, component));
+    if (index === sourceIndex && weight > 1e-8) hasDonor = true;
+    if (index === targetIndex) hasTarget = true;
+    if (weight <= 1e-8) hasFreeSlot = true;
+  }
+  return hasDonor && !hasTarget && !hasFreeSlot;
+}
+
+function unrepresentableTransferWarning(count: number): string {
+  return `${count} ${count === 1 ? 'vertex was' : 'vertices were'} left unchanged because four occupied influence slots cannot represent a fifth influence during partial transfer.`;
+}
+
 export function transferWeight(
   skin: SkinnedMesh,
   vertex: number,
@@ -108,16 +133,17 @@ export function transferWeight(
   const donorWeight = donors.reduce((sum, entry) => sum + entry.weight, 0);
   if (donorWeight <= 1e-8) return false;
 
+  const transferAmount = Math.max(0, Math.min(1, amount));
   let target = entries.find((entry) => entry.index === targetIndex);
   if (!target) target = entries.find((entry) => entry.weight <= 1e-8);
   if (!target) {
-    // With four occupied influences, replace the donor as a whole rather than
-    // disturbing unrelated influences or creating a duplicate target index.
+    if (transferAmount !== 1) return false;
+    // A full transfer can replace the donor without adding a fifth influence.
     donors[0].index = targetIndex;
     donors[0].weight = donorWeight;
     for (const donor of donors.slice(1)) donor.weight = 0;
   } else {
-    const transferred = donorWeight * Math.max(0, Math.min(1, amount));
+    const transferred = donorWeight * transferAmount;
     for (const donor of donors) donor.weight -= transferred * (donor.weight / donorWeight);
     if (target.index !== targetIndex) {
       target.index = targetIndex;
@@ -168,6 +194,7 @@ export function addTailBones(source: Object3D, count = 4): RigEditResult {
   root.updateMatrixWorld(true);
   const skins = appendBonesToSkins(root, additions);
   let reboundVertices = 0;
+  let unrepresentableVertices = 0;
   for (const skin of skins) {
     const positions = skin.geometry.getAttribute('position');
     const vertex = new Vector3();
@@ -190,22 +217,27 @@ export function addTailBones(source: Object3D, count = 4): RigEditResult {
       if (nearestDistance > 0.65) continue;
       const target = skin.skeleton.bones.indexOf(nearest);
       const donor = parent instanceof Bone ? skin.skeleton.bones.indexOf(parent) : -1;
-      if (target >= 0 && donor >= 0 && transferWeight(skin, index, target, 0.65, donor)) {
-        reboundVertices += 1;
+      if (target >= 0 && donor >= 0) {
+        if (transferWeight(skin, index, target, 0.65, donor)) reboundVertices += 1;
+        else if (hasUnrepresentablePartialTransfer(skin, index, target, donor)) unrepresentableVertices += 1;
       }
     }
   }
+  const warnings = [
+    'Tail bones were added; no tail geometry was invented.',
+    reboundVertices > 0
+      ? `Transferred initial weights on ${reboundVertices} nearby vertices; inspect and refine them.`
+      : unrepresentableVertices > 0
+        ? 'No tail weights were transferred.'
+        : 'No existing vertices were close enough behind the body for initial tail weights.',
+  ];
+  if (unrepresentableVertices > 0) warnings.push(unrepresentableTransferWarning(unrepresentableVertices));
   return {
     root,
     addedBones: additions.length,
     createdMeshes: 0,
     reboundVertices,
-    warnings: [
-      'Tail bones were added; no tail geometry was invented.',
-      reboundVertices > 0
-        ? `Transferred initial weights on ${reboundVertices} nearby vertices; inspect and refine them.`
-        : 'No existing vertices were close enough behind the body for initial tail weights.',
-    ],
+    warnings,
   };
 }
 
@@ -238,6 +270,7 @@ export function addIndividualFingers(source: Object3D): RigEditResult {
   root.updateMatrixWorld(true);
   const skins = appendBonesToSkins(root, additions);
   let reboundVertices = 0;
+  let unrepresentableVertices = 0;
   for (const skin of skins) {
     const positions = skin.geometry.getAttribute('position');
     const vertex = new Vector3();
@@ -269,19 +302,22 @@ export function addIndividualFingers(source: Object3D): RigEditResult {
       }
       if (!nearest) continue;
       const target = skin.skeleton.bones.indexOf(nearest);
-      if (target >= 0 && nearestParent >= 0 && transferWeight(skin, index, target, 0.7, nearestParent)) {
-        reboundVertices += 1;
+      if (target >= 0 && nearestParent >= 0) {
+        if (transferWeight(skin, index, target, 0.7, nearestParent)) reboundVertices += 1;
+        else if (hasUnrepresentablePartialTransfer(skin, index, target, nearestParent)) unrepresentableVertices += 1;
       }
     }
   }
+  const warnings = additions.length === 0
+    ? ['No compatible hand or grouped finger bones were found; no finger chains were added.']
+    : ['Finger chains have deterministic initial weights; refine them before production deformation.'];
+  if (unrepresentableVertices > 0) warnings.push(unrepresentableTransferWarning(unrepresentableVertices));
   return {
     root,
     addedBones: additions.length,
     createdMeshes: 0,
     reboundVertices,
-    warnings: additions.length === 0
-      ? ['No compatible hand or grouped finger bones were found; no finger chains were added.']
-      : ['Finger chains have deterministic initial weights; refine them before production deformation.'],
+    warnings,
   };
 }
 
@@ -436,8 +472,10 @@ export function autoBindMeshes(source: Object3D): RigEditResult {
     skinned.frustumCulled = mesh.frustumCulled;
     skinned.renderOrder = mesh.renderOrder;
     skinned.layers.mask = mesh.layers.mask;
+    skinned.matrix.copy(mesh.matrix);
     skinned.matrixAutoUpdate = mesh.matrixAutoUpdate;
     skinned.matrixWorldAutoUpdate = mesh.matrixWorldAutoUpdate;
+    skinned.matrixWorldNeedsUpdate = mesh.matrixWorldNeedsUpdate;
     skinned.castShadow = mesh.castShadow;
     skinned.receiveShadow = mesh.receiveShadow;
     skinned.userData = JSON.parse(JSON.stringify(mesh.userData));

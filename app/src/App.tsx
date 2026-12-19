@@ -15,6 +15,8 @@ import { WorldBook } from './components/WorldBook';
 import { WorldCreator } from './components/WorldCreator';
 import { BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
 import { MOTION_PRESETS } from './rigging/motionLibrary';
+import { emptyRigEditStats, transitionRigEditStats } from './rigging/rigStudioModel';
+import type { RigEditStats } from './rigging/rigStudioModel';
 import { watchReducedMotion } from './sceneAnimation';
 import type { RigPlayback, RigSource } from './rigging/types';
 
@@ -75,6 +77,7 @@ export default function App() {
   const [settingsView, setSettingsView] = useState<SettingsView>('harness');
   const [rigSource, setRigSource] = useState<RigSource | null>(null);
   const [baselineRigSource, setBaselineRigSource] = useState<RigSource | null>(null);
+  const [rigEditStats, setRigEditStats] = useState<RigEditStats>(emptyRigEditStats);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [rigPlayback, setRigPlayback] = useState<RigPlayback>({ animationName: '', presetId: null, playing: !reducedMotion, speed: 1, loop: true });
@@ -91,8 +94,13 @@ export default function App() {
 
   const applyRigSource = useCallback((next: RigSource, baseline = false) => {
     setRigSource(next);
+    setRigEditStats((current) => transitionRigEditStats(current, { type: baseline ? 'replace' : 'append' }));
     setRigTime(0);
     if (baseline) setBaselineRigSource(next);
+  }, []);
+
+  const recordRigEdit = useCallback((delta: RigEditStats) => {
+    setRigEditStats((current) => transitionRigEditStats(current, { type: 'edit', delta }));
   }, []);
 
   const loadDefaultRig = useCallback((next: RigSource) => {
@@ -105,6 +113,7 @@ export default function App() {
   }, []);
 
   const resetRig = useCallback(() => {
+    setRigEditStats((current) => transitionRigEditStats(current, { type: 'reset' }));
     if (!baselineRigSource) return;
     setRigSource(baselineRigSource);
     setRigTime(0);
@@ -540,6 +549,8 @@ export default function App() {
               source={rigSource}
               onSource={applyRigSource}
               onReset={resetRig}
+              editStats={rigEditStats}
+              onEdit={recordRigEdit}
               showSkeleton={showSkeleton}
               onShowSkeleton={setShowSkeleton}
               playback={rigPlayback}

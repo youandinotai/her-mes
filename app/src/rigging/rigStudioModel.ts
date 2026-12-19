@@ -3,6 +3,35 @@ import { MOTION_PRESETS } from './motionLibrary.ts';
 import { createTemplateRig, prepareRigImport } from './rigOperations.ts';
 import type { MotionPreset, RigPlayback, RigSource } from './types.ts';
 
+export type RigEditStats = {
+  addedBones: number;
+  createdMeshes: number;
+  reboundVertices: number;
+};
+
+export type RigEditStatsAction =
+  | { type: 'replace' | 'append' | 'reset' | 'remount' }
+  | { type: 'edit'; delta: RigEditStats };
+
+export function emptyRigEditStats(): RigEditStats {
+  return { addedBones: 0, createdMeshes: 0, reboundVertices: 0 };
+}
+
+export function transitionRigEditStats(
+  current: RigEditStats,
+  action: RigEditStatsAction,
+): RigEditStats {
+  if (action.type === 'edit') {
+    return {
+      addedBones: current.addedBones + action.delta.addedBones,
+      createdMeshes: current.createdMeshes + action.delta.createdMeshes,
+      reboundVertices: current.reboundVertices + action.delta.reboundVertices,
+    };
+  }
+  if (action.type === 'replace' || action.type === 'reset') return emptyRigEditStats();
+  return current;
+}
+
 export function filterMotionPresets(query: string, selectedId?: string | null): MotionPreset[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matches = terms.length === 0 ? MOTION_PRESETS : MOTION_PRESETS.filter((preset) => {

@@ -193,7 +193,7 @@ test('weight transfer deducts only the source influence and merges an existing t
   assert.deepEqual([indices.getX(0), indices.getY(0), indices.getZ(0), indices.getW(0)], [0, 1, 2, 3]);
 });
 
-test('weight transfer uses the donor slot when all four influences are occupied', () => {
+function occupiedTransferFixture() {
   const bones = [0, 1, 2, 3, 4].map((index) => {
     const joint = new Bone();
     joint.name = `bone_${index}`;
@@ -205,10 +205,50 @@ test('weight transfer uses the donor slot when all four influences are occupied'
   geometry.setAttribute('skinWeight', new Float32BufferAttribute([0.4, 0.1, 0.2, 0.3], 4));
   const skin = new SkinnedMesh(geometry);
   skin.bind(new Skeleton(bones));
+  return { skin, geometry };
+}
+
+for (const amount of [0, 0.5]) {
+  test(`weight transfer refuses unrepresentable occupied-slot partial transfer at amount=${amount}`, () => {
+    const { skin, geometry } = occupiedTransferFixture();
+    const beforeIndices = Array.from(geometry.getAttribute('skinIndex').array);
+    const beforeWeights = Array.from(geometry.getAttribute('skinWeight').array);
+    assert.equal(rigOperations.transferWeight(skin, 0, 4, amount, 0), false);
+    assert.deepEqual(Array.from(geometry.getAttribute('skinIndex').array), beforeIndices);
+    assert.deepEqual(Array.from(geometry.getAttribute('skinWeight').array), beforeWeights);
+  });
+}
+
+test('weight transfer uses the donor slot for full transfer when all four influences are occupied', () => {
+  const { skin, geometry } = occupiedTransferFixture();
   assert.equal(rigOperations.transferWeight(skin, 0, 4, 1, 0), true);
   assert.deepEqual(Array.from(geometry.getAttribute('skinIndex').array), [4, 1, 2, 3]);
   const weights = Array.from(geometry.getAttribute('skinWeight').array);
   weights.forEach((weight, index) => assert.ok(Math.abs(weight - [0.4, 0.1, 0.2, 0.3][index]) < 1e-6));
+});
+
+test('tail edits disclose vertices left unchanged by unrepresentable partial transfers', () => {
+  const figure = new Bone();
+  figure.name = 'figure';
+  const influences = [figure, ...[1, 2, 3].map((index) => {
+    const joint = new Bone();
+    joint.name = `extra_${index}`;
+    figure.add(joint);
+    return joint;
+  })];
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([0, 0, -0.25], 3));
+  geometry.setAttribute('skinIndex', new Uint16BufferAttribute([0, 1, 2, 3], 4));
+  geometry.setAttribute('skinWeight', new Float32BufferAttribute([0.4, 0.1, 0.2, 0.3], 4));
+  const source = new SkinnedMesh(geometry, new MeshBasicMaterial());
+  source.add(figure);
+  source.bind(new Skeleton(influences));
+  source.updateMatrixWorld(true);
+
+  const result = addTailBones(source, 1);
+  assert.equal(result.reboundVertices, 0);
+  assert.ok(result.warnings.some((warning) => /1 vertex.*unchanged.*four.*fifth/i.test(warning)));
+  assert.deepEqual(Array.from((result.root as SkinnedMesh).geometry.getAttribute('skinIndex').array), [0, 1, 2, 3]);
 });
 
 test('weight transfer combines duplicate donor influences without changing unrelated weights', () => {
@@ -230,6 +270,25 @@ test('weight transfer combines duplicate donor influences without changing unrel
   [0.1, 0.15, 0.1, 0.65].forEach((expected, index) => {
     assert.ok(Math.abs(weights[index] - expected) < 1e-6);
   });
+});
+
+test('auto-bind preserves a manually authored matrix when automatic updates are disabled', () => {
+  const rig = createTemplateRig('human');
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([0, 1.4, 0, 0.1, 1.5, 0, 0, 1.6, 0], 3));
+  const mesh = new Mesh(geometry, new MeshBasicMaterial());
+  mesh.name = 'manual_matrix_mesh';
+  mesh.matrixAutoUpdate = false;
+  mesh.matrix.makeTranslation(5, 0, 0);
+  mesh.matrixWorldNeedsUpdate = true;
+  rig.add(mesh);
+
+  const result = autoBindMeshes(rig);
+  const bound = result.root.getObjectByName('manual_matrix_mesh') as SkinnedMesh;
+  assert.equal(bound.matrixAutoUpdate, false);
+  assert.equal(bound.matrix.elements[12], 5);
+  assert.equal(bound.matrixWorld.elements[12], 5);
+  assert.equal(bound.bindMatrix.elements[12], 5);
 });
 
 test('auto-bind preserves mesh children, visibility, layers, morph state, and metadata', () => {
