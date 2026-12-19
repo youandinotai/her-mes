@@ -8,7 +8,7 @@ import {
 import { findRoleBones } from './rigModel.ts';
 import type { MotionPreset, RigRole } from './types.ts';
 
-type Channel = { role: RigRole; axis: 'x' | 'y' | 'z'; amount: number; phase?: number };
+type Channel = { role: RigRole; alternatives?: RigRole[]; axis: 'x' | 'y' | 'z'; amount: number; phase?: number };
 type Family = { label: string; duration: number; channels: Channel[] };
 
 const FAMILIES: Record<string, Family> = {
@@ -30,7 +30,7 @@ const FAMILIES: Record<string, Family> = {
   ] },
   wave: { label: 'Wave', duration: 1.6, channels: [
     { role: 'upperArmRight', axis: 'z', amount: -0.65 },
-    { role: 'fingersRight', axis: 'z', amount: 0.35, phase: 0.5 },
+    { role: 'fingersRight', alternatives: ['handRight'], axis: 'z', amount: 0.35, phase: 0.5 },
   ] },
   reach: { label: 'Reach', duration: 1.8, channels: [
     { role: 'upperArmRight', axis: 'z', amount: -0.8 },
@@ -62,10 +62,13 @@ const FAMILIES: Record<string, Family> = {
     { role: 'upperLegLeft', axis: 'x', amount: -0.55, phase: 0.4 },
     { role: 'upperLegRight', axis: 'x', amount: -0.55, phase: 0.4 },
   ] },
-  sit: { label: 'Sit', duration: 2.2, channels: [
-    { role: 'pelvis', axis: 'x', amount: -0.18 },
-    { role: 'upperLegLeft', axis: 'x', amount: -0.8 },
-    { role: 'upperLegRight', axis: 'x', amount: -0.8 },
+  quadrupedGait: { label: 'Quadruped gait', duration: 1.4, channels: [
+    { role: 'upperLegLeft', axis: 'x', amount: 0.42 },
+    { role: 'upperLegRight', axis: 'x', amount: -0.42 },
+    { role: 'lowerLegLeft', axis: 'x', amount: -0.3, phase: 0.4 },
+    { role: 'lowerLegRight', axis: 'x', amount: 0.3, phase: 0.4 },
+    { role: 'upperArmLeft', axis: 'x', amount: -0.32 },
+    { role: 'upperArmRight', axis: 'x', amount: 0.32 },
   ] },
   turn: { label: 'Turn', duration: 2, channels: [
     { role: 'root', axis: 'y', amount: Math.PI },
@@ -105,33 +108,49 @@ export function createMotionClip(
   const definition = FAMILIES[preset.family];
   if (!definition) return { clip: null, missing: [] };
   const roles = findRoleBones(root);
-  const required = [...new Set(definition.channels.map((channel) => channel.role))];
-  const missing = required.filter((role) => !roles.has(role));
-  if (missing.length > 0) return { clip: null, missing };
+  const missing = new Set<RigRole>();
+  const channelGroups = new Map<RigRole, Channel[]>();
+  for (const channel of definition.channels) {
+    const role = [channel.role, ...(channel.alternatives ?? [])].find((candidate) => roles.has(candidate));
+    if (!role) {
+      missing.add(channel.role);
+      continue;
+    }
+    const channels = channelGroups.get(role) ?? [];
+    channels.push(channel);
+    channelGroups.set(role, channels);
+  }
 
   const tracks: QuaternionKeyframeTrack[] = [];
-  for (const role of required) {
-    const target = roles.get(role)?.[0];
-    if (!target) continue;
-    const channels = definition.channels.filter((channel) => channel.role === role);
-    const times: number[] = [];
-    const values: number[] = [];
-    const rest = target.quaternion.clone();
-    for (let step = 0; step <= 16; step += 1) {
-      const progress = step / 16;
-      const angle = progress * Math.PI * 2;
-      const euler = new Euler();
-      for (const channel of channels) {
-        euler[channel.axis] += Math.sin(angle + (channel.phase ?? 0)) * channel.amount * preset.amplitude;
+  for (const [role, channels] of channelGroups) {
+    const targets = roles.get(role) ?? [];
+    for (const target of targets) {
+      const times: number[] = [];
+      const values: number[] = [];
+      const rest = target.quaternion.clone();
+      for (let step = 0; step <= 16; step += 1) {
+        const progress = step / 16;
+        const angle = progress * Math.PI * 2;
+        const euler = new Euler();
+        for (const channel of channels) {
+          euler[channel.axis] += Math.sin(angle + (channel.phase ?? 0)) * channel.amount * preset.amplitude;
+        }
+        const quaternion = rest.clone().multiply(new Quaternion().setFromEuler(euler));
+        times.push(progress * preset.duration);
+        values.push(...quaternion.toArray());
       }
-      const quaternion = rest.clone().multiply(new Quaternion().setFromEuler(euler));
-      times.push(progress * preset.duration);
-      values.push(...quaternion.toArray());
+      tracks.push(new QuaternionKeyframeTrack(`${target.name}.quaternion`, times, values));
     }
-    tracks.push(new QuaternionKeyframeTrack(`${target.name}.quaternion`, times, values));
   }
   return {
-    clip: new AnimationClip(preset.id, preset.duration, tracks),
-    missing: [],
+    clip: tracks.length > 0 ? new AnimationClip(preset.id, preset.duration, tracks) : null,
+    missing: [...missing],
   };
+}
+
+export function countCompatibleMotions(root: Object3D): number {
+  return MOTION_PRESETS.reduce(
+    (count, preset) => count + (createMotionClip(root, preset).clip ? 1 : 0),
+    0,
+  );
 }

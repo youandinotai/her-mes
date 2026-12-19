@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { createAnimationController, type SceneAnimationController } from '../sceneAnimation';
-import { createSceneCharacter } from '../sceneRig';
+import { createAnimationController, watchReducedMotion, type SceneAnimationController } from '../sceneAnimation';
+import { createSceneCharacter, disposeSceneTree } from '../sceneRig';
 import { createMotionClip } from '../rigging/motionLibrary';
 import type { MotionPreset, RigPlayback, RigSource } from '../rigging/types';
 import {
@@ -25,7 +25,10 @@ type Props = {
   selectedId: string | null;
   onSelect?: (id: string | null) => void;
   rigSource?: RigSource | null;
+  baselineRigSource?: RigSource | null;
   onRigSource?: (source: RigSource) => void;
+  onPlaybackFinished?: () => void;
+  onPlaybackTime?: (time: number) => void;
   showSkeleton?: boolean;
   activePreset?: MotionPreset | null;
   playback?: RigPlayback;
@@ -49,16 +52,6 @@ function geometryFor(shape: SceneObject['shape']): THREE.BufferGeometry {
   }
 }
 
-function disposeTree(root: THREE.Object3D) {
-  root.traverse((child) => {
-    const mesh = child as THREE.Mesh;
-    if (mesh.geometry) mesh.geometry.dispose();
-    const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(material)) material.forEach((m) => m.dispose());
-    else material?.dispose();
-  });
-}
-
 export function Scene3D({
   objects,
   characters,
@@ -67,7 +60,10 @@ export function Scene3D({
   selectedId,
   onSelect,
   rigSource = null,
+  baselineRigSource = null,
   onRigSource,
+  onPlaybackFinished,
+  onPlaybackTime,
   showSkeleton = false,
   activePreset = null,
   playback,
@@ -80,11 +76,14 @@ export function Scene3D({
   const worldGroup = useRef<THREE.Group | null>(null);
   const meshById = useRef(new Map<string, THREE.Mesh>());
   const characterById = useRef(new Map<string, THREE.Group>());
-  const assetRef = useRef<THREE.Group | null>(null);
   const animationControllers = useRef(new Map<string, SceneAnimationController>());
   const reducedMotionRef = useRef(false);
+  const renderedAssetRef = useRef<THREE.Object3D | null>(null);
   const [loadedSource, setLoadedSource] = useState<RigSource | null>(null);
+  const loadedSourceRef = useRef<RigSource | null>(null);
   const activeSource = rigSource ?? loadedSource;
+  const activeSourceRef = useRef<RigSource | null>(activeSource);
+  const baselineSourceRef = useRef<RigSource | null>(baselineRigSource);
   const characterAsset = activeSource?.root ?? null;
   const generatedMotion = useMemo(
     () => characterAsset && activePreset ? createMotionClip(characterAsset, activePreset) : null,
@@ -94,7 +93,7 @@ export function Scene3D({
     () => activePreset ? (generatedMotion?.clip ? [generatedMotion.clip] : []) : (activeSource?.clips ?? []),
     [activeSource, activePreset, generatedMotion],
   );
-  const [reducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [sceneryState, setSceneryState] = useState(() => ({ worldId, settings: loadScenerySettings(worldId) }));
   const scenerySettings = sceneryState.worldId === worldId ? sceneryState.settings : loadScenerySettings(worldId);
   const [internalAnimationName, setInternalAnimationName] = useState('');
@@ -104,18 +103,32 @@ export function Scene3D({
   const [sceneError, setSceneError] = useState<string | null>(null);
   const onSelectRef = useRef(onSelect);
   const onRigSourceRef = useRef(onRigSource);
+  const onPlaybackFinishedRef = useRef(onPlaybackFinished);
+  const onPlaybackTimeRef = useRef(onPlaybackTime);
   const animationNameRef = useRef(animationName);
   const animationPlayingRef = useRef(animationPlaying);
   onSelectRef.current = onSelect;
   onRigSourceRef.current = onRigSource;
+  onPlaybackFinishedRef.current = onPlaybackFinished;
+  onPlaybackTimeRef.current = onPlaybackTime;
+  activeSourceRef.current = activeSource;
+  baselineSourceRef.current = baselineRigSource;
+  loadedSourceRef.current = loadedSource;
+  reducedMotionRef.current = reducedMotion;
   animationNameRef.current = animationName;
   animationPlayingRef.current = animationPlaying;
+
+  useEffect(() => watchReducedMotion(window.matchMedia('(prefers-reduced-motion: reduce)'), setReducedMotion), []);
+
+  useEffect(() => {
+    for (const controller of animationControllers.current.values()) controller.setReducedMotion(reducedMotion);
+    if (reducedMotion) setInternalAnimationPlaying(false);
+  }, [reducedMotion]);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
 
-    reducedMotionRef.current = reducedMotion;
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
@@ -166,10 +179,9 @@ export function Scene3D({
         '/api/studio/mannequin/lod1',
         (gltf) => {
           if (cancelled) {
-            disposeTree(gltf.scene);
+            disposeSceneTree(gltf.scene);
             return;
           }
-          assetRef.current = gltf.scene;
           const clips = gltf.animations || [];
           gltf.scene.animations = clips;
           const next = { name: 'Supplied animated GLB', root: gltf.scene, clips };
@@ -194,12 +206,22 @@ export function Scene3D({
 
     const clock = new THREE.Clock();
     let frame = 0;
+    let lastReportedTime = -1;
+    let lastTimeReportAt = -Infinity;
     const animate = () => {
       frame = requestAnimationFrame(animate);
       const delta = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
       animationControllers.current.forEach((controller) => controller.update(delta));
-      if (!reducedMotion) {
+      const controller = animationControllers.current.values().next().value as SceneAnimationController | undefined;
+      const playbackState = controller?.getState();
+      const now = performance.now();
+      if (playbackState && Math.abs(playbackState.time - lastReportedTime) > 0.001 && now - lastTimeReportAt >= 100) {
+        lastReportedTime = playbackState.time;
+        lastTimeReportAt = now;
+        onPlaybackTimeRef.current?.(playbackState.time);
+      }
+      if (!reducedMotionRef.current) {
         group.children.forEach((child, index) => {
           if (child.userData.bob) {
             child.position.y = child.userData.baseY + Math.sin(t * 0.9 + index * 1.7) * 0.035;
@@ -270,9 +292,10 @@ export function Scene3D({
       controls.dispose();
       animationControllers.current.forEach((controller) => controller.dispose());
       animationControllers.current.clear();
-      disposeTree(scene);
-      if (assetRef.current) disposeTree(assetRef.current);
-      assetRef.current = null;
+      disposeSceneTree(scene, activeSourceRef.current?.root, baselineSourceRef.current?.root);
+      if (!onRigSourceRef.current && loadedSourceRef.current) disposeSceneTree(loadedSourceRef.current.root);
+      renderedAssetRef.current = null;
+      loadedSourceRef.current = null;
       renderer.dispose();
       renderer.domElement.remove();
       sceneRef.current = null;
@@ -318,9 +341,10 @@ export function Scene3D({
   useEffect(() => {
     const group = worldGroup.current;
     if (!group) return;
+    const previousAsset = renderedAssetRef.current;
     for (const child of [...group.children]) {
       group.remove(child);
-      disposeTree(child);
+      disposeSceneTree(child, characterAsset, baselineRigSource?.root, previousAsset);
     }
     meshById.current.clear();
     characterById.current.clear();
@@ -382,7 +406,10 @@ export function Scene3D({
         });
 
         if (characterClips.length > 0) {
-          const controller = createAnimationController(figure, characterClips, reducedMotionRef.current);
+          const controller = createAnimationController(figure, characterClips, reducedMotionRef.current, () => {
+            setInternalAnimationPlaying(false);
+            onPlaybackFinishedRef.current?.();
+          });
           controller.select(animationNameRef.current || characterClips[0].name);
           controller.setPlaying(animationPlayingRef.current);
           animationControllers.current.set(character.id, controller);
@@ -407,7 +434,15 @@ export function Scene3D({
         characterById.current.set(character.id, figure);
       });
     }
-  }, [objects, characters, characterAsset, characterClips, showSkeleton]);
+    if (previousAsset && previousAsset !== characterAsset && previousAsset !== baselineRigSource?.root) {
+      disposeSceneTree(previousAsset, characterAsset, baselineRigSource?.root);
+      if (loadedSourceRef.current?.root === previousAsset) {
+        loadedSourceRef.current = null;
+        setLoadedSource(null);
+      }
+    }
+    renderedAssetRef.current = characterAsset;
+  }, [objects, characters, characterAsset, characterClips, showSkeleton, baselineRigSource]);
 
   useEffect(() => {
     animationControllers.current.forEach((controller) => {
@@ -421,6 +456,7 @@ export function Scene3D({
   useEffect(() => {
     if (!seekRequest) return;
     animationControllers.current.forEach((controller) => controller.seek(seekRequest.time));
+    onPlaybackTimeRef.current?.(seekRequest.time);
   }, [seekRequest]);
 
   useEffect(() => {
@@ -448,8 +484,8 @@ export function Scene3D({
     });
   }, [selectedId, objects, characters, characterAsset]);
 
-  const motionError = activePreset && generatedMotion && !generatedMotion.clip
-    ? `Motion unavailable. Missing anatomy: ${generatedMotion.missing.join(', ')}.`
+  const motionError = activePreset && generatedMotion && generatedMotion.missing.length > 0
+    ? `${generatedMotion.clip ? 'Partial motion' : 'Motion unavailable'}. Missing anatomy: ${generatedMotion.missing.join(', ')}.`
     : null;
   const status = sceneError || motionError || (!characterAsset && characters.length > 0 ? 'Loading local rigged avatars…' : null);
   return (

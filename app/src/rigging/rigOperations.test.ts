@@ -7,13 +7,15 @@ import {
   Float32BufferAttribute,
   Mesh,
   MeshBasicMaterial,
+  Object3D,
   Skeleton,
   SkinnedMesh,
   Uint16BufferAttribute,
   Vector3,
 } from 'three';
 
-import { inspectRig, validateRig } from './rigModel.ts';
+import { cloneRigSource, inspectRig, validateRig } from './rigModel.ts';
+import * as rigOperations from './rigOperations.ts';
 import {
   addIndividualFingers,
   addTailBones,
@@ -84,6 +86,36 @@ test('Add tail bones extends real skeletons without inventing tail geometry', ()
   assert.equal(source.getObjectByName('tail_1'), undefined);
 });
 
+test('tail extension keeps cloned multi-mesh skeleton inverses and GPU matrices aligned', () => {
+  const source = existingRig();
+  const second = new SkinnedMesh(source.geometry.clone(), source.material);
+  second.name = 'body_second';
+  source.add(second);
+  second.bind(source.skeleton, source.bindMatrix);
+
+  const result = addTailBones(source, 4);
+  const skins: SkinnedMesh[] = [];
+  result.root.traverse((object) => {
+    if (object instanceof SkinnedMesh) skins.push(object);
+  });
+  assert.equal(skins.length, 2);
+  for (const skin of skins) {
+    assert.equal(skin.skeleton.bones.length, 6);
+    assert.equal(skin.skeleton.boneInverses.length, skin.skeleton.bones.length);
+    assert.equal(skin.skeleton.boneMatrices.length, skin.skeleton.bones.length * 16);
+  }
+
+  const warnings: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args); };
+  try {
+    cloneRigSource(result.root);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.deepEqual(warnings, []);
+});
+
 test('individual fingers add five three-joint chains and transfer editable weights', () => {
   const source = existingRig();
   const result = addIndividualFingers(source);
@@ -126,4 +158,159 @@ test('auto-bind preserves existing skins and creates normalized deforming weight
   assert.notDeepEqual(before.toArray(), after.toArray());
   const originalSource = result.root.getObjectByName('body') as SkinnedMesh;
   assert.equal(originalSource.geometry.getAttribute('skinWeight').getX(0), 1);
+});
+
+test('tail counts accept one through twelve and reject invalid values before mutation', () => {
+  const source = existingRig();
+  assert.equal(addTailBones(source, 1).addedBones, 1);
+  assert.equal(addTailBones(source, 12).addedBones, 12);
+  for (const count of [0, 13, 2.5, Number.NaN]) {
+    assert.throws(() => addTailBones(source, count), /1.*12|integer/i);
+    assert.equal(source.getObjectByName('tail_1'), undefined);
+  }
+});
+
+test('weight transfer deducts only the source influence and merges an existing target', () => {
+  const bones = [0, 1, 2, 3].map((index) => {
+    const joint = new Bone();
+    joint.name = `bone_${index}`;
+    return joint;
+  });
+  const source = new SkinnedMesh(new BufferGeometry());
+  source.bind(new Skeleton(bones));
+  const geometry = source.geometry.clone();
+  geometry.setAttribute('skinIndex', new Uint16BufferAttribute([0, 1, 2, 3], 4));
+  geometry.setAttribute('skinWeight', new Float32BufferAttribute([0.4, 0.1, 0.2, 0.3], 4));
+  source.geometry.dispose();
+  source.geometry = geometry;
+  rigOperations.transferWeight(source, 0, 1, 0.5, 0);
+  const weights = source.geometry.getAttribute('skinWeight');
+  assert.ok(Math.abs(weights.getX(0) - 0.2) < 1e-6);
+  assert.ok(Math.abs(weights.getY(0) - 0.3) < 1e-6);
+  assert.ok(Math.abs(weights.getZ(0) - 0.2) < 1e-6);
+  assert.ok(Math.abs(weights.getW(0) - 0.3) < 1e-6);
+  const indices = source.geometry.getAttribute('skinIndex');
+  assert.deepEqual([indices.getX(0), indices.getY(0), indices.getZ(0), indices.getW(0)], [0, 1, 2, 3]);
+});
+
+test('weight transfer uses the donor slot when all four influences are occupied', () => {
+  const bones = [0, 1, 2, 3, 4].map((index) => {
+    const joint = new Bone();
+    joint.name = `bone_${index}`;
+    return joint;
+  });
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 0], 3));
+  geometry.setAttribute('skinIndex', new Uint16BufferAttribute([0, 1, 2, 3], 4));
+  geometry.setAttribute('skinWeight', new Float32BufferAttribute([0.4, 0.1, 0.2, 0.3], 4));
+  const skin = new SkinnedMesh(geometry);
+  skin.bind(new Skeleton(bones));
+  assert.equal(rigOperations.transferWeight(skin, 0, 4, 1, 0), true);
+  assert.deepEqual(Array.from(geometry.getAttribute('skinIndex').array), [4, 1, 2, 3]);
+  const weights = Array.from(geometry.getAttribute('skinWeight').array);
+  weights.forEach((weight, index) => assert.ok(Math.abs(weight - [0.4, 0.1, 0.2, 0.3][index]) < 1e-6));
+});
+
+test('weight transfer combines duplicate donor influences without changing unrelated weights', () => {
+  const bones = [0, 1, 2].map((index) => {
+    const joint = new Bone();
+    joint.name = `bone_${index}`;
+    return joint;
+  });
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 0], 3));
+  geometry.setAttribute('skinIndex', new Uint16BufferAttribute([0, 0, 1, 2], 4));
+  geometry.setAttribute('skinWeight', new Float32BufferAttribute([0.2, 0.3, 0.1, 0.4], 4));
+  const skin = new SkinnedMesh(geometry);
+  skin.bind(new Skeleton(bones));
+
+  assert.equal(rigOperations.transferWeight(skin, 0, 2, 0.5, 0), true);
+  assert.deepEqual(Array.from(geometry.getAttribute('skinIndex').array), [0, 0, 1, 2]);
+  const weights = Array.from(geometry.getAttribute('skinWeight').array);
+  [0.1, 0.15, 0.1, 0.65].forEach((expected, index) => {
+    assert.ok(Math.abs(weights[index] - expected) < 1e-6);
+  });
+});
+
+test('auto-bind preserves mesh children, visibility, layers, morph state, and metadata', () => {
+  const rig = createTemplateRig('human');
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([0, 1.4, 0, 0.1, 1.5, 0, 0, 1.6, 0], 3));
+  geometry.morphAttributes.position = [new Float32BufferAttribute([0, 1.5, 0, 0.1, 1.6, 0, 0, 1.7, 0], 3)];
+  const mesh = new Mesh(geometry, new MeshBasicMaterial());
+  mesh.name = 'stateful_mesh';
+  mesh.visible = false;
+  mesh.renderOrder = 7;
+  mesh.layers.set(3);
+  mesh.userData.privateMarker = 'retain';
+  mesh.morphTargetInfluences = [0.4];
+  const attachment = new Object3D();
+  attachment.name = 'attachment_subtree';
+  mesh.add(attachment);
+  rig.add(mesh);
+
+  const result = autoBindMeshes(rig);
+  const bound = result.root.getObjectByName('stateful_mesh') as SkinnedMesh;
+  assert.ok(bound.isSkinnedMesh);
+  assert.equal(bound.visible, false);
+  assert.equal(bound.renderOrder, 7);
+  assert.equal(bound.layers.mask, 1 << 3);
+  assert.equal(bound.userData.privateMarker, 'retain');
+  assert.deepEqual(bound.morphTargetInfluences, [0.4]);
+  assert.equal(result.root.getObjectByName('attachment_subtree')?.parent, bound);
+});
+
+test('import preparation rejects empty content and appends meshes to an armature transactionally', () => {
+  const template = createTemplateRig('human');
+  const originalHead = template.getObjectByName('head');
+  assert.throws(() => rigOperations.prepareRigImport(template, new Object3D()), /mesh|bone|empty/i);
+  assert.equal(template.getObjectByName('head'), originalHead);
+
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 2, 0], 3));
+  const imported = new Mesh(geometry, new MeshBasicMaterial());
+  const prepared = rigOperations.prepareRigImport(template, imported);
+  assert.ok(prepared.getObjectByName('head'));
+  assert.equal(inspectRig(prepared).meshes, 1);
+  assert.equal(inspectRig(template).meshes, 0);
+
+  const rigged = existingRig();
+  const replacement = rigOperations.prepareRigImport(template, rigged);
+  assert.equal(replacement, rigged, 'an already-rigged import replaces the template instead of duplicating its armature');
+  assert.equal(inspectRig(replacement).skinnedMeshes, 1);
+  assert.equal(inspectRig(replacement).bones, inspectRig(rigged).bones);
+  assert.equal(inspectRig(template).meshes, 0);
+});
+
+test('template to imported mesh to auto-bind produces a fitted deforming rig', () => {
+  const template = createTemplateRig('human');
+  const originalHead = template.getObjectByName('head');
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([9, 10, 4, 11, 10, 4, 10, 12, 4], 3));
+  const imported = new Mesh(geometry, new MeshBasicMaterial());
+  imported.name = 'imported_body';
+
+  const combined = rigOperations.appendMeshesToArmature(template, imported);
+  assert.ok(combined.getObjectByName('imported_body'));
+  assert.ok(combined.getObjectByName('head'));
+  assert.equal(inspectRig(template).meshes, 0);
+  assert.equal(inspectRig(imported).meshes, 1);
+  const fittedHead = combined.getObjectByName('head');
+  combined.updateMatrixWorld(true);
+  const headPosition = fittedHead.getWorldPosition(new Vector3());
+  assert.ok(Math.abs(headPosition.y - 12) < 1e-6);
+
+  const bound = autoBindMeshes(combined);
+  assert.equal(bound.createdMeshes, 1);
+  assert.deepEqual(validateRig(bound.root), []);
+  const skin = bound.root.getObjectByName('imported_body') as SkinnedMesh;
+  const before = skin.applyBoneTransform(0, new Vector3().fromBufferAttribute(skin.geometry.getAttribute('position'), 0));
+  const strongest = skin.skeleton.bones[skin.geometry.getAttribute('skinIndex').getX(0)];
+  strongest.position.x += 0.2;
+  bound.root.updateMatrixWorld(true);
+  skin.skeleton.update();
+  const after = skin.applyBoneTransform(0, new Vector3().fromBufferAttribute(skin.geometry.getAttribute('position'), 0));
+  assert.notDeepEqual(before.toArray(), after.toArray());
+  assert.equal(template.getObjectByName('head'), originalHead);
+  assert.notEqual(fittedHead, originalHead);
 });

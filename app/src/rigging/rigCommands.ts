@@ -1,5 +1,5 @@
 import type { RigCommandResult, RigEditResult, RigSource } from './types.ts';
-import { cloneRigSource, inspectRig } from './rigModel.ts';
+import { inspectRig } from './rigModel.ts';
 import {
   addIndividualFingers,
   addTailBones,
@@ -25,7 +25,7 @@ function result(
 
 function unchanged(source: RigSource, message: string, extras: Partial<RigCommandResult> = {}) {
   return result(source, {
-    root: cloneRigSource(source.root),
+    root: source.root,
     addedBones: 0,
     createdMeshes: 0,
     reboundVertices: 0,
@@ -41,9 +41,12 @@ export function executeRigCommand(
   const command = prompt.trim().toLowerCase().replace(/[.!]+$/g, '');
   if (!command) return unchanged(source, 'Enter a supported rig command.');
 
-  const tail = command.match(/^(?:add|create)(?: a)? tail(?: bones?)?(?: with (\d+) bones?)?$/);
+  const tail = command.match(/^(?:add|create)(?:\s+a)?\s+(?:(\d+(?:\.\d+)?)\s+)?tail(?:\s+bones?)?(?:\s+with\s+(\d+(?:\.\d+)?)\s+bones?)?$/);
   if (tail) {
-    const count = tail[1] ? Number(tail[1]) : 4;
+    const count = Number(tail[1] ?? tail[2] ?? 4);
+    if (!Number.isInteger(count) || count < 1 || count > 12) {
+      return unchanged(source, 'Tail bone count must be an integer from 1 to 12; the rig was not changed.');
+    }
     const edit = addTailBones(source.root, count);
     return result(source, edit, `Added ${edit.addedBones} tail bones. ${edit.warnings.join(' ')}`, true);
   }
@@ -64,14 +67,10 @@ export function executeRigCommand(
   if (/^(?:auto[- ]?bind|bind meshes|skin meshes)(?: meshes)?$/.test(command)) {
     const edit = autoBindMeshes(source.root);
     const changed = edit.createdMeshes > 0;
-    return result(
-      source,
-      edit,
-      changed
-        ? `Bound ${edit.createdMeshes} meshes with initial weights. ${edit.warnings.join(' ')}`
-        : `No unskinned meshes were available. ${edit.warnings.join(' ')}`,
-      changed,
-    );
+    const message = changed
+      ? `Bound ${edit.createdMeshes} meshes with initial weights. ${edit.warnings.join(' ')}`
+      : edit.warnings.join(' ') || 'No unskinned meshes were available; the rig was not changed.';
+    return changed ? result(source, edit, message, true) : unchanged(source, message);
   }
 
   const template = command.match(/^(?:create|new|use)(?: a)? (human|quadruped|fantasy)(?: rig| template)?$/);

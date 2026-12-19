@@ -15,6 +15,7 @@ import { WorldBook } from './components/WorldBook';
 import { WorldCreator } from './components/WorldCreator';
 import { BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
 import { MOTION_PRESETS } from './rigging/motionLibrary';
+import { watchReducedMotion } from './sceneAnimation';
 import type { RigPlayback, RigSource } from './rigging/types';
 
 const EMPTY_ME: Me = {
@@ -75,20 +76,29 @@ export default function App() {
   const [rigSource, setRigSource] = useState<RigSource | null>(null);
   const [baselineRigSource, setBaselineRigSource] = useState<RigSource | null>(null);
   const [showSkeleton, setShowSkeleton] = useState(false);
-  const [rigPlayback, setRigPlayback] = useState<RigPlayback>({ animationName: '', presetId: null, playing: !window.matchMedia('(prefers-reduced-motion: reduce)').matches, speed: 1, loop: true });
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [rigPlayback, setRigPlayback] = useState<RigPlayback>({ animationName: '', presetId: null, playing: !reducedMotion, speed: 1, loop: true });
+  const [rigTime, setRigTime] = useState(0);
   const [seekRequest, setSeekRequest] = useState({ time: 0, revision: 0 });
   const abortRef = useRef<AbortController | null>(null);
 
   const notify = useCallback((message: string) => setNotice(message), []);
 
+  useEffect(() => watchReducedMotion(window.matchMedia('(prefers-reduced-motion: reduce)'), (reduced) => {
+    setReducedMotion(reduced);
+    if (reduced) setRigPlayback((current) => ({ ...current, playing: false }));
+  }), []);
+
   const applyRigSource = useCallback((next: RigSource, baseline = false) => {
     setRigSource(next);
+    setRigTime(0);
     if (baseline) setBaselineRigSource(next);
   }, []);
 
   const loadDefaultRig = useCallback((next: RigSource) => {
     setRigSource((current) => current ?? next);
     setBaselineRigSource((current) => current ?? next);
+    setRigTime(0);
     setRigPlayback((current) => current.animationName || current.presetId
       ? current
       : { ...current, animationName: next.clips[0]?.name ?? '' });
@@ -97,11 +107,18 @@ export default function App() {
   const resetRig = useCallback(() => {
     if (!baselineRigSource) return;
     setRigSource(baselineRigSource);
-    setRigPlayback({ animationName: baselineRigSource.clips[0]?.name ?? '', presetId: null, playing: true, speed: 1, loop: true });
-  }, [baselineRigSource]);
+    setRigTime(0);
+    setSeekRequest((current) => ({ time: 0, revision: current.revision + 1 }));
+    setRigPlayback({ animationName: baselineRigSource.clips[0]?.name ?? '', presetId: null, playing: !reducedMotion, speed: 1, loop: true });
+  }, [baselineRigSource, reducedMotion]);
 
   const seekRig = useCallback((time: number) => {
+    setRigTime(time);
     setSeekRequest((current) => ({ time, revision: current.revision + 1 }));
+  }, []);
+
+  const finishRigPlayback = useCallback(() => {
+    setRigPlayback((current) => ({ ...current, playing: false }));
   }, []);
 
   const handleError = useCallback((error: unknown) => {
@@ -477,7 +494,10 @@ export default function App() {
                     selectedId={selectedId}
                     onSelect={setSelectedId}
                     rigSource={rigSource}
+                    baselineRigSource={baselineRigSource}
                     onRigSource={loadDefaultRig}
+                    onPlaybackFinished={finishRigPlayback}
+                    onPlaybackTime={setRigTime}
                     showSkeleton={showSkeleton}
                     activePreset={activeRigPreset}
                     playback={rigPlayback}
@@ -525,6 +545,8 @@ export default function App() {
               playback={rigPlayback}
               onPlayback={setRigPlayback}
               onSeek={seekRig}
+              reducedMotion={reducedMotion}
+              playbackTime={rigTime}
             />
             </div>
           )}

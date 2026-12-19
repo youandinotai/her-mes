@@ -7,6 +7,60 @@ Earlier implementation baseline published to `main`:
 The feature branch, worktree, history, and retained artifacts must remain
 preserved.
 
+## Rig Studio integration addendum — 2026-12-19
+
+The live Studio now has a browser-local **Rig. Refine. Animate.** workspace, not a
+Blender queue or a label-only mock. It imports GLB/self-contained glTF without
+uploading, audits real skinning, edits the existing scene avatar, and exports a
+self-contained GLB containing only the selected animation. Ordinary imports set
+the Reset baseline. An armature-only template accepts a wholly unskinned mesh as
+a fitted append while preserving its template baseline; an already-rigged import
+replaces the template instead. Empty or invalid imports preserve the current rig
+and baseline.
+
+- Human, quadruped, and fantasy templates contain 48, 23, and 57 real bones.
+  Tail chains and individual three-joint fingers are editable; auto-bind touches
+  only unskinned meshes and preserves existing weights. `Add tail bones.` and
+  other supported commands are deterministic local parsing, not hosted AI.
+- Exactly 256 procedural presets (16 families × 4 tempos × 4 amplitudes) compile
+  to real quaternion tracks. The grouped menu reports compatibility; partial
+  clips disclose missing anatomy and animate every available bone with a matching
+  role. Embedded clips, pause/play, speed, looping, seeking, non-looping replay,
+  skeleton visibility, and selected-clip export are wired to the live scene.
+- Control room, Night observatory, Forest clearing, and Desert ruins provide real
+  environment/light/procedural-dressing changes with per-world grid/orbit storage.
+  Reduced motion starts paused and disables auto-orbit; live preference changes
+  pause without later auto-resuming, and explicit Play remains allowed.
+- Cartoon HER/Hermes pet presentation, active pet state/storage/settings, and
+  mascot copy were removed. Textual Studio agent status replaces the mascot.
+  Archived pet modules and existing `hm_pet` data remain retained but unused.
+
+Fresh verification: **71/71 frontend tests, 76/76 server tests, 214 Python tests
+plus 32 subtests**, TypeScript, and production build passed. The build retains
+only the known main-chunk-over-500-kB advisory. Live browser checks covered the
+original 7-joint/34-mesh/114,668-weighted-vertex rig; bounded tail commands and
+finger edits to 41 joints; invalid-import preservation; all three templates;
+Human mesh append/auto-bind/Idle export/Reset/re-import; quadruped gait, flight,
+and multi-bone tail wag; partial Reach disclosure; playback/speed/loop/seek;
+natural and exact-end non-looping replay; live reduced-motion changes; repeated
+imports/edits/Reset/tab switches/reload; four scenery presets; and responsive
+390/768/1440-pixel layouts. Selected-only Wave, Tail wag, and template Idle GLBs
+were structurally inspected and re-imported. Current-console inspection had zero
+errors/warnings and the final network trace contained only loopback/local-blob
+GETs. A multi-mesh shared-inverse-bind/GPU-matrix defect was reproduced RED,
+fixed, and verified GREEN. A second browser defect appended an already-rigged
+48-bone export to a template and produced 96 bones; a regression failed RED,
+the import rule was corrected, and the same workflow now replaces it with 48
+bones. Historical old-bundle warnings are not counted as current-console results.
+
+Limits remain explicit: initial auto-weights need artistic refinement; tail bones
+do not create tail geometry; the supplied model has no articulated legs or
+individual digits until edited; templates are armatures rather than finished
+realistic characters; procedural motion is not motion capture; procedural scenery
+is not photorealistic. The owner must judge visual quality. Tailscale/phone,
+scheduled-task registration, Pinokio GUI, private-deployment checks, and actual
+reboot recovery remain unproven as detailed below.
+
 ## Animated GLB preview addendum — 2026-12-19
 
 The owner-supplied `agentic_0005_pack_glb_urdf_model_blonnde.glb` is deployed as

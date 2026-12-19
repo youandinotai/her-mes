@@ -5,6 +5,7 @@ import test from 'node:test';
 import { executeRigCommand } from './rigCommands.ts';
 import { inspectRig } from './rigModel.ts';
 import { createTemplateRig } from './rigOperations.ts';
+import { BufferGeometry, Float32BufferAttribute, Mesh } from 'three';
 
 function source(template = 'human') {
   const root = createTemplateRig(template);
@@ -50,6 +51,33 @@ test('skeleton and motion commands preserve geometry and return explicit UI requ
   const motion = executeRigCommand(original, 'Play walk', false);
   assert.equal(motion.motionRequest, 'walk');
   assert.equal(inspectRig(original.root).bones, before);
+});
+
+test('count-first tail grammar is exact and invalid counts leave the source unchanged', () => {
+  const original = source();
+  const before = inspectRig(original.root).bones;
+  const five = executeRigCommand(original, 'add 5 tail bones', false);
+  assert.equal(five.changed, true);
+  assert.equal(five.addedBones, 5);
+  assert.equal(five.root.getObjectByName('tail_5')?.isBone, true);
+  for (const prompt of ['add 0 tail bones', 'add 13 tail bones', 'add 2.5 tail bones', 'add five tail bones']) {
+    const result = executeRigCommand(original, prompt, false);
+    assert.equal(result.changed, false, prompt);
+    assert.equal(result.root, original.root, prompt);
+    assert.match(result.message, /1.*12|not supported|whole/i);
+    assert.equal(inspectRig(original.root).bones, before, prompt);
+  }
+});
+
+test('auto-bind without bones returns an unchanged structured error', () => {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  const root = new Mesh(geometry);
+  const original = { name: 'mesh-only', root, clips: [] };
+  const result = executeRigCommand(original, 'Auto-bind meshes', false);
+  assert.equal(result.changed, false);
+  assert.equal(result.root, root);
+  assert.match(result.message, /bones/i);
 });
 
 test('unsupported and ambiguous prompts do not mutate the source', () => {

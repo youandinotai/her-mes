@@ -1,6 +1,8 @@
 import {
   Bone,
+  Box3,
   Float32BufferAttribute,
+  Group,
   Mesh,
   Object3D,
   Skeleton,
@@ -9,7 +11,7 @@ import {
   Vector3,
 } from 'three';
 import type { RigEditResult, RigRole } from './types.ts';
-import { cloneRigSource, findRoleBones } from './rigModel.ts';
+import { assertAcceptableRig, cloneRigSource, findRoleBones } from './rigModel.ts';
 
 const FINGERS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
 
@@ -66,11 +68,16 @@ function appendBonesToSkins(root: Object3D, additions: Bone[]) {
   });
   root.updateMatrixWorld(true);
   for (const skin of skins) {
-    for (const addition of additions) {
-      if (skin.skeleton.bones.includes(addition)) continue;
-      skin.skeleton.bones.push(addition);
-      skin.skeleton.boneInverses.push(addition.matrixWorld.clone().invert());
-    }
+    const missing = additions.filter((addition) => !skin.skeleton.bones.includes(addition));
+    if (missing.length === 0) continue;
+    skin.skeleton.bones = [...skin.skeleton.bones, ...missing];
+    skin.skeleton.boneInverses = [
+      ...skin.skeleton.boneInverses,
+      ...missing.map((addition) => addition.matrixWorld.clone().invert()),
+    ];
+    skin.skeleton.boneTexture?.dispose();
+    skin.skeleton.boneTexture = null;
+    skin.skeleton.init();
     skin.skeleton.update();
   }
   return skins;
@@ -82,23 +89,51 @@ function normalizedWeights(values: number[]) {
   return values.map((value) => Math.max(0, value) / sum);
 }
 
-function transferWeight(
+export function transferWeight(
   skin: SkinnedMesh,
   vertex: number,
   targetIndex: number,
   amount: number,
-) {
+  sourceIndex: number,
+): boolean {
+  if (sourceIndex === targetIndex) return false;
   const indices = skin.geometry.getAttribute('skinIndex');
   const weights = skin.geometry.getAttribute('skinWeight');
-  const current = [weights.getX(vertex), weights.getY(vertex), weights.getZ(vertex), weights.getW(vertex)];
-  const targetAmount = Math.min(0.9, Math.max(0.05, amount));
-  const retained = current.map((value) => value * (1 - targetAmount));
-  retained[3] += targetAmount;
-  const normalized = normalizedWeights(retained);
-  indices.setW(vertex, targetIndex);
-  weights.setXYZW(vertex, normalized[0], normalized[1], normalized[2], normalized[3]);
+  const entries = [0, 1, 2, 3].map((component) => ({
+    component,
+    index: indices.getComponent(vertex, component),
+    weight: Math.max(0, weights.getComponent(vertex, component)),
+  }));
+  const donors = entries.filter((entry) => entry.index === sourceIndex && entry.weight > 1e-8);
+  const donorWeight = donors.reduce((sum, entry) => sum + entry.weight, 0);
+  if (donorWeight <= 1e-8) return false;
+
+  let target = entries.find((entry) => entry.index === targetIndex);
+  if (!target) target = entries.find((entry) => entry.weight <= 1e-8);
+  if (!target) {
+    // With four occupied influences, replace the donor as a whole rather than
+    // disturbing unrelated influences or creating a duplicate target index.
+    donors[0].index = targetIndex;
+    donors[0].weight = donorWeight;
+    for (const donor of donors.slice(1)) donor.weight = 0;
+  } else {
+    const transferred = donorWeight * Math.max(0, Math.min(1, amount));
+    for (const donor of donors) donor.weight -= transferred * (donor.weight / donorWeight);
+    if (target.index !== targetIndex) {
+      target.index = targetIndex;
+      target.weight = 0;
+    }
+    target.weight += transferred;
+  }
+
+  const normalized = normalizedWeights(entries.map((entry) => entry.weight));
+  for (const entry of entries) {
+    indices.setComponent(vertex, entry.component, entry.index);
+    weights.setComponent(vertex, entry.component, normalized[entry.component]);
+  }
   indices.needsUpdate = true;
   weights.needsUpdate = true;
+  return true;
 }
 
 function pointSegmentDistance(point: Vector3, start: Vector3, end: Vector3) {
@@ -111,8 +146,11 @@ function pointSegmentDistance(point: Vector3, start: Vector3, end: Vector3) {
 }
 
 export function addTailBones(source: Object3D, count = 4): RigEditResult {
+  if (!Number.isInteger(count) || count < 1 || count > 12) {
+    throw new Error('Tail bone count must be an integer from 1 to 12.');
+  }
   const root = cloneRigSource(source);
-  const boundedCount = Math.max(2, Math.min(12, Math.round(count)));
+  const boundedCount = count;
   const parent = firstRole(root, ['pelvis', 'root']) || root;
   const additions: Bone[] = [];
   let previous = parent;
@@ -132,7 +170,6 @@ export function addTailBones(source: Object3D, count = 4): RigEditResult {
   let reboundVertices = 0;
   for (const skin of skins) {
     const positions = skin.geometry.getAttribute('position');
-    const weights = skin.geometry.getAttribute('skinWeight');
     const vertex = new Vector3();
     for (let index = 0; index < positions.count; index += 1) {
       vertex.fromBufferAttribute(positions, index).applyMatrix4(skin.matrixWorld);
@@ -152,8 +189,8 @@ export function addTailBones(source: Object3D, count = 4): RigEditResult {
       }
       if (nearestDistance > 0.65) continue;
       const target = skin.skeleton.bones.indexOf(nearest);
-      if (target >= 0 && weights.getW(index) < 0.89) {
-        transferWeight(skin, index, target, 0.65);
+      const donor = parent instanceof Bone ? skin.skeleton.bones.indexOf(parent) : -1;
+      if (target >= 0 && donor >= 0 && transferWeight(skin, index, target, 0.65, donor)) {
         reboundVertices += 1;
       }
     }
@@ -207,6 +244,7 @@ export function addIndividualFingers(source: Object3D): RigEditResult {
     for (let index = 0; index < positions.count; index += 1) {
       vertex.fromBufferAttribute(positions, index).applyMatrix4(skin.matrixWorld);
       let nearest: Bone | undefined;
+      let nearestParent = -1;
       let nearestDistance = Infinity;
       for (const parent of parents) {
         const parentIndex = skin.skeleton.bones.indexOf(parent);
@@ -224,14 +262,14 @@ export function addIndividualFingers(source: Object3D): RigEditResult {
           const distance = vertex.distanceTo(addition.getWorldPosition(new Vector3()));
           if (distance < nearestDistance) {
             nearest = addition;
+            nearestParent = parentIndex;
             nearestDistance = distance;
           }
         }
       }
       if (!nearest) continue;
       const target = skin.skeleton.bones.indexOf(nearest);
-      if (target >= 0) {
-        transferWeight(skin, index, target, 0.7);
+      if (target >= 0 && nearestParent >= 0 && transferWeight(skin, index, target, 0.7, nearestParent)) {
         reboundVertices += 1;
       }
     }
@@ -274,6 +312,68 @@ export function createTemplateRig(template: 'human' | 'quadruped' | 'fantasy'): 
   return root;
 }
 
+export function prepareRigImport(current: Object3D | null, imported: Object3D): Object3D {
+  assertAcceptableRig(imported);
+  if (!current) return imported;
+  let currentBones = 0;
+  let currentMeshes = 0;
+  let importedMeshes = 0;
+  let importedSkinnedMeshes = 0;
+  current.traverse((object) => {
+    if (object instanceof Bone) currentBones += 1;
+    if ((object as Mesh).isMesh) currentMeshes += 1;
+  });
+  imported.traverse((object) => {
+    if ((object as Mesh).isMesh) importedMeshes += 1;
+    if ((object as SkinnedMesh).isSkinnedMesh) importedSkinnedMeshes += 1;
+  });
+  return currentBones > 0 && currentMeshes === 0 && importedMeshes > 0 && importedSkinnedMeshes === 0
+    ? appendMeshesToArmature(current, imported)
+    : imported;
+}
+
+export function appendMeshesToArmature(armature: Object3D, imported: Object3D): Object3D {
+  const armatureClone = cloneRigSource(armature);
+  const importedClone = cloneRigSource(imported);
+  const bones: Bone[] = [];
+  armatureClone.traverse((object) => {
+    if (object instanceof Bone) bones.push(object);
+  });
+  let meshCount = 0;
+  importedClone.traverse((object) => {
+    if ((object as Mesh).isMesh) meshCount += 1;
+  });
+  if (bones.length === 0) throw new Error('The current template has no bones.');
+  if (meshCount === 0) throw new Error('The imported file has no meshes to append.');
+
+  const combined = new Group();
+  combined.name = 'rigging_workspace';
+  combined.add(armatureClone, importedClone);
+  combined.updateMatrixWorld(true);
+  const armatureBounds = new Box3();
+  for (const joint of bones) armatureBounds.expandByPoint(joint.getWorldPosition(new Vector3()));
+  const meshBounds = new Box3().setFromObject(importedClone, true);
+  if (armatureBounds.isEmpty() || meshBounds.isEmpty()) {
+    throw new Error('Measured armature and mesh bounds are required for fitting.');
+  }
+  const armatureSize = armatureBounds.getSize(new Vector3());
+  const meshSize = meshBounds.getSize(new Vector3());
+  const scale = meshSize.y > 1e-6 && armatureSize.y > 1e-6
+    ? meshSize.y / armatureSize.y
+    : Math.max(meshSize.x, meshSize.y, meshSize.z) / Math.max(armatureSize.x, armatureSize.y, armatureSize.z, 1e-6);
+  const armatureCenter = armatureBounds.getCenter(new Vector3());
+  const meshCenter = meshBounds.getCenter(new Vector3());
+  armatureClone.scale.multiplyScalar(scale);
+  armatureClone.position.set(
+    meshCenter.x - armatureCenter.x * scale,
+    meshBounds.min.y - armatureBounds.min.y * scale,
+    meshCenter.z - armatureCenter.z * scale,
+  );
+  combined.animations = [...armatureClone.animations, ...importedClone.animations];
+  combined.updateMatrixWorld(true);
+  return combined;
+}
+
 function nearestBoneWeights(root: Object3D, bones: Bone[], vertex: Vector3) {
   root.updateMatrixWorld(true);
   const distances = bones.map((candidate, index) => {
@@ -298,9 +398,18 @@ export function autoBindMeshes(source: Object3D): RigEditResult {
     if (object instanceof Bone) bones.push(object);
     if (object instanceof Mesh && !(object instanceof SkinnedMesh)) meshes.push(object);
   });
-  if (bones.length === 0) throw new Error('Create or import a rig before auto-binding meshes.');
+  if (bones.length === 0) {
+    return {
+      root,
+      addedBones: 0,
+      createdMeshes: 0,
+      reboundVertices: 0,
+      warnings: ['Create or import a rig with bones before auto-binding meshes; the rig was not changed.'],
+    };
+  }
   root.updateMatrixWorld(true);
   let reboundVertices = 0;
+  let createdMeshes = 0;
   for (const mesh of meshes) {
     const geometry = mesh.geometry.clone();
     const positions = geometry.getAttribute('position');
@@ -323,18 +432,30 @@ export function autoBindMeshes(source: Object3D): RigEditResult {
     skinned.position.copy(mesh.position);
     skinned.quaternion.copy(mesh.quaternion);
     skinned.scale.copy(mesh.scale);
+    skinned.visible = mesh.visible;
+    skinned.frustumCulled = mesh.frustumCulled;
+    skinned.renderOrder = mesh.renderOrder;
+    skinned.layers.mask = mesh.layers.mask;
+    skinned.matrixAutoUpdate = mesh.matrixAutoUpdate;
+    skinned.matrixWorldAutoUpdate = mesh.matrixWorldAutoUpdate;
     skinned.castShadow = mesh.castShadow;
     skinned.receiveShadow = mesh.receiveShadow;
+    skinned.userData = JSON.parse(JSON.stringify(mesh.userData));
+    for (const child of [...mesh.children]) skinned.add(child);
+    skinned.updateMorphTargets();
+    if (mesh.morphTargetInfluences) skinned.morphTargetInfluences = [...mesh.morphTargetInfluences];
+    if (mesh.morphTargetDictionary) skinned.morphTargetDictionary = { ...mesh.morphTargetDictionary };
     mesh.parent?.add(skinned);
     mesh.parent?.remove(mesh);
     root.updateMatrixWorld(true);
     skinned.bind(new Skeleton(bones), skinned.matrixWorld);
     reboundVertices += positions.count;
+    createdMeshes += 1;
   }
   return {
     root,
     addedBones: 0,
-    createdMeshes: reboundVertices > 0 ? meshes.length : 0,
+    createdMeshes,
     reboundVertices,
     warnings: meshes.length > 0
       ? ['Nearest-bone initial weights require visual refinement; existing skin weights were preserved.']

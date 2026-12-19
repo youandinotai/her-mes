@@ -11,8 +11,10 @@ import type { RigAudit, RigRole, RigSource } from './types';
 const MAX_LOCAL_RIG_BYTES = 100 * 1024 * 1024;
 
 const ROLE_PATTERNS: Array<[RigRole, RegExp]> = [
-  ['fingersLeft', /^(fingers?|hand)[_. -]?(left|l)$|^left[_. -]?fingers?$/],
-  ['fingersRight', /^(fingers?|hand)[_. -]?(right|r)$|^right[_. -]?fingers?$/],
+  ['handLeft', /^hand[_. -]?(left|l)$|^left[_. -]?hand$/],
+  ['handRight', /^hand[_. -]?(right|r)$|^right[_. -]?hand$/],
+  ['fingersLeft', /^fingers?[_. -]?(left|l)$|^left[_. -]?fingers?$/],
+  ['fingersRight', /^fingers?[_. -]?(right|r)$|^right[_. -]?fingers?$/],
   ['upperArmLeft', /^(upper|upperarm|arm|upper_arm)[_. -]?(left|l)$|^left[_. -]?(upperarm|arm)$/],
   ['upperArmRight', /^(upper|upperarm|arm|upper_arm)[_. -]?(right|r)$|^right[_. -]?(upperarm|arm)$/],
   ['lowerArmLeft', /^(lower|lowerarm|forearm|fore_arm)[_. -]?(left|l)$|^left[_. -]?(lowerarm|forearm)$/],
@@ -89,6 +91,16 @@ export function validateRig(root: Object3D): string[] {
   return [...new Set(errors)];
 }
 
+export function assertAcceptableRig(root: Object3D): void {
+  let meaningfulContent = false;
+  root.traverse((object) => {
+    if ((object as Bone).isBone || (object as SkinnedMesh).isMesh) meaningfulContent = true;
+  });
+  if (!meaningfulContent) throw new Error('The local file is empty; it contains no mesh or bones to rig.');
+  const errors = validateRig(root);
+  if (errors.length > 0) throw new Error(`Rig validation failed: ${errors.join(' ')}`);
+}
+
 export function inspectRig(root: Object3D): RigAudit {
   let meshes = 0;
   let skinnedMeshes = 0;
@@ -162,6 +174,7 @@ export async function loadLocalRig(file: File): Promise<Object3D> {
   assertEmbeddedResources(document);
   const loader = new GLTFLoader();
   const gltf = await loader.parseAsync(extension === 'glb' ? bytes : JSON.stringify(document), '');
+  assertAcceptableRig(gltf.scene);
   gltf.scene.animations = gltf.animations;
   (gltf.scene as Object3D & { rigSource?: RigSource }).rigSource = {
     name: file.name,

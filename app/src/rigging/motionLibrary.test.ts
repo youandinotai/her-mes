@@ -1,9 +1,10 @@
 // @ts-nocheck -- Node runs this pure Three.js helper test directly; the browser tsconfig has no Node types.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AnimationMixer, Bone } from 'three';
+import { AnimationMixer, Bone, Group } from 'three';
 
 import { createMotionClip, MOTION_PRESETS } from './motionLibrary.ts';
+import * as motionLibrary from './motionLibrary.ts';
 import { createTemplateRig } from './rigOperations.ts';
 
 function suppliedRigAliases() {
@@ -23,7 +24,10 @@ function suppliedRigAliases() {
 test('motion catalog contains exactly 256 distinct real preset definitions', () => {
   assert.equal(MOTION_PRESETS.length, 256);
   assert.equal(new Set(MOTION_PRESETS.map((preset) => preset.id)).size, 256);
-  assert.equal(new Set(MOTION_PRESETS.map((preset) => preset.family)).size, 16);
+  assert.deepEqual([...new Set(MOTION_PRESETS.map((preset) => preset.family))].sort(), [
+    'bow', 'dance', 'decline', 'fly', 'idle', 'jump', 'listen', 'quadrupedGait',
+    'reach', 'run', 'shrug', 'sneak', 'tailWag', 'turn', 'walk', 'wave',
+  ].sort());
   for (const preset of MOTION_PRESETS) {
     assert.ok(preset.duration > 0);
     assert.ok(preset.label.length > preset.family.length);
@@ -51,6 +55,38 @@ test('supplied rig aliases support wave but honestly reject missing leg anatomy'
   assert.equal(walkResult.clip, null);
   assert.ok(walkResult.missing.includes('upperLegLeft'));
   assert.ok(walkResult.missing.includes('lowerLegRight'));
+});
+
+test('partial rigs compile available tracks and report missing roles separately', () => {
+  const root = suppliedRigAliases();
+  root.getObjectByName('fingers_right')?.removeFromParent();
+  const preset = MOTION_PRESETS.find((candidate) => candidate.family === 'wave');
+  const result = createMotionClip(root, preset);
+  assert.ok(result.clip);
+  assert.ok(result.clip.tracks.some((track) => track.name.includes('arm_right')));
+  assert.deepEqual(result.missing, ['fingersRight']);
+});
+
+test('compatibility counts measure playable presets rather than search results', () => {
+  const partial = suppliedRigAliases();
+  const compatible = motionLibrary.countCompatibleMotions(partial);
+  assert.ok(compatible > 0);
+  assert.ok(compatible < MOTION_PRESETS.length);
+  assert.equal(motionLibrary.countCompatibleMotions(createTemplateRig('fantasy')), 256);
+  assert.equal(motionLibrary.countCompatibleMotions(new Bone()), 0);
+});
+
+test('a role with multiple bones animates every articulated segment', () => {
+  const root = new Group();
+  const tailRoot = new Bone();
+  tailRoot.name = 'tail_1';
+  const tailTip = new Bone();
+  tailTip.name = 'tail_2';
+  tailRoot.add(tailTip);
+  root.add(tailRoot);
+  const preset = MOTION_PRESETS.find((candidate) => candidate.id === 'tailWag-1-0.85');
+  const compiled = createMotionClip(root, preset);
+  assert.deepEqual(compiled.clip.tracks.map((track) => track.name).sort(), ['tail_1.quaternion', 'tail_2.quaternion']);
 });
 
 test('generated quaternion tracks deform the actual target bone', () => {

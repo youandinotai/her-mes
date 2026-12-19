@@ -44,6 +44,46 @@ variable and restart the owned Express process to restore the checked-in LOD1.
 This is a local preview override, not proof of aesthetic improvement, full
 deployment, phone access, or reboot recovery.
 
+### Rig Studio, motion, and scenery
+
+Rig Studio edits the avatar in the existing live scene. Local GLB and
+self-contained glTF imports are limited to 100 MB; external buffer/image resources
+are rejected, and no file is uploaded. The audit reports real bones, skinned
+meshes, weighted vertices, embedded clips, and canonical anatomy roles. Ordinary
+imports establish the baseline used by **Reset**. While an armature-only template
+is active, a wholly unskinned mesh import is fitted and appended without replacing
+that template baseline; an already-rigged import replaces the template instead.
+Empty or invalid imports leave both the current rig and its baseline unchanged.
+
+- **Rig. Refine.** Create human (48 bones), quadruped (23), or fantasy (57)
+  armatures; add bounded tail chains or individual three-joint finger chains;
+  inspect skeletons; and auto-bind only unskinned meshes. Existing skin weights
+  are preserved. Prompt commands are deterministic and fully local—no hosted
+  model interprets them. Initial transferred weights require artistic refinement,
+  and adding tail bones does not invent tail geometry.
+- **Animate.** Choose an embedded clip or any of 256 procedural presets (16 motion
+  families × 4 tempos × 4 amplitudes), then play/pause, change speed, loop, and
+  seek. The grouped menu reports how many presets fit the current rig. Generated
+  tracks move every available bone with a matching role and disclose partial
+  motion and missing anatomy. Non-looping clips can be explicitly replayed after
+  completion, including from the exact end of the timeline. Export writes a
+  self-contained GLB with the edited rig and only the selected clip. These presets
+  are not motion capture or production-quality arbitrary-character animation.
+- **Scenery.** Control room, Night observatory, Forest clearing, and Desert ruins
+  change real background, fog, floor, lighting, and procedural set dressing. Grid
+  and auto-orbit settings persist separately per world. Reduced motion starts
+  playback paused and disables automatic orbit; changing the preference live
+  pauses playback without later auto-resuming it. Explicit Play remains available.
+  Scenery is procedural, not a photorealistic finished world.
+- **Presentation.** Active UI uses textual agent status and mature studio copy,
+  not cartoon HER/Hermes pets or mascot sprites. Archived pet modules and existing
+  `hm_pet` storage are retained but unreachable and unused by the active app.
+
+The supplied animated model starts with seven deform joints, no articulated leg
+chain, and grouped rather than individual fingers. Templates are armatures, not
+finished realistic characters. Functional import/export and deformation tests do
+not establish subjective visual improvement; that remains the owner's judgment.
+
 ## Prompt
 
 `HERMES_PROMPT.md` is the full system prompt for any model. Paste it into an
@@ -270,20 +310,18 @@ python -c "import sys; from importlib.metadata import version; print('executable
 python -m pytest tests -q
 ```
 
-The identity check must report `mcp==2.3.0` and `pywin32==311`. On the current
-host, the pre-existing unrecognized listener on `127.0.0.1:3101` causes exactly
-one startup-environment test to fail. The verified complementary invocation
-excludes only that case; do not use this deselect to hide a product failure:
-
-```powershell
-python -m pytest tests -q --deselect tests/test_startup_scripts.py::StartupScriptTests::test_boot_defaults_and_process_environment_precedence
-```
+The identity check must report `mcp==2.3.0` and `pywin32==311`. Before the server
+and Python suites, stop only a verified owned Her-Me preview listening on
+`127.0.0.1:3101`; both suites cover default-port/startup behavior. Run them
+without exclusions, restore the preview afterward, and recheck `/api/health`.
+Never use a deselect to hide a product failure.
 
 Run the remaining verification from the repository root:
 
 ```powershell
 node --test app/server/*.test.mjs
-node --test app/src/worldCreation.test.ts app/src/narrationVoices.test.ts app/src/modalFocus.test.ts app/src/sceneAnimation.test.ts
+node --experimental-strip-types --test "app/src/**/*.test.ts"
+npm --prefix app run typecheck
 npm --prefix app run build
 .\scripts\verify-startup-recovery.ps1
 .\scripts\verify-private-deployment.ps1 -RedactionSelfTest

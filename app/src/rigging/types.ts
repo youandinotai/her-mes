@@ -8,6 +8,15 @@ export type RigRole =
   | 'upperLegRight' | 'lowerLegRight' | 'footRight'
   | 'tail' | 'wingLeft' | 'wingRight';
 
+export const RIG_ROLES = [
+  'root', 'pelvis', 'spine', 'chest', 'neck', 'head',
+  'upperArmLeft', 'lowerArmLeft', 'handLeft', 'fingersLeft',
+  'upperArmRight', 'lowerArmRight', 'handRight', 'fingersRight',
+  'upperLegLeft', 'lowerLegLeft', 'footLeft',
+  'upperLegRight', 'lowerLegRight', 'footRight',
+  'tail', 'wingLeft', 'wingRight',
+] satisfies RigRole[];
+
 export interface RigAudit {
   meshes: number;
   skinnedMeshes: number;
