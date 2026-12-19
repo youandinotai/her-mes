@@ -27,14 +27,14 @@ export function createAnimationController(
 ): SceneAnimationController {
   const mixer = new THREE.AnimationMixer(root);
   let action: THREE.AnimationAction | null = null;
-  let playing = true;
+  let playing = !reducedMotion;
   let speed = 1;
   let loop = true;
   let disposed = false;
 
   const applyPlaybackState = () => {
     if (!action) return;
-    action.paused = !playing || reducedMotion;
+    action.paused = !playing;
     action.timeScale = speed;
     action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
     action.clampWhenFinished = !loop;
@@ -79,7 +79,7 @@ export function createAnimationController(
     getState() {
       return {
         name: action?.getClip().name ?? null,
-        playing: playing && !reducedMotion,
+        playing,
         time: action?.time ?? 0,
         duration: action?.getClip().duration ?? 0,
         speed,
@@ -87,7 +87,7 @@ export function createAnimationController(
       };
     },
     update(delta) {
-      if (!disposed && playing && !reducedMotion) mixer.update(delta);
+      if (!disposed && playing) mixer.update(delta);
     },
     dispose() {
       if (disposed) return;

@@ -8,6 +8,7 @@ import { GameLab } from './components/GameLab';
 import { HerPanel } from './components/HerPanel';
 import { NodePanel } from './components/NodePanel';
 import { PetOverlay } from './components/PetOverlay';
+import { RigStudio } from './components/RigStudio';
 import { Scene3D } from './components/Scene3D';
 import { SettingsPanel } from './components/SettingsPanel';
 import type { SettingsView } from './components/SettingsPanel';
@@ -16,6 +17,8 @@ import { WorldCreator } from './components/WorldCreator';
 import { BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
 import { DEFAULT_PET, petById } from './pets';
 import type { PetConfig, PetMood } from './pets';
+import { MOTION_PRESETS } from './rigging/motionLibrary';
+import type { RigPlayback, RigSource } from './rigging/types';
 
 const EMPTY_ME: Me = {
   verified: false,
@@ -85,6 +88,11 @@ export default function App() {
   const [showNew, setShowNew] = useState(false);
   const [clock, setClock] = useState(stamp);
   const [settingsView, setSettingsView] = useState<SettingsView>('harness');
+  const [rigSource, setRigSource] = useState<RigSource | null>(null);
+  const [baselineRigSource, setBaselineRigSource] = useState<RigSource | null>(null);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [rigPlayback, setRigPlayback] = useState<RigPlayback>({ animationName: '', presetId: null, playing: !window.matchMedia('(prefers-reduced-motion: reduce)').matches, speed: 1, loop: true });
+  const [seekRequest, setSeekRequest] = useState({ time: 0, revision: 0 });
   const [initialPet] = useState(loadPetState);
   const [pet, setPet] = useState<PetConfig>(initialPet.config);
   const [petMood, setPetMood] = useState<PetMood>('idle');
@@ -92,6 +100,29 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
 
   const notify = useCallback((message: string) => setNotice(message), []);
+
+  const applyRigSource = useCallback((next: RigSource, baseline = false) => {
+    setRigSource(next);
+    if (baseline) setBaselineRigSource(next);
+  }, []);
+
+  const loadDefaultRig = useCallback((next: RigSource) => {
+    setRigSource((current) => current ?? next);
+    setBaselineRigSource((current) => current ?? next);
+    setRigPlayback((current) => current.animationName || current.presetId
+      ? current
+      : { ...current, animationName: next.clips[0]?.name ?? '' });
+  }, []);
+
+  const resetRig = useCallback(() => {
+    if (!baselineRigSource) return;
+    setRigSource(baselineRigSource);
+    setRigPlayback({ animationName: baselineRigSource.clips[0]?.name ?? '', presetId: null, playing: true, speed: 1, loop: true });
+  }, [baselineRigSource]);
+
+  const seekRig = useCallback((time: number) => {
+    setSeekRequest((current) => ({ time, revision: current.revision + 1 }));
+  }, []);
 
   const handleError = useCallback((error: unknown) => {
     if (error instanceof ApiError) {
@@ -365,6 +396,7 @@ export default function App() {
     ? worldProvider ? { ...worldProvider, model: bundle.world.model || '' } : null
     : providers.find((provider) => me.lane === 'nsfw' ? provider.activeAdult : provider.active) || null;
   const accent = '#FFD21E';
+  const activeRigPreset = MOTION_PRESETS.find((preset) => preset.id === rigPlayback.presetId) ?? null;
 
   return (
     <div className="shell" data-lane={me.lane}>
@@ -480,6 +512,7 @@ export default function App() {
           )}
 
           {bundle && tab === 'studio' && (
+            <div className="page-scroll studio-page">
             <div className="studio-grid">
               <AgentChat
                 worldTitle={bundle.world.title}
@@ -511,6 +544,12 @@ export default function App() {
                     accent={accent}
                     selectedId={selectedId}
                     onSelect={setSelectedId}
+                    rigSource={rigSource}
+                    onRigSource={loadDefaultRig}
+                    showSkeleton={showSkeleton}
+                    activePreset={activeRigPreset}
+                    playback={rigPlayback}
+                    seekRequest={seekRequest}
                   />
                   <div className="scene-chips">
                     <span className="chip on">
@@ -544,6 +583,17 @@ export default function App() {
                   </button>
                 </div>
               </section>
+            </div>
+            <RigStudio
+              source={rigSource}
+              onSource={applyRigSource}
+              onReset={resetRig}
+              showSkeleton={showSkeleton}
+              onShowSkeleton={setShowSkeleton}
+              playback={rigPlayback}
+              onPlayback={setRigPlayback}
+              onSeek={seekRig}
+            />
             </div>
           )}
 

@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { clone as cloneRig } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { createAnimationController, type SceneAnimationController } from '../sceneAnimation';
+import { createSceneCharacter } from '../sceneRig';
+import { createMotionClip } from '../rigging/motionLibrary';
+import type { MotionPreset, RigPlayback, RigSource } from '../rigging/types';
 import type { Character, SceneObject } from '../types';
 
 type Props = {
@@ -12,6 +14,12 @@ type Props = {
   accent: string;
   selectedId: string | null;
   onSelect?: (id: string | null) => void;
+  rigSource?: RigSource | null;
+  onRigSource?: (source: RigSource) => void;
+  showSkeleton?: boolean;
+  activePreset?: MotionPreset | null;
+  playback?: RigPlayback;
+  seekRequest?: { time: number; revision: number };
 };
 
 function geometryFor(shape: SceneObject['shape']): THREE.BufferGeometry {
@@ -41,7 +49,19 @@ function disposeTree(root: THREE.Object3D) {
   });
 }
 
-export function Scene3D({ objects, characters, accent, selectedId, onSelect }: Props) {
+export function Scene3D({
+  objects,
+  characters,
+  accent,
+  selectedId,
+  onSelect,
+  rigSource = null,
+  onRigSource,
+  showSkeleton = false,
+  activePreset = null,
+  playback,
+  seekRequest,
+}: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const worldGroup = useRef<THREE.Group | null>(null);
   const meshById = useRef(new Map<string, THREE.Mesh>());
@@ -49,16 +69,29 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
   const assetRef = useRef<THREE.Group | null>(null);
   const animationControllers = useRef(new Map<string, SceneAnimationController>());
   const reducedMotionRef = useRef(false);
-  const [characterAsset, setCharacterAsset] = useState<THREE.Group | null>(null);
-  const [characterClips, setCharacterClips] = useState<THREE.AnimationClip[]>([]);
-  const [animationName, setAnimationName] = useState('');
-  const [animationPlaying, setAnimationPlaying] = useState(true);
+  const [loadedSource, setLoadedSource] = useState<RigSource | null>(null);
+  const activeSource = rigSource ?? loadedSource;
+  const characterAsset = activeSource?.root ?? null;
+  const generatedMotion = useMemo(
+    () => characterAsset && activePreset ? createMotionClip(characterAsset, activePreset) : null,
+    [characterAsset, activePreset],
+  );
+  const characterClips = useMemo(
+    () => activePreset ? (generatedMotion?.clip ? [generatedMotion.clip] : []) : (activeSource?.clips ?? []),
+    [activeSource, activePreset, generatedMotion],
+  );
   const [reducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [internalAnimationName, setInternalAnimationName] = useState('');
+  const [internalAnimationPlaying, setInternalAnimationPlaying] = useState(!reducedMotion);
+  const animationName = playback ? (activePreset?.id ?? playback.animationName) : internalAnimationName;
+  const animationPlaying = playback?.playing ?? internalAnimationPlaying;
   const [sceneError, setSceneError] = useState<string | null>(null);
   const onSelectRef = useRef(onSelect);
+  const onRigSourceRef = useRef(onRigSource);
   const animationNameRef = useRef(animationName);
   const animationPlayingRef = useRef(animationPlaying);
   onSelectRef.current = onSelect;
+  onRigSourceRef.current = onRigSource;
   animationNameRef.current = animationName;
   animationPlayingRef.current = animationPlaying;
 
@@ -138,26 +171,30 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     worldGroup.current = group;
 
     let cancelled = false;
-    new GLTFLoader().load(
-      '/api/studio/mannequin/lod1',
-      (gltf) => {
-        if (cancelled) {
-          disposeTree(gltf.scene);
-          return;
-        }
-        assetRef.current = gltf.scene;
-        const clips = gltf.animations || [];
-        setCharacterAsset(gltf.scene);
-        setCharacterClips(clips);
-        setAnimationName((current) => clips.some((clip) => clip.name === current) ? current : clips[0]?.name || '');
-      },
-      undefined,
-      () => {
-        if (!cancelled) {
-          setSceneError('The local rigged avatar could not be loaded. World objects and studio controls remain available.');
-        }
-      },
-    );
+    if (!rigSource) {
+      new GLTFLoader().load(
+        '/api/studio/mannequin/lod1',
+        (gltf) => {
+          if (cancelled) {
+            disposeTree(gltf.scene);
+            return;
+          }
+          assetRef.current = gltf.scene;
+          const clips = gltf.animations || [];
+          gltf.scene.animations = clips;
+          const next = { name: 'Supplied animated GLB', root: gltf.scene, clips };
+          setLoadedSource(next);
+          onRigSourceRef.current?.(next);
+          setInternalAnimationName((current) => clips.some((clip) => clip.name === current) ? current : clips[0]?.name || '');
+        },
+        undefined,
+        () => {
+          if (!cancelled) {
+            setSceneError('The local rigged avatar could not be loaded. World objects and studio controls remain available.');
+          }
+        },
+      );
+    }
 
     const onContextLost = (event: Event) => {
       event.preventDefault();
@@ -292,11 +329,10 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
       characters.forEach((character, index) => {
         const angle = (index / total) * Math.PI * 2 - Math.PI / 2;
         const radius = characters.length > 4 ? 4.1 : 3.3;
-        const figure = cloneRig(characterAsset) as THREE.Group;
+        const figure = createSceneCharacter(characterAsset, `Rigged character: ${character.name}`);
         const color = new THREE.Color(character.color);
         figure.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
         figure.rotation.y = -angle + Math.PI / 2;
-        figure.name = `Rigged character: ${character.name}`;
         figure.userData.objectId = character.id;
         figure.userData.character = true;
         figure.userData.baseY = 0;
@@ -341,17 +377,29 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
         figure.userData.selectionRing = base;
 
         group.add(figure);
+        if (showSkeleton) {
+          const helper = new THREE.SkeletonHelper(figure);
+          helper.name = `Skeleton: ${character.name}`;
+          group.add(helper);
+        }
         characterById.current.set(character.id, figure);
       });
     }
-  }, [objects, characters, characterAsset, characterClips]);
+  }, [objects, characters, characterAsset, characterClips, showSkeleton]);
 
   useEffect(() => {
     animationControllers.current.forEach((controller) => {
       controller.select(animationName || characterClips[0]?.name || '');
       controller.setPlaying(animationPlaying);
+      controller.setSpeed(playback?.speed ?? 1);
+      controller.setLoop(playback?.loop ?? true);
     });
-  }, [animationName, animationPlaying, characterClips, characterAsset]);
+  }, [animationName, animationPlaying, characterClips, characterAsset, playback?.speed, playback?.loop]);
+
+  useEffect(() => {
+    if (!seekRequest) return;
+    animationControllers.current.forEach((controller) => controller.seek(seekRequest.time));
+  }, [seekRequest]);
 
   useEffect(() => {
     meshById.current.forEach((mesh, id) => {
@@ -378,20 +426,23 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     });
   }, [selectedId, objects, characters, characterAsset]);
 
-  const status = sceneError || (!characterAsset && characters.length > 0 ? 'Loading local rigged avatars…' : null);
+  const motionError = activePreset && generatedMotion && !generatedMotion.clip
+    ? `Motion unavailable. Missing anatomy: ${generatedMotion.missing.join(', ')}.`
+    : null;
+  const status = sceneError || motionError || (!characterAsset && characters.length > 0 ? 'Loading local rigged avatars…' : null);
   return (
     <div className="scene-host" ref={hostRef}>
       {status && <p className="canvas-fallback scene-status" role="status">{status}</p>}
-      {characterClips.length > 0 && (
+      {!playback && characterClips.length > 0 && (
         <div className="scene-animation-controls">
           <label>
             <span>Motion</span>
-            <select aria-label="Avatar motion" value={animationName || characterClips[0].name} onChange={(event) => setAnimationName(event.target.value)}>
+            <select aria-label="Avatar motion" value={animationName || characterClips[0].name} onChange={(event) => setInternalAnimationName(event.target.value)}>
               {characterClips.map((clip) => <option key={clip.name} value={clip.name}>{clip.name}</option>)}
             </select>
           </label>
-          <button type="button" disabled={reducedMotion} aria-pressed={animationPlaying && !reducedMotion} onClick={() => setAnimationPlaying((playing) => !playing)}>
-            {reducedMotion ? 'Reduced motion' : animationPlaying ? 'Pause motion' : 'Play motion'}
+          <button type="button" aria-pressed={animationPlaying} onClick={() => setInternalAnimationPlaying((playing) => !playing)}>
+            {animationPlaying ? 'Pause motion' : 'Play motion'}
           </button>
         </div>
       )}

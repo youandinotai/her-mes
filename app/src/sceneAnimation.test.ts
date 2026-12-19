@@ -43,7 +43,7 @@ test('switching animation stops the previous clip instead of blending both track
   controller.dispose();
 });
 
-test('pause and reduced-motion preferences keep the rig still', () => {
+test('pause keeps the rig still and reduced motion allows an explicit play action', () => {
   const paused = rigFixture();
   const pausedController = createAnimationController(paused.root, paused.clips, false);
   pausedController.select('wave');
@@ -55,9 +55,12 @@ test('pause and reduced-motion preferences keep the rig still', () => {
   const reduced = rigFixture();
   const reducedController = createAnimationController(reduced.root, reduced.clips, true);
   reducedController.select('wave');
-  reducedController.setPlaying(true);
   reducedController.update(0.5);
   assert.equal(reduced.root.position.x, 0);
+  assert.equal(reducedController.getState().playing, false);
+  reducedController.setPlaying(true);
+  reducedController.update(0.5);
+  assert.equal(reduced.root.position.x, 1);
   reducedController.dispose();
 });
 

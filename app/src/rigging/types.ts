@@ -41,6 +41,14 @@ export interface MotionPreset {
   duration: number;
 }
 
+export interface RigPlayback {
+  animationName: string;
+  presetId: string | null;
+  playing: boolean;
+  speed: number;
+  loop: boolean;
+}
+
 export interface RigCommandResult extends RigEditResult {
   message: string;
   audit: RigAudit;
