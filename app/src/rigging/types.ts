@@ -32,6 +32,15 @@ export interface RigEditResult {
   warnings: string[];
 }
 
+export interface MotionPreset {
+  id: string;
+  family: string;
+  label: string;
+  tempo: number;
+  amplitude: number;
+  duration: number;
+}
+
 export interface RigCommandResult extends RigEditResult {
   message: string;
   audit: RigAudit;

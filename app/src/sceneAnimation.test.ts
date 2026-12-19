@@ -60,3 +60,37 @@ test('pause and reduced-motion preferences keep the rig still', () => {
   assert.equal(reduced.root.position.x, 0);
   reducedController.dispose();
 });
+
+test('speed, seek, loop, and state controls operate on the selected real clip', () => {
+  const { root, clips } = rigFixture();
+  const controller = createAnimationController(root, clips, false);
+  controller.select('wave');
+  controller.setSpeed(2);
+  controller.setLoop(false);
+  controller.setPlaying(true);
+  controller.update(0.25);
+  assert.equal(controller.getState().time, 0.5);
+  assert.equal(root.position.x, 1);
+  controller.seek(1);
+  assert.equal(root.position.x, 2);
+  assert.equal(controller.getState().duration, 1);
+  assert.equal(controller.getState().speed, 2);
+  assert.equal(controller.getState().loop, false);
+  controller.update(0.5);
+  assert.equal(root.position.x, 2);
+  assert.equal(controller.getState().time, 1);
+  controller.dispose();
+});
+
+test('seeking a paused clip renders the requested frame without resuming playback', () => {
+  const { root, clips } = rigFixture();
+  const controller = createAnimationController(root, clips, false);
+  controller.select('wave');
+  controller.setPlaying(false);
+  controller.seek(0.5);
+  assert.equal(root.position.x, 1);
+  assert.equal(controller.getState().playing, false);
+  controller.update(0.25);
+  assert.equal(controller.getState().time, 0.5);
+  controller.dispose();
+});

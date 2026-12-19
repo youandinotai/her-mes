@@ -1,8 +1,21 @@
 import * as THREE from 'three';
 
+export type SceneAnimationState = {
+  name: string | null;
+  playing: boolean;
+  time: number;
+  duration: number;
+  speed: number;
+  loop: boolean;
+};
+
 export type SceneAnimationController = {
   select: (name: string) => void;
   setPlaying: (playing: boolean) => void;
+  setSpeed: (speed: number) => void;
+  setLoop: (loop: boolean) => void;
+  seek: (time: number) => void;
+  getState: () => SceneAnimationState;
   update: (delta: number) => void;
   dispose: () => void;
 };
@@ -15,10 +28,16 @@ export function createAnimationController(
   const mixer = new THREE.AnimationMixer(root);
   let action: THREE.AnimationAction | null = null;
   let playing = true;
+  let speed = 1;
+  let loop = true;
   let disposed = false;
 
   const applyPlaybackState = () => {
-    if (action) action.paused = !playing || reducedMotion;
+    if (!action) return;
+    action.paused = !playing || reducedMotion;
+    action.timeScale = speed;
+    action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+    action.clampWhenFinished = !loop;
   };
 
   return {
@@ -39,6 +58,33 @@ export function createAnimationController(
     setPlaying(value) {
       playing = value;
       applyPlaybackState();
+    },
+    setSpeed(value) {
+      speed = Number.isFinite(value) ? Math.max(0.1, Math.min(4, value)) : 1;
+      applyPlaybackState();
+    },
+    setLoop(value) {
+      loop = value;
+      applyPlaybackState();
+    },
+    seek(time) {
+      if (disposed || !action) return;
+      const duration = action.getClip().duration;
+      action.reset();
+      action.time = Math.max(0, Math.min(duration, Number.isFinite(time) ? time : 0));
+      action.play();
+      mixer.update(0);
+      applyPlaybackState();
+    },
+    getState() {
+      return {
+        name: action?.getClip().name ?? null,
+        playing: playing && !reducedMotion,
+        time: action?.time ?? 0,
+        duration: action?.getClip().duration ?? 0,
+        speed,
+        loop,
+      };
     },
     update(delta) {
       if (!disposed && playing && !reducedMotion) mixer.update(delta);
