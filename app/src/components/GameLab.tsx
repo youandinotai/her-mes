@@ -96,7 +96,7 @@ export function GameLab({ bundle, lane, accent, selectedId, onSelect, onBundle, 
       onSelect(result.item.id);
       setObjectDraft({ ...objectDraft, name: '', note: '' });
       setShowObject(false);
-      notify('Blockout object added.');
+      notify('Scene object added.');
     } catch (error) {
       fail(error);
     } finally {
@@ -156,7 +156,7 @@ export function GameLab({ bundle, lane, accent, selectedId, onSelect, onBundle, 
           <p className="eyebrow">Game lab · {lane === 'nsfw' ? 'Adult 21+' : 'Safe lane'}</p>
           <h1>Build the playable world</h1>
           <p className="world-logline">
-            Quests are playable beats. The blockout is live geometry. The design brief collects both into one
+            Quests are playable beats. The scene is live geometry. The design brief collects both into one
             document you can hand to an engine.
           </p>
         </div>
@@ -289,7 +289,7 @@ export function GameLab({ bundle, lane, accent, selectedId, onSelect, onBundle, 
         <section className="panel blockout-panel">
           <header className="panel-head">
             <div>
-              <p className="eyebrow">3D blockout</p>
+              <p className="eyebrow">3D scene</p>
               <h2>{bundle.objects.length} nodes</h2>
             </div>
             <div className="head-actions">

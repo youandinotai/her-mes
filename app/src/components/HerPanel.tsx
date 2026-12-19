@@ -891,7 +891,7 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
             })}
           </div>
 
-          <p className="pet-fine">
+          <p className="studio-fine">
             Stories are presets, not a new world generator. Adult stories keep the 21+ character rule and the
             server text guard. Payment is not connected in this build.
           </p>

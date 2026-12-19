@@ -4,17 +4,13 @@ import { api, ApiError } from '../api';
 import type { Lane, Me, Provider } from '../types';
 import { CheckIcon, LockIcon, PlusIcon, RefreshIcon, SparkIcon, TrashIcon, XIcon } from './Icons';
 import { SafetySettings } from './SafetySettings';
-import { PetPanel } from './PetPanel';
-import type { PetConfig } from '../pets';
 import { providerRouteLabel } from '../worldCreation';
 
-export type SettingsView = 'harness' | 'pet';
+export type SettingsView = 'harness';
 
 type Props = {
   me: Me;
   providers: Provider[];
-  pet: PetConfig;
-  onPet: (next: PetConfig) => void;
   view: SettingsView;
   onView: (view: SettingsView) => void;
   onRefresh: () => Promise<void>;
@@ -117,7 +113,7 @@ function ProviderCapabilityFields({ draft, onChange, idPrefix }: { draft: Draft;
   );
 }
 
-export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefresh, onLane, onLogout, notify }: Props) {
+export function SettingsPanel({ me, providers, view, onView, onRefresh, onLane, onLogout, notify }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [showNew, setShowNew] = useState(false);
@@ -221,12 +217,10 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
     <div className="page-scroll">
       <section className="panel game-head">
         <div>
-          <p className="eyebrow">Settings · {view === 'pet' ? 'pet' : 'harness'}</p>
-          <h1>{view === 'pet' ? 'The pet that moves' : 'Any model, one studio'}</h1>
+          <p className="eyebrow">Settings · harness</p>
+          <h1>Any model, one studio</h1>
           <p className="world-logline">
-            {view === 'pet'
-              ? 'A floating mascot with room mode, agent reactions and a cheaper path for chat lip sync. Personal single-admin studio; every pet is available to the owner.'
-              : 'Personal single-admin, pre-commercial studio with no paywall. Configure SFW and adult-lane providers here. Adult chat, judging, and image generation require explicitly local loopback services; missing services fail closed. Keys stay on this server and never reach the browser.'}
+            Personal single-admin, pre-commercial studio with no paywall. Configure SFW and adult-lane providers here. Adult chat, judging, and image generation require explicitly local loopback services; missing services fail closed. Keys stay on this server and never reach the browser.
           </p>
         </div>
         {view === 'harness' && (
@@ -250,15 +244,6 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
           onClick={() => onView('harness')}
         >
           Harness
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={view === 'pet'}
-          className={view === 'pet' ? 'on' : ''}
-          onClick={() => onView('pet')}
-        >
-          Pet <span>{me.admin ? 'owner unlocked' : 'owner only'}</span>
         </button>
       </div>
 
@@ -534,7 +519,7 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
               <li><code>create_lore_entry</code><span>places, factions, items, events</span></li>
               <li><code>create_character</code><span>cast with enforced ages</span></li>
               <li><code>create_quest</code><span>acts, objectives, steps</span></li>
-              <li><code>create_scene_object</code><span>live 3D blockout nodes</span></li>
+              <li><code>create_scene_object</code><span>live 3D scene nodes</span></li>
               <li><code>update_scene_object</code><span>colour, scale, position</span></li>
               <li><code>search_world</code><span>read the current world</span></li>
               <li><code>update_world</code><span>title, genre, logline</span></li>
@@ -549,7 +534,6 @@ export function SettingsPanel({ me, providers, pet, onPet, view, onView, onRefre
       </div>
       )}
 
-      {view === 'pet' && <PetPanel me={me} pet={pet} onPet={onPet} />}
     </div>
   );
 }
