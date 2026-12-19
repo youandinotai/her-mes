@@ -56,6 +56,7 @@ const APP_ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.HM_DATA_DIR || path.join(APP_ROOT, 'data');
 const HER_IMAGE_DIR = process.env.HM_HER_IMAGE_DIR || path.join(DATA_DIR, 'her-images');
 const MANNEQUIN_DIR = path.resolve(APP_ROOT, '..', 'studio_node', 'vendor', 'antigravity', 'mannequin');
+const MANNEQUIN_PREVIEW = process.env.HM_MANNEQUIN_PREVIEW ? path.resolve(process.env.HM_MANNEQUIN_PREVIEW) : '';
 const MANNEQUIN_FILES = new Map([
   ['lod0', 'mannequin-lod0.glb'],
   ['lod1', 'mannequin-lod1.glb'],
@@ -1234,6 +1235,10 @@ app.post('/api/images/generate', adultOnly, async (req, res) => {
   }
 });
 
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, node: 'her-mes' });
+});
+
 app.get('/api/status', (req, res) => {
   const db = getDb();
   const provider = db.providers.find((p) => p.id === db.activeProviderId);
@@ -1250,7 +1255,9 @@ app.get('/api/status', (req, res) => {
 app.get('/api/studio/mannequin/:lod', adultOnly, (req, res) => {
   const filename = MANNEQUIN_FILES.get(req.params.lod);
   if (!filename) return fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
-  const file = path.join(MANNEQUIN_DIR, filename);
+  const file = req.params.lod === 'lod1' && MANNEQUIN_PREVIEW
+    ? MANNEQUIN_PREVIEW
+    : path.join(MANNEQUIN_DIR, filename);
   if (!fs.existsSync(file)) return fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.type('model/gltf-binary');

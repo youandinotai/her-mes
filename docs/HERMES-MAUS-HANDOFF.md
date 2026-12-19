@@ -1,11 +1,34 @@
 # Hermes / Maus deployment handoff
 
-Updated: 2026-12-17. Repository: `youandinotai/her-mes`.
+Updated: 2026-12-19. Repository: `youandinotai/her-mes`.
 
-Implementation baseline published to `main`:
+Earlier implementation baseline published to `main`:
 `bc49b97d5708a8e656d864abf9c61068f6e0d3d7`.
-This handoff is a documentation-only follow-up. The feature branch, worktree,
-history, and retained artifacts must remain preserved.
+The feature branch, worktree, history, and retained artifacts must remain
+preserved.
+
+## Animated GLB preview addendum — 2026-12-19
+
+The owner-supplied `agentic_0005_pack_glb_urdf_model_blonnde.glb` is deployed as
+a **local preview override**, not committed or substituted in the source asset
+directory. Its private runtime copy is under
+`%LOCALAPPDATA%\HerMeStudio\preview\`; `HM_MANNEQUIN_PREVIEW` selects it only for
+the adult-gated LOD1 route. The source and runtime copies had matching SHA-256
+`ade1331b44cbb6e5b71e81f9851624f9cb8310e09b52ace41960facdfd2e5858`.
+
+The GLB contains one skin and five embedded clips: `decline`, `listen`, `reach`,
+`shrug`, and `wave`. The scene now uses a real Three.js `AnimationMixer`, exposes
+clip selection and Play/Pause, and honors reduced motion. Browser verification
+opened **The Lantern Reach**, listed all five clips, selected `wave`, received
+the exact 10,625,804-byte GLB with no console errors, and measured rendered
+pixel changes during playback. Pause/resume controls responded; camera orbit
+continues while avatar playback is paused, so whole-canvas differences do not
+isolate avatar pause.
+
+The agent could not consume screenshot image input and therefore has **not**
+judged geometry, materials, deformation, scale, or aesthetic improvement. The
+owner must inspect the live Browser canvas. This local preview does not satisfy
+the full tailnet/phone/scheduled-task/reboot definition of done below.
 
 ## Mission for the next agent
 
@@ -70,8 +93,8 @@ Confirm current configuration instead of assuming these records remain valid.
 | Ollama `127.0.0.1:11434/api/tags` | HTTP 200 | Local service responded; not reboot evidence |
 | OmniRoute `127.0.0.1:20128/api/health` | HTTP 200 | Local service responded; remote MCP remains off |
 | Compute `127.0.0.1:4311/health` | HTTP 200 | Local service responded |
-| Her-Me `127.0.0.1:3101/api/health` | HTTP 404 | Her-Me was not verified live |
-| Port 3101 owner | `node.exe server/index.mjs`, unrecognized | Left untouched; `/` returned HTTP 200 |
+| Her-Me `127.0.0.1:3101/api/health` | HTTP 200 with `node="her-mes"` | Recognized local preview; not reboot evidence |
+| Port 3101 owner | `node.exe server/index.mjs`, started for this preview | Owned local process; left running for owner inspection |
 | `HerMe-Studio-Boot` | `NotFound` | Boot recovery is not installed/proven |
 | `HerMe-Studio-Logon` | `NotFound` | Logon recovery is not installed/proven |
 | Tailscale Serve | `No serve config` | Intended tailnet URLs are not live |

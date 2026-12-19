@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneRig } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { createAnimationController, type SceneAnimationController } from '../sceneAnimation';
 import type { Character, SceneObject } from '../types';
 
 type Props = {
@@ -46,16 +47,26 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
   const meshById = useRef(new Map<string, THREE.Mesh>());
   const characterById = useRef(new Map<string, THREE.Group>());
   const assetRef = useRef<THREE.Group | null>(null);
+  const animationControllers = useRef(new Map<string, SceneAnimationController>());
+  const reducedMotionRef = useRef(false);
   const [characterAsset, setCharacterAsset] = useState<THREE.Group | null>(null);
+  const [characterClips, setCharacterClips] = useState<THREE.AnimationClip[]>([]);
+  const [animationName, setAnimationName] = useState('');
+  const [animationPlaying, setAnimationPlaying] = useState(true);
+  const [reducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [sceneError, setSceneError] = useState<string | null>(null);
   const onSelectRef = useRef(onSelect);
+  const animationNameRef = useRef(animationName);
+  const animationPlayingRef = useRef(animationPlaying);
   onSelectRef.current = onSelect;
+  animationNameRef.current = animationName;
+  animationPlayingRef.current = animationPlaying;
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
 
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    reducedMotionRef.current = reducedMotion;
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
@@ -82,7 +93,7 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     controls.minDistance = 4;
     controls.maxDistance = 24;
     controls.maxPolarAngle = Math.PI * 0.485;
-    controls.autoRotate = !reduceMotion;
+    controls.autoRotate = !reducedMotion;
     controls.autoRotateSpeed = 0.45;
     controls.update();
 
@@ -135,7 +146,10 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
           return;
         }
         assetRef.current = gltf.scene;
+        const clips = gltf.animations || [];
         setCharacterAsset(gltf.scene);
+        setCharacterClips(clips);
+        setAnimationName((current) => clips.some((clip) => clip.name === current) ? current : clips[0]?.name || '');
       },
       undefined,
       () => {
@@ -155,13 +169,15 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     let frame = 0;
     const animate = () => {
       frame = requestAnimationFrame(animate);
-      const t = clock.getElapsedTime();
-      if (!reduceMotion) {
+      const delta = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+      animationControllers.current.forEach((controller) => controller.update(delta));
+      if (!reducedMotion) {
         group.children.forEach((child, index) => {
           if (child.userData.bob) {
             child.position.y = child.userData.baseY + Math.sin(t * 0.9 + index * 1.7) * 0.035;
           }
-          if (child.userData.character) {
+          if (child.userData.character && !child.userData.animated) {
             child.rotation.y = child.userData.baseRotation + Math.sin(t * 0.45 + child.userData.phase) * 0.025;
           }
         });
@@ -225,6 +241,8 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
+      animationControllers.current.forEach((controller) => controller.dispose());
+      animationControllers.current.clear();
       disposeTree(scene);
       if (assetRef.current) disposeTree(assetRef.current);
       assetRef.current = null;
@@ -247,6 +265,8 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     }
     meshById.current.clear();
     characterById.current.clear();
+    animationControllers.current.forEach((controller) => controller.dispose());
+    animationControllers.current.clear();
 
     objects.forEach((object) => {
       const material = new THREE.MeshStandardMaterial({
@@ -282,7 +302,8 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
         figure.userData.baseY = 0;
         figure.userData.baseRotation = figure.rotation.y;
         figure.userData.phase = index * 1.7;
-        figure.userData.bob = true;
+        figure.userData.bob = characterClips.length === 0;
+        figure.userData.animated = characterClips.length > 0;
 
         figure.traverse((node) => {
           const mesh = node as THREE.Mesh;
@@ -292,7 +313,7 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
           const tinted = materials.map((material) => {
             const next = material.clone();
             const name = material.name.toLowerCase();
-            if (next instanceof THREE.MeshStandardMaterial && /coat|cyan|amber/.test(name)) {
+            if (characterClips.length === 0 && next instanceof THREE.MeshStandardMaterial && /coat|cyan|amber/.test(name)) {
               next.color.lerp(color, name.includes('dark') ? 0.45 : 0.7);
               next.emissive.copy(color);
               next.emissiveIntensity = 0.04;
@@ -301,6 +322,13 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
           });
           mesh.material = Array.isArray(mesh.material) ? tinted : tinted[0];
         });
+
+        if (characterClips.length > 0) {
+          const controller = createAnimationController(figure, characterClips, reducedMotionRef.current);
+          controller.select(animationNameRef.current || characterClips[0].name);
+          controller.setPlaying(animationPlayingRef.current);
+          animationControllers.current.set(character.id, controller);
+        }
 
         const base = new THREE.Mesh(
           new THREE.TorusGeometry(0.4, 0.014, 10, 48),
@@ -316,7 +344,14 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
         characterById.current.set(character.id, figure);
       });
     }
-  }, [objects, characters, characterAsset]);
+  }, [objects, characters, characterAsset, characterClips]);
+
+  useEffect(() => {
+    animationControllers.current.forEach((controller) => {
+      controller.select(animationName || characterClips[0]?.name || '');
+      controller.setPlaying(animationPlaying);
+    });
+  }, [animationName, animationPlaying, characterClips, characterAsset]);
 
   useEffect(() => {
     meshById.current.forEach((mesh, id) => {
@@ -347,6 +382,19 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
   return (
     <div className="scene-host" ref={hostRef}>
       {status && <p className="canvas-fallback scene-status" role="status">{status}</p>}
+      {characterClips.length > 0 && (
+        <div className="scene-animation-controls">
+          <label>
+            <span>Motion</span>
+            <select aria-label="Avatar motion" value={animationName || characterClips[0].name} onChange={(event) => setAnimationName(event.target.value)}>
+              {characterClips.map((clip) => <option key={clip.name} value={clip.name}>{clip.name}</option>)}
+            </select>
+          </label>
+          <button type="button" disabled={reducedMotion} aria-pressed={animationPlaying && !reducedMotion} onClick={() => setAnimationPlaying((playing) => !playing)}>
+            {reducedMotion ? 'Reduced motion' : animationPlaying ? 'Pause motion' : 'Play motion'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -1021,6 +1021,45 @@ button.chip {
   height: 100%;
 }
 
+.scene-animation-controls {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(8, 8, 11, 0.88);
+}
+
+.scene-animation-controls label {
+  display: grid;
+  gap: 4px;
+  color: var(--ink-mute);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.scene-animation-controls select,
+.scene-animation-controls button {
+  min-height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  text-transform: none;
+}
+
+.scene-animation-controls select { padding: 4px 24px 4px 8px; }
+.scene-animation-controls button { padding: 4px 10px; cursor: pointer; }
+.scene-animation-controls button:disabled { cursor: default; opacity: 0.65; }
+
 .canvas-fallback {
   padding: 24px;
   color: var(--ink-mute);

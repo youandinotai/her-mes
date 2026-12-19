@@ -25,6 +25,25 @@ pushed back there.
   `build_avatar_glb` and `preset: "mannequin"`.
 - `build_mannequin.py` rebuilds the fixture with Blender when the asset changes.
 
+### Owner-supplied animated GLB preview
+
+Set `HM_MANNEQUIN_PREVIEW` to an absolute local GLB path before starting the
+studio. The Express server then serves that file only at the adult-gated LOD1
+route; LOD0, LOD2, and every checked-in source asset remain unchanged. Keep the
+owner-supplied binary in private runtime storage, not in Git.
+
+```powershell
+$env:HM_MANNEQUIN_PREVIEW = 'C:\private\preview\animated-model.glb'
+.\scripts\studio-boot.ps1
+```
+
+When the GLB contains animation clips, the world scene exposes a **Motion**
+selector plus **Play/Pause**. Embedded clips drive the real Three.js rig;
+reduced-motion preference starts playback paused. Remove the environment
+variable and restart the owned Express process to restore the checked-in LOD1.
+This is a local preview override, not proof of aesthetic improvement, full
+deployment, phone access, or reboot recovery.
+
 ## Prompt
 
 `HERMES_PROMPT.md` is the full system prompt for any model. Paste it into an
@@ -264,7 +283,7 @@ Run the remaining verification from the repository root:
 
 ```powershell
 node --test app/server/*.test.mjs
-node --test app/src/worldCreation.test.ts app/src/narrationVoices.test.ts app/src/modalFocus.test.ts
+node --test app/src/worldCreation.test.ts app/src/narrationVoices.test.ts app/src/modalFocus.test.ts app/src/sceneAnimation.test.ts
 npm --prefix app run build
 .\scripts\verify-startup-recovery.ps1
 .\scripts\verify-private-deployment.ps1 -RedactionSelfTest

@@ -107,8 +107,8 @@ export function AgeGate({ onVerified }: { onVerified: (me: Me) => void }) {
           {busy ? 'Checking…' : 'Enter studio'}
         </button>
         <p className="gate-fine">
-          No account. This gate is a stated check, not identity verification. Adult content in this app is
-          text and blockout only; every character must be 21 or older.
+          No account. This gate is a stated check, not identity verification. Adult content stays in the
+          private adult lane; every character must be 21 or older.
         </p>
       </form>
     </div>

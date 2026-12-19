@@ -202,7 +202,7 @@ test.before(async () => {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
       const response = await fetch(`http://127.0.0.1:${appPort}/api/health`);
-      if (response.status === 401) break;
+      if (response.ok) break;
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 50));
     if (appProcess.exitCode !== null) throw new Error(`App exited: ${logs}`);

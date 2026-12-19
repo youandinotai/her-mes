@@ -93,6 +93,12 @@ after(async () => {
   if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
 });
 
+test('public health endpoint supports startup without opening the age gate', async () => {
+  const response = await fetch(`${base}/api/health`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, node: 'her-mes' });
+});
+
 test('provider and studio-settings mutations require an owner session', async () => {
   const provider = await request('/api/providers', {
     method: 'POST',
