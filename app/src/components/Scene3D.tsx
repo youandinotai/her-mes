@@ -6,12 +6,22 @@ import { createAnimationController, type SceneAnimationController } from '../sce
 import { createSceneCharacter } from '../sceneRig';
 import { createMotionClip } from '../rigging/motionLibrary';
 import type { MotionPreset, RigPlayback, RigSource } from '../rigging/types';
+import {
+  applyScenery,
+  loadScenerySettings,
+  saveScenerySettings,
+  shouldAutoOrbit,
+  type SceneryHandle,
+  type ScenerySettings,
+} from '../scenery';
+import { SceneryPanel } from './SceneryPanel';
 import type { Character, SceneObject } from '../types';
 
 type Props = {
   objects: SceneObject[];
   characters: Character[];
   accent: string;
+  worldId?: string;
   selectedId: string | null;
   onSelect?: (id: string | null) => void;
   rigSource?: RigSource | null;
@@ -53,6 +63,7 @@ export function Scene3D({
   objects,
   characters,
   accent,
+  worldId = 'preview',
   selectedId,
   onSelect,
   rigSource = null,
@@ -63,6 +74,9 @@ export function Scene3D({
   seekRequest,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const sceneryRef = useRef<SceneryHandle | null>(null);
   const worldGroup = useRef<THREE.Group | null>(null);
   const meshById = useRef(new Map<string, THREE.Mesh>());
   const characterById = useRef(new Map<string, THREE.Group>());
@@ -81,6 +95,8 @@ export function Scene3D({
     [activeSource, activePreset, generatedMotion],
   );
   const [reducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [sceneryState, setSceneryState] = useState(() => ({ worldId, settings: loadScenerySettings(worldId) }));
+  const scenerySettings = sceneryState.worldId === worldId ? sceneryState.settings : loadScenerySettings(worldId);
   const [internalAnimationName, setInternalAnimationName] = useState('');
   const [internalAnimationPlaying, setInternalAnimationPlaying] = useState(!reducedMotion);
   const animationName = playback ? (activePreset?.id ?? playback.animationName) : internalAnimationName;
@@ -118,6 +134,7 @@ export function Scene3D({
     renderer.toneMappingExposure = 1.08;
     renderer.domElement.setAttribute('aria-label', 'Live 3D scene preview');
     host.appendChild(renderer.domElement);
+    sceneRef.current = scene;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 1.1, 0);
@@ -126,37 +143,10 @@ export function Scene3D({
     controls.minDistance = 4;
     controls.maxDistance = 24;
     controls.maxPolarAngle = Math.PI * 0.485;
-    controls.autoRotate = !reducedMotion;
+    controls.autoRotate = false;
     controls.autoRotateSpeed = 0.45;
     controls.update();
-
-    scene.add(new THREE.HemisphereLight(0x9aa8bd, 0x08080a, 0.5));
-
-    const key = new THREE.DirectionalLight(0xffffff, 1.45);
-    key.position.set(5, 9, 6);
-    scene.add(key);
-
-    const rim = new THREE.PointLight(accent, 26, 26, 2);
-    rim.position.set(-6, 2.4, -5);
-    scene.add(rim);
-
-    const fill = new THREE.PointLight(0x5bb8c9, 12, 24, 2);
-    fill.position.set(6, 3.2, 6);
-    scene.add(fill);
-
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(9, 64),
-      new THREE.MeshStandardMaterial({ color: 0x0b0b0f, roughness: 0.82, metalness: 0.4 }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -0.02;
-    scene.add(floor);
-
-    const grid = new THREE.GridHelper(18, 18, 0x3a3a46, 0x1c1c24);
-    grid.position.y = 0.005;
-    (grid.material as THREE.Material).transparent = true;
-    (grid.material as THREE.Material).opacity = 0.55;
-    scene.add(grid);
+    controlsRef.current = controls;
 
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(4.3, 4.34, 96),
@@ -285,6 +275,9 @@ export function Scene3D({
       assetRef.current = null;
       renderer.dispose();
       renderer.domElement.remove();
+      sceneRef.current = null;
+      controlsRef.current = null;
+      sceneryRef.current = null;
       worldGroup.current = null;
       meshById.current.clear();
       characterById.current.clear();
@@ -292,6 +285,35 @@ export function Scene3D({
     // The scene is built once; data updates are applied by the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    setSceneryState((current) => current.worldId === worldId
+      ? current
+      : { worldId, settings: loadScenerySettings(worldId) });
+  }, [worldId]);
+
+  useEffect(() => {
+    if (sceneryState.worldId === worldId) saveScenerySettings(worldId, sceneryState.settings);
+  }, [worldId, sceneryState]);
+
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const handle = applyScenery(scene, scenerySettings);
+    sceneryRef.current = handle;
+    return () => {
+      handle.dispose();
+      if (sceneryRef.current === handle) sceneryRef.current = null;
+    };
+  }, [scenerySettings.preset]);
+
+  useEffect(() => {
+    sceneryRef.current?.setGridVisible(scenerySettings.grid);
+  }, [scenerySettings.grid, scenerySettings.preset]);
+
+  useEffect(() => {
+    if (controlsRef.current) controlsRef.current.autoRotate = shouldAutoOrbit(scenerySettings, reducedMotion);
+  }, [scenerySettings, reducedMotion]);
 
   useEffect(() => {
     const group = worldGroup.current;
@@ -432,6 +454,11 @@ export function Scene3D({
   const status = sceneError || motionError || (!characterAsset && characters.length > 0 ? 'Loading local rigged avatars…' : null);
   return (
     <div className="scene-host" ref={hostRef}>
+      <SceneryPanel
+        settings={scenerySettings}
+        reducedMotion={reducedMotion}
+        onChange={(settings: ScenerySettings) => setSceneryState({ worldId, settings })}
+      />
       {status && <p className="canvas-fallback scene-status" role="status">{status}</p>}
       {!playback && characterClips.length > 0 && (
         <div className="scene-animation-controls">

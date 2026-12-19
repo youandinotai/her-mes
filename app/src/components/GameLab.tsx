@@ -304,6 +304,7 @@ export function GameLab({ bundle, lane, accent, selectedId, onSelect, onBundle, 
               objects={bundle.objects}
               characters={bundle.characters}
               accent={accent}
+              worldId={bundle.world.id}
               selectedId={selectedId}
               onSelect={onSelect}
             />

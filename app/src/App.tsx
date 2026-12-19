@@ -542,6 +542,7 @@ export default function App() {
                     objects={bundle.objects}
                     characters={bundle.characters}
                     accent={accent}
+                    worldId={bundle.world.id}
                     selectedId={selectedId}
                     onSelect={setSelectedId}
                     rigSource={rigSource}
