@@ -291,6 +291,26 @@ test('auto-bind preserves a manually authored matrix when automatic updates are 
   assert.equal(bound.bindMatrix.elements[12], 5);
 });
 
+test('auto-bind preserves a manually authored world matrix when both automatic updates are disabled', () => {
+  const rig = createTemplateRig('human');
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new Float32BufferAttribute([0, 1.4, 0, 0.1, 1.5, 0, 0, 1.6, 0], 3));
+  const mesh = new Mesh(geometry, new MeshBasicMaterial());
+  mesh.name = 'manual_world_matrix_mesh';
+  mesh.matrixAutoUpdate = false;
+  mesh.matrixWorldAutoUpdate = false;
+  mesh.matrix.makeTranslation(5, 0, 0);
+  mesh.matrixWorld.makeTranslation(7, 2, -1);
+  rig.add(mesh);
+
+  const result = autoBindMeshes(rig);
+  const bound = result.root.getObjectByName('manual_world_matrix_mesh') as SkinnedMesh;
+  assert.equal(bound.matrixAutoUpdate, false);
+  assert.equal(bound.matrixWorldAutoUpdate, false);
+  assert.deepEqual(bound.matrixWorld.elements.slice(12, 15), [7, 2, -1]);
+  assert.deepEqual(bound.bindMatrix.elements.slice(12, 15), [7, 2, -1]);
+});
+
 test('auto-bind preserves mesh children, visibility, layers, morph state, and metadata', () => {
   const rig = createTemplateRig('human');
   const geometry = new BufferGeometry();

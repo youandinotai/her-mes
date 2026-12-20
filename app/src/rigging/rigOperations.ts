@@ -473,6 +473,7 @@ export function autoBindMeshes(source: Object3D): RigEditResult {
     skinned.renderOrder = mesh.renderOrder;
     skinned.layers.mask = mesh.layers.mask;
     skinned.matrix.copy(mesh.matrix);
+    skinned.matrixWorld.copy(mesh.matrixWorld);
     skinned.matrixAutoUpdate = mesh.matrixAutoUpdate;
     skinned.matrixWorldAutoUpdate = mesh.matrixWorldAutoUpdate;
     skinned.matrixWorldNeedsUpdate = mesh.matrixWorldNeedsUpdate;
