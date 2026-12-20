@@ -296,6 +296,7 @@ function freshDb() {
     assets: [],
     diary: { mode: 'always', skips: {}, skipLanes: {}, entries: [] },
     memory: { facts: [] },
+    locationMediaHistory: {},
   };
 }
 
@@ -455,6 +456,16 @@ function normalizeWorldRouting(db) {
 /** Keep the model list honest: two cloud models plus local Ollama. */
 function migrate(db) {
   let changed = false;
+  if (!db.locationMediaHistory || typeof db.locationMediaHistory !== 'object' || Array.isArray(db.locationMediaHistory)) {
+    db.locationMediaHistory = {};
+    changed = true;
+  }
+  for (const [locationId, sets] of Object.entries(db.locationMediaHistory)) {
+    if (!Array.isArray(sets)) {
+      db.locationMediaHistory[locationId] = [];
+      changed = true;
+    }
+  }
   if (db.activeAdultProviderId === undefined) {
     db.activeAdultProviderId = null;
     changed = true;
@@ -538,12 +549,17 @@ async function persist() {
 }
 
 /** Serialize writes so two requests cannot interleave a read-modify-write. */
-export function mutate(fn) {
+export function mutate(fn, rollback) {
   const run = writeChain.then(async () => {
-    const result = await fn(DB);
-    sanitizeAdultSelection(DB);
-    await persist();
-    return result;
+    try {
+      const result = await fn(DB);
+      sanitizeAdultSelection(DB);
+      await persist();
+      return result;
+    } catch (error) {
+      if (rollback) rollback(DB);
+      throw error;
+    }
   });
   writeChain = run.catch(() => {});
   return run;

@@ -17,6 +17,12 @@ import { OWNER_CONTEXT_MAX, ProviderError, normalizeOwnerContext, runAgent } fro
 import { assertLocalProvider, fetchWithLane, isLoopbackUrl } from './localPolicy.mjs';
 import { guardAgeText, guardText } from './content.mjs';
 import {
+  LocationMediaError,
+  findLocationMediaItem,
+  parseLocationMediaSet,
+  writeLocationMediaSet,
+} from './locationMedia.mjs';
+import {
   convertFile,
   createStudioJob,
   getStudioJob,
@@ -323,6 +329,110 @@ app.get('/api/her-images/:file', adultOnly, (req, res) => {
     return fail(res, 404, 'Image not found.', 'NOT_FOUND');
   }
   res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.sendFile(full);
+});
+
+/* ---------- private location media ---------- */
+
+app.put('/api/lore/:itemId/media', adultOnly, ownerOnly, async (req, res) => {
+  const location = getDb().lore.find((entry) => entry.id === req.params.itemId);
+  if (!location) return fail(res, 404, 'Location not found.', 'NOT_FOUND');
+  if (location.kind !== 'location') {
+    return fail(res, 400, 'Media sets can only be attached to locations.', 'BAD_LOCATION_KIND');
+  }
+  const world = worldById(location.worldId);
+  if (!world) return fail(res, 404, 'World not found.', 'NOT_FOUND');
+  if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'Switch to the adult lane before importing this location media.', 'LANE_LOCKED');
+  }
+
+  let parsed;
+  try {
+    parsed = parseLocationMediaSet(req.body);
+  } catch (error) {
+    if (error instanceof LocationMediaError) return fail(res, error.status, error.message, error.code);
+    throw error;
+  }
+
+  let media;
+  try {
+    media = await writeLocationMediaSet(DATA_DIR, location.id, parsed);
+  } catch {
+    return fail(res, 500, 'The media files could not be saved. The active set was not changed.', 'MEDIA_WRITE_FAILED');
+  }
+
+  let previous = null;
+  try {
+    await mutate((db) => {
+      const current = db.lore.find((entry) => entry.id === location.id);
+      const currentWorld = db.worlds.find((entry) => entry.id === world.id);
+      if (!current || current.kind !== 'location' || !currentWorld) {
+        throw new Error('Location changed during media import');
+      }
+      const hadHistory = Object.hasOwn(db.locationMediaHistory, location.id);
+      const retained = hadHistory ? db.locationMediaHistory[location.id] : [];
+      previous = {
+        hadMedia: Object.hasOwn(current, 'media'),
+        media: current.media,
+        hadHistory,
+        retained,
+        worldUpdatedAt: currentWorld.updatedAt,
+      };
+      if (current.media) db.locationMediaHistory[location.id] = [...retained, current.media];
+      current.media = media;
+      currentWorld.updatedAt = new Date().toISOString();
+    }, (db) => {
+      if (!previous) return;
+      const current = db.lore.find((entry) => entry.id === location.id);
+      const currentWorld = db.worlds.find((entry) => entry.id === world.id);
+      if (current) {
+        if (previous.hadMedia) current.media = previous.media;
+        else delete current.media;
+      }
+      if (previous.hadHistory) db.locationMediaHistory[location.id] = previous.retained;
+      else delete db.locationMediaHistory[location.id];
+      if (currentWorld) currentWorld.updatedAt = previous.worldUpdatedAt;
+    });
+  } catch {
+    return fail(res, 500, 'The media metadata could not be saved. The active set was not changed.', 'MEDIA_SAVE_FAILED');
+  }
+
+  const item = getDb().lore.find((entry) => entry.id === location.id);
+  res.json({ item, bundle: buildBundle(world.id) });
+});
+
+app.get('/api/location-media/:locationId/:setId/:file', adultOnly, async (req, res) => {
+  const location = getDb().lore.find((entry) => entry.id === req.params.locationId && entry.kind === 'location');
+  const world = location ? worldById(location.worldId) : null;
+  if (!location || !world || (world.lane === 'nsfw' && laneOf(req) !== 'nsfw')) {
+    return fail(res, 404, 'Media not found.', 'NOT_FOUND');
+  }
+  const found = findLocationMediaItem(
+    location,
+    getDb().locationMediaHistory[location.id] || [],
+    req.params.setId,
+    req.params.file,
+  );
+  if (!found) return fail(res, 404, 'Media not found.', 'NOT_FOUND');
+
+  const root = path.resolve(DATA_DIR, 'location-media', location.id, found.set.setId);
+  const full = path.resolve(root, found.item.file);
+  if (path.dirname(full) !== root) return fail(res, 404, 'Media not found.', 'NOT_FOUND');
+  try {
+    const [stat, realRoot, realFull] = await Promise.all([
+      fs.promises.lstat(full),
+      fs.promises.realpath(root),
+      fs.promises.realpath(full),
+    ]);
+    if (!stat.isFile() || path.dirname(realFull) !== realRoot) {
+      return fail(res, 404, 'Media not found.', 'NOT_FOUND');
+    }
+  } catch {
+    return fail(res, 404, 'Media not found.', 'NOT_FOUND');
+  }
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.type(found.item.mime);
   res.sendFile(full);
 });
 
@@ -639,16 +749,25 @@ entityRoute('lore', (input, world, existing) => {
   const body = clean(input.body, 6000);
   if (!title) return { error: 'A lore entry needs a title.' };
   if (!body) return { error: 'A lore entry needs a body.' };
+  const kind = ['lore', 'faction', 'location', 'item', 'event'].includes(input.kind) ? input.kind : 'lore';
+  if (existing?.media && kind !== 'location') {
+    return {
+      error: 'Remove the location media set before changing this entry to another kind.',
+      status: 409,
+      code: 'LOCATION_MEDIA_KIND',
+    };
+  }
   return {
     value: {
       id: existing?.id || newId(),
       worldId: world.id,
-      kind: ['lore', 'faction', 'location', 'item', 'event'].includes(input.kind) ? input.kind : 'lore',
+      kind,
       title,
       body,
       tags: Array.isArray(input.tags)
         ? input.tags.map((t) => clean(t, 40)).filter(Boolean).slice(0, 8)
         : existing?.tags || [],
+      ...(existing?.media ? { media: existing.media } : {}),
       createdAt: existing?.createdAt || new Date().toISOString(),
     },
   };
