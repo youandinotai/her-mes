@@ -1,5 +1,95 @@
 /* Her tab, wardrobe and stories. Carbon ground, signal yellow. */
 
+.location-media-gallery {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.location-media-stills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.location-media-gallery figure {
+  min-width: 0;
+  margin: 0;
+}
+
+.location-media-gallery img,
+.location-media-gallery video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+}
+
+.location-media-stills img {
+  aspect-ratio: 4 / 5;
+}
+
+.location-media-gallery figcaption {
+  margin-top: 5px;
+  color: var(--ink-mute);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.location-media-status {
+  margin: 10px 0;
+  color: var(--ink-mute);
+  font-size: 12px;
+}
+
+.location-media-import {
+  margin: 10px 0 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.location-media-import summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.location-media-import form {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.location-media-fields,
+.location-media-still-fields {
+  display: grid;
+  gap: 10px;
+}
+
+.location-media-import input[type='file'] {
+  max-width: 100%;
+  color: var(--ink-mute);
+  font-size: 11px;
+}
+
+@media (max-width: 680px) {
+  .location-media-gallery,
+  .location-media-stills {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .location-media-stills img {
+    aspect-ratio: 16 / 10;
+  }
+}
+
+
 .sr-only {
   position: absolute;
   width: 1px;

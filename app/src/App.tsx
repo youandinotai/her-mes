@@ -567,6 +567,8 @@ export default function App() {
               key={bundle.world.id}
               bundle={bundle}
               lane={me.lane}
+              admin={me.admin}
+              reducedMotion={reducedMotion}
               onBundle={applyBundle}
               notify={notify}
             />

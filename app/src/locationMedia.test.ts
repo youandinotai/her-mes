@@ -1,6 +1,6 @@
 // @ts-nocheck
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { isCompleteLocationMedia, shouldShowGif } from './locationMedia.ts';
 
@@ -97,4 +97,31 @@ test('gallery uses native media controls and honest status instead of substitute
   assert.match(source, /onError=/);
   assert.match(source, /1 motion \+ 3 stills/);
   assert.doesNotMatch(source, /data:image|placeholder|fallback artwork/i);
+});
+
+test('World Book renders location media and App supplies owner and motion preferences', () => {
+  const worldBook = readFileSync('app/src/components/WorldBook.tsx', 'utf8');
+  assert.match(worldBook, /entry\.kind === 'location' && \(/);
+  assert.match(worldBook, /<LocationMediaGallery/);
+  assert.match(worldBook, /entry=\{entry\}/);
+  assert.match(worldBook, /reducedMotion=\{reducedMotion\}/);
+  assert.match(worldBook, /admin && <LocationMediaImport/);
+  const app = readFileSync('app/src/App.tsx', 'utf8');
+  assert.match(app, /admin=\{me\.admin\}/);
+  assert.match(app, /reducedMotion=\{reducedMotion\}/);
+});
+
+test('owner import requires one local motion file and three local stills before submission', () => {
+  const path = 'app/src/components/LocationMediaImport.tsx';
+  assert.equal(existsSync(path), true, 'owner media import must exist');
+  const source = readFileSync(path, 'utf8');
+  assert.match(source, /Motion GIF or MP4/);
+  for (const label of ['Still image 1', 'Still image 2', 'Still image 3']) assert.match(source, new RegExp(label));
+  assert.match(source, /disabled=\{pending \|\| !motion \|\| stills\.some\(\(file\) => !file\)\}/);
+  assert.match(source, /new FileReader\(\)/);
+  assert.match(source, /readAsDataURL\(file\)/);
+  assert.match(source, /await api\.replaceLocationMedia\(location\.id/);
+  assert.match(source, /onBundle\(result\.bundle\)/);
+  assert.match(source, /error instanceof ApiError \? error\.message/);
+  assert.doesNotMatch(source, /MediaPlaceholder|Public URL|type="url"/i);
 });
