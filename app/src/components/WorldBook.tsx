@@ -5,11 +5,15 @@ import type { Bundle, Lane, LoreKind } from '../types';
 import { castGif, worldGif } from '../cardArt';
 import { CardArt } from './CardArt';
 import { DownloadIcon, PlusIcon, TrashIcon, XIcon } from './Icons';
+import { LocationMediaGallery } from './LocationMediaGallery';
+import { LocationMediaImport } from './LocationMediaImport';
 import { NarrationButton } from './NarrationButton';
 
 type Props = {
   bundle: Bundle;
   lane: Lane;
+  admin: boolean;
+  reducedMotion: boolean;
   onBundle: (bundle: Bundle) => void;
   notify: (message: string) => void;
 };
@@ -23,7 +27,7 @@ const KINDS: Array<{ value: LoreKind | 'all'; label: string }> = [
   { value: 'event', label: 'Events' },
 ];
 
-export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
+export function WorldBook({ bundle, lane, admin, reducedMotion, onBundle, notify }: Props) {
   const { world } = bundle;
   const [filter, setFilter] = useState<LoreKind | 'all'>('all');
   const [editingWorld, setEditingWorld] = useState(false);
@@ -293,6 +297,12 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
                     <span className="kind-tag">{entry.kind}</span>
                     <h3>{entry.title}</h3>
                   </div>
+                  {entry.kind === 'location' && (
+                    <>
+                      <LocationMediaGallery entry={entry} reducedMotion={reducedMotion} />
+                      {admin && <LocationMediaImport location={entry} onBundle={onBundle} notify={notify} />}
+                    </>
+                  )}
                   <div className="lore-body">
                     <p>{entry.body}</p>
                     {entry.tags.length > 0 && (
