@@ -20,13 +20,18 @@ and baseline.
 
 - Human, quadruped, and fantasy templates contain 48, 23, and 57 real bones.
   Tail chains and individual three-joint fingers are editable; auto-bind touches
-  only unskinned meshes and preserves existing weights. `Add tail bones.` and
-  other supported commands are deterministic local parsing, not hosted AI.
+  only unskinned meshes and preserves existing weights plus authored local/world
+  matrices. Partial transfers that cannot fit a fifth influence refuse before
+  mutation and disclose unchanged vertices. Edit totals survive Studio remounts
+  and mesh appends, and clear for replacement/template baselines and Reset.
+  `Add tail bones.` and other supported commands are deterministic local parsing,
+  not hosted AI.
 - Exactly 256 procedural presets (16 families × 4 tempos × 4 amplitudes) compile
   to real quaternion tracks. The grouped menu reports compatibility; partial
   clips disclose missing anatomy and animate every available bone with a matching
-  role. Embedded clips, pause/play, speed, looping, seeking, non-looping replay,
-  skeleton visibility, and selected-clip export are wired to the live scene.
+  role, including numbered secondary wings. Embedded clips, pause/play, speed,
+  looping, seeking, non-looping replay, skeleton visibility, and selected-clip
+  export are wired to the live scene.
 - Control room, Night observatory, Forest clearing, and Desert ruins provide real
   environment/light/procedural-dressing changes with per-world grid/orbit storage.
   Reduced motion starts paused and disables auto-orbit; live preference changes
@@ -35,10 +40,11 @@ and baseline.
   mascot copy were removed. Textual Studio agent status replaces the mascot.
   Archived pet modules and existing `hm_pet` data remain retained but unused.
 
-Fresh verification: **71/71 frontend tests, 76/76 server tests, 214 Python tests
-plus 32 subtests**, TypeScript, and production build passed. The build retains
-only the known main-chunk-over-500-kB advisory. Live browser checks covered the
-original 7-joint/34-mesh/114,668-weighted-vertex rig; bounded tail commands and
+Fresh verification: **79/79 frontend tests, 76/76 server tests, 214 Python tests
+plus 32 subtests**, TypeScript, and production build passed. Python completed in
+254.46 seconds. The build retains only the known main-chunk-over-500-kB advisory.
+Live browser checks covered the original
+7-joint/34-mesh/114,668-weighted-vertex rig; bounded tail commands and
 finger edits to 41 joints; invalid-import preservation; all three templates;
 Human mesh append/auto-bind/Idle export/Reset/re-import; quadruped gait, flight,
 and multi-bone tail wag; partial Reach disclosure; playback/speed/loop/seek;

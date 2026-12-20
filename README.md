@@ -60,13 +60,19 @@ Empty or invalid imports leave both the current rig and its baseline unchanged.
   inspect skeletons; and auto-bind only unskinned meshes. Existing skin weights
   are preserved. Prompt commands are deterministic and fully local—no hosted
   model interprets them. Initial transferred weights require artistic refinement,
-  and adding tail bones does not invent tail geometry.
+  and adding tail bones does not invent tail geometry. A partial weight transfer
+  that would require a fifth influence is refused before mutation and disclosed;
+  unchanged vertices are not counted as rebound. Auto-bind preserves authored
+  local/world matrices even when automatic matrix updates are disabled. Edit
+  totals survive Studio remounts and mesh appends, and clear for replacement or
+  template baselines and Reset.
 - **Animate.** Choose an embedded clip or any of 256 procedural presets (16 motion
   families × 4 tempos × 4 amplitudes), then play/pause, change speed, loop, and
   seek. The grouped menu reports how many presets fit the current rig. Generated
-  tracks move every available bone with a matching role and disclose partial
-  motion and missing anatomy. Non-looping clips can be explicitly replayed after
-  completion, including from the exact end of the timeline. Export writes a
+  tracks move every available bone with a matching role, including numbered
+  secondary wings, and disclose partial motion and missing anatomy. Non-looping
+  clips can be explicitly replayed after completion, including from the exact end
+  of the timeline. Export writes a
   self-contained GLB with the edited rig and only the selected clip. These presets
   are not motion capture or production-quality arbitrary-character animation.
 - **Scenery.** Control room, Night observatory, Forest clearing, and Desert ruins
