@@ -54,6 +54,38 @@ export interface WorldCreationInput {
   vibes?: string[];
 }
 
+export type LocationMediaMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'video/mp4';
+
+export interface LocationMediaItem {
+  file: string;
+  mime: LocationMediaMime;
+  bytes: number;
+  sha256: string;
+  alt: string;
+  url: string;
+}
+
+export interface LocationMedia {
+  setId: string;
+  sourceNote: string;
+  createdAt: string;
+  motion: LocationMediaItem & { mime: 'image/gif' | 'video/mp4' };
+  stills: [LocationMediaItem, LocationMediaItem, LocationMediaItem];
+}
+
+export interface LocationMediaUploadItem {
+  name: string;
+  mime: LocationMediaMime;
+  dataBase64: string;
+  alt: string;
+}
+
+export interface LocationMediaUpload {
+  sourceNote: string;
+  motion: LocationMediaUploadItem & { mime: 'image/gif' | 'video/mp4' };
+  stills: [LocationMediaUploadItem, LocationMediaUploadItem, LocationMediaUploadItem];
+}
+
 export interface LoreEntry {
   id: string;
   worldId: string;
@@ -61,6 +93,7 @@ export interface LoreEntry {
   title: string;
   body: string;
   tags: string[];
+  media?: LocationMedia;
   createdAt: string;
 }
 

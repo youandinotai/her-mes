@@ -4,6 +4,7 @@ import type {
   ConvertResult,
   Character,
   Lane,
+  LocationMediaUpload,
   LoreEntry,
   Me,
   MotionConvertResult,
@@ -83,6 +84,11 @@ export const api = {
   ) => request<{ item: T; bundle: Bundle }>(`/api/${kind}/${id}`, patch(body)),
   deleteEntity: (kind: EntityKind, id: string) =>
     request<{ ok: boolean; bundle: Bundle }>(`/api/${kind}/${id}`, { method: 'DELETE' }),
+  replaceLocationMedia: (id: string, body: LocationMediaUpload) =>
+    request<{ item: LoreEntry; bundle: Bundle }>(`/api/lore/${id}/media`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
 
   narrationVoices: () => request<{ voices: NarrationVoice[] }>('/api/narration/voices'),
   narrate: (body: {
