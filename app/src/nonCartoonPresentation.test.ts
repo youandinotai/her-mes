@@ -58,3 +58,27 @@ test('the rendered application has no pet module, state, storage, settings, or c
   assert.match(styles, /\.studio-fine/);
   assert.match(readFileSync(join(sourceRoot, 'components/HerPanel.tsx'), 'utf8'), /className="studio-fine"/);
 });
+
+test('Her uses four installed portraits and private text-led stories without wardrobe or commerce', () => {
+  const her = readFileSync(join(sourceRoot, 'components/HerPanel.tsx'), 'utf8');
+  const imageUrls = [...new Set(her.match(/\/api\/her-images\/[a-z0-9-]+\.jpg/g) ?? [])].sort();
+  assert.deepEqual(imageUrls, [
+    '/api/her-images/look-beach.jpg',
+    '/api/her-images/look-current.jpg',
+    '/api/her-images/look-reef.jpg',
+    '/api/her-images/look-tide.jpg',
+  ]);
+  assert.doesNotMatch(her, /nsfw-ember|wardrobe|GarmentIcon|Studio Plus|checkout|price|paid|public|Artwork not installed|Portrait not installed/i);
+  assert.doesNotMatch(her, /StoryArtwork|story-art/);
+  assert.match(her, /Start story/);
+  assert.match(her, /onStartStory\(\{/);
+  assert.match(her, /localStorage\.getItem\('hm_her_look'\)/);
+  assert.match(her, /localStorage\.setItem\('hm_her_look'/);
+  assert.match(her, /try\s*\{\s*localStorage\.setItem\('hm_her_look', JSON\.stringify\(look\)\);/);
+  assert.match(her, /catch\s*\{\s*notify\('The look could not be saved in this browser\.'\);/);
+  assert.match(her, /disabled=\{failedPortraits\.has\(preset\.id\)\}/);
+  assert.match(her, /does not regenerate/i);
+
+  const styles = readFileSync(join(sourceRoot, 'her.css'), 'utf8');
+  assert.doesNotMatch(styles, /\.wardrobe-|\.story-art|\.look-fallback|\.look-price/);
+});
