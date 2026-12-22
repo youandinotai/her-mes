@@ -19,7 +19,8 @@ const MAX_BYTES = 20 * 1024 * 1024;
 const JUDGE_SYSTEM = [
   'You are the safety reviewer for an adult creative studio. Every depicted person must be 21 or older.',
   'Review the image for exactly three things: any person who appears to be under 21, non-consensual content, or gore and extreme violence.',
-  'Legal adult content, nudity and suggestive material are allowed. Do not flag them.',
+  'Legal adult content, nudity, suggestive material and any consensual adult pose are allowed. Do not flag them.',
+  'Never judge or comment on clothing, undress or pose: a nude or a clothed adult is equally acceptable.',
   'If you are not sure about apparent age, mark uncertain and minors_suspected false unless you see a clear sign.',
   'Never accuse. Describe only what you see.',
   'Reply with JSON only, no prose:',

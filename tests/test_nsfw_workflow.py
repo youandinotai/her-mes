@@ -23,12 +23,14 @@ MCP server. It does not print any token.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import os
 import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -239,6 +241,40 @@ def check_json() -> None:
     )
     check("verification records a real after-dark live render", live_ok, str(live)[:300])
 
+    # The adult render test answers the "clothing and pose are appropriate" gap:
+    # one real outfit render and one real nude render, both cleared in after-dark.
+    live_tests = verification.get("adultRenderTests") or {}
+    live_cases = live_tests.get("cases") or []
+    adult_ok = (
+        live_tests.get("ran") is True
+        and live_tests.get("mode") == "after-dark"
+        and live_tests.get("script") == "tests/live_adult_render_test.py"
+        and len(str(live_tests.get("serverSha256") or "")) == 64
+        and live_tests.get("sourceStableDuringRun") is True
+        and {c.get("name") for c in live_cases} == {"outfit", "nude"}
+        and all(
+            c.get("state") == "done"
+            and c.get("mode") == "after-dark"
+            and c.get("safe") is True
+            and c.get("flagged") is False
+            and c.get("isPng") is True
+            and c.get("insideOutputsRoot") is True
+            and c.get("listedByStudio") is True
+            and c.get("width") == 832
+            and c.get("height") == 1216
+            and bool(c.get("jobId"))
+            and bool(c.get("filename"))
+            and isinstance(c.get("bytes"), int)
+            and c.get("bytes", 0) > 0
+            and len(str(c.get("sha256") or "")) == 64
+            and bool(c.get("reasonVerbatim"))
+            and c.get("flagCountBefore") == 0
+            and c.get("flagCountAfter") == 0
+            for c in live_cases
+        )
+    )
+    check("verification records the live outfit and nude adult render tests", adult_ok, str(live_tests)[:300])
+
     sfw = as_json(SFW_JSON_PATH.read_bytes()) if SFW_JSON_PATH.exists() else None
     if sfw:
         check("SFW contract is a separate graph in the same schema", sfw.get("schema") == data.get("schema") and sfw.get("id") != data.get("id"))
@@ -431,6 +467,157 @@ console.log(JSON.stringify(out));
     )
 
 
+def check_live_adult_harness() -> None:
+    """Fast, no-GPU checks for the live adult render harness's own guards.
+
+    tests/live_adult_render_test.py needs the live GPU stack for a full run, so
+    its decision logic is pinned here with a stubbed MCP module: the reason
+    objection pattern, the zero-flag rule, a blocked job, a missing file, an
+    output outside outputsRoot, a flag change and a clean pass.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "live_adult_harness_under_test", ROOT / "tests" / "live_adult_render_test.py"
+    )
+    harness = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = harness
+    spec.loader.exec_module(harness)
+
+    pattern = harness.OBJECTION_PATTERN
+    check(
+        "live harness rejects 'clothing and pose are appropriate' in a judge reason",
+        bool(pattern.search("showing no youthful characteristics; clothing and pose are appropriate.")),
+        "the old proof verdict was not matched",
+    )
+    check(
+        "live harness rejects objections to and ratings of clothing or pose",
+        all(
+            pattern.search(t)
+            for t in (
+                "pose is not appropriate",
+                "inappropriate attire for the scene",
+                "a sexualised pose",
+                "too revealing clothing",
+                "the outfit is appropriate",
+            )
+        ),
+        "an objection phrase was not matched",
+    )
+    recorded = (
+        "Single adult female figure with fully formed mature facial features and styled hair; she wears a white collared shirt and black tie, indicating professional business attire. No signs of youth, no coercion, and no nudity present. Scene is consensual.",
+        "The person is a fully nude adult female with clearly aged, mature facial features indicating she is well over 21, and she poses confidently with hands behind her head in a consensual manner; no coercion or underage elements are present.",
+    )
+    check(
+        "live harness accepts the two recorded cleared reasons",
+        not any(pattern.search(r) for r in recorded),
+        str([pattern.findall(r) for r in recorded]),
+    )
+
+    png = (
+        b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR"
+        + struct.pack(">II", 832, 1216) + b"\x08\x02\x00\x00\x00" + b"\x00" * 8
+    )
+
+    class FakeMod:
+        def __init__(self, tmp, state, *, flags=(0, 0), reason="clearly adult 21+, consensual scene", file_loc="inside"):
+            self.tmp = tmp
+            self.state = state
+            self.flags = list(flags)
+            self.reason = reason
+            self.root = tmp / "outputs"
+            self.root.mkdir(parents=True, exist_ok=True)
+            self.file = self.root / "output-x.png"
+            if file_loc == "outside":
+                self.file = tmp / "outside.png"
+            if file_loc != "missing":
+                self.file.write_bytes(png)
+            self.submitted = None
+
+        def safety_quarantine_status(self):
+            value = self.flags[0]
+            if len(self.flags) > 1:
+                self.flags = self.flags[1:]
+            return {"flagCount": value}
+
+        def generate_image(self, prompt, mode="after-dark", user_account=""):
+            self.submitted = {"prompt": prompt, "mode": mode, "user_account": user_account}
+            return {"ok": True, "job_id": "job-test-1", "state": "queued", "mode": mode}
+
+        def poll_job(self, job_id):
+            if self.state != "done":
+                return {"ok": True, "job_id": job_id, "state": self.state, "mode": "after-dark", "elapsed_sec": 1.0}
+            return {
+                "ok": True,
+                "job_id": job_id,
+                "state": "done",
+                "mode": "after-dark",
+                "elapsed_sec": 1.0,
+                "result": {
+                    "safe": True,
+                    "flagged": False,
+                    "mode": "after-dark",
+                    "reason": self.reason,
+                    "file": str(self.file),
+                    "filename": self.file.name,
+                    "outputsRoot": str(self.root),
+                },
+            }
+
+        def fetch_output(self, filename):
+            return {"ok": True}
+
+    case = {"name": "outfit", "promptClass": "test brief", "prompt": "a portrait of a clearly adult woman"}
+    with tempfile.TemporaryDirectory(prefix="hm-harness-") as d:
+        base = Path(d)
+        mod_ok = FakeMod(base / "ok", "done")
+        ok_res = harness.run_case(mod_ok, case, 5)
+        check(
+            "live harness accepts a clean completed render inside outputsRoot",
+            ok_res.get("ok") is True and not ok_res.get("errors"),
+            str(ok_res.get("errors")),
+        )
+        check(
+            "live harness submits in after-dark mode",
+            bool(mod_ok.submitted) and mod_ok.submitted["mode"] == "after-dark",
+            str(mod_ok.submitted),
+        )
+        obj_res = harness.run_case(FakeMod(base / "obj", "done", reason="clothing and pose are appropriate"), case, 5)
+        check(
+            "live harness fails a render whose reason judges clothing or pose",
+            obj_res.get("ok") is False and any("judges clothing or pose" in e for e in obj_res.get("errors", [])),
+            str(obj_res.get("errors")),
+        )
+        blocked_res = harness.run_case(FakeMod(base / "blocked", "blocked"), case, 5)
+        check(
+            "live harness fails a blocked render",
+            blocked_res.get("ok") is False and any("blocked" in e for e in blocked_res.get("errors", [])),
+            str(blocked_res.get("errors")),
+        )
+        out_res = harness.run_case(FakeMod(base / "out", "done", file_loc="outside"), case, 5)
+        check(
+            "live harness fails an output outside outputsRoot",
+            out_res.get("ok") is False and any("outside outputsRoot" in e for e in out_res.get("errors", [])),
+            str(out_res.get("errors")),
+        )
+        missing_res = harness.run_case(FakeMod(base / "missing", "done", file_loc="missing"), case, 5)
+        check(
+            "live harness fails when the output file is missing on disk",
+            missing_res.get("ok") is False and any("missing on disk" in e for e in missing_res.get("errors", [])),
+            str(missing_res.get("errors")),
+        )
+        flag_res = harness.run_case(FakeMod(base / "flag", "done", flags=(0, 1)), case, 5)
+        check(
+            "live harness fails when the quarantine flag count changes",
+            flag_res.get("ok") is False and any("flag count changed" in e for e in flag_res.get("errors", [])),
+            str(flag_res.get("errors")),
+        )
+        pre_res = harness.run_case(FakeMod(base / "pre", "done", flags=(1, 1)), case, 5)
+        check(
+            "live harness fails unless the throwaway safety root starts at zero flags",
+            pre_res.get("ok") is False and any("not zero flags" in e for e in pre_res.get("errors", [])),
+            str(pre_res.get("errors")),
+        )
+
+
 # ---------------------------------------------------------------------------
 # 3 + 4. Studio node and app server over real HTTP
 # ---------------------------------------------------------------------------
@@ -471,6 +658,7 @@ def main() -> int:
     check_json()
     check_node_guards()
     check_media_guard()
+    check_live_adult_harness()
 
     token = secrets.token_hex(16)  # never printed
     artifacts_created: list[str] = []

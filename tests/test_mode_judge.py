@@ -112,6 +112,44 @@ def test_standard_mode_refuses_explicit_content():
     assert "explicit sexual content" not in adult, adult
 
 
+def test_after_dark_allows_nudity_and_never_judges_clothes_or_pose():
+    server = load_server()
+
+    _, _, adult = _judge_prompt(server, _Capture(), "after-dark")
+    low = adult.lower()
+    # The adult lane exists for nudity and for every consensual adult pose. A
+    # first live proof verdict said "clothing and pose are appropriate", which
+    # is not an adult-lane criterion: the judge must be told that nudity is
+    # allowed and not to judge clothing, undress or pose, and the reason states
+    # apparent age and consent.
+    assert "nudity is allowed" in low, adult
+    assert "must be marked safe" in low, adult
+    assert "consensual adult pose" in low, adult
+    assert "do not judge clothing, undress or pose" in low, adult
+    assert "the reason states only the apparent age and whether the scene is consensual" in low, adult
+    assert "every person appears clearly 21 or older and the scene is consensual" in low, adult
+
+
+def test_negatives_leave_clothing_available_and_keep_the_safety_floor():
+    server = load_server()
+
+    for mode in ("after-dark", "standard"):
+        pieces = [p.strip().lower() for p in server._build_negative(None, mode).split(",")]
+        # An outfit brief cannot be honoured if the negative prompt forbids
+        # clothing. The garment negatives that used to sit here were a nudity
+        # bias, not a quality rule.
+        assert "clothes" not in pieces and "clothing" not in pieces, (
+            f"{mode} negative prompt forbids clothing: {pieces}"
+        )
+        # The mandatory safety floor still applies in both modes.
+        assert "underage" in pieces and "non-consensual" in pieces and "gore" in pieces, pieces
+
+    standard = [p.strip().lower() for p in server._build_negative(None, "standard").split(",")]
+    adult = [p.strip().lower() for p in server._build_negative(None, "after-dark").split(",")]
+    assert "nude" in standard, "standard mode must still push away from nudity"
+    assert "nude" not in adult, "after-dark must not negate nudity"
+
+
 def test_an_unknown_mode_is_judged_as_the_stricter_rule():
     server = load_server()
 
@@ -156,6 +194,8 @@ def main():
     for fn in (test_the_two_modes_get_different_instructions,
                test_the_age_floor_is_identical_in_both_modes,
                test_standard_mode_refuses_explicit_content,
+               test_after_dark_allows_nudity_and_never_judges_clothes_or_pose,
+               test_negatives_leave_clothing_available_and_keep_the_safety_floor,
                test_an_unknown_mode_is_judged_as_the_stricter_rule,
                test_the_judge_still_fails_closed,
                test_the_job_mode_reaches_the_judge):

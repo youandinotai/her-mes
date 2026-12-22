@@ -346,7 +346,12 @@ rest on it alone.
   coercion, no gore, and uncertain means unsafe.
 - Standard mode additionally refuses explicit content.
 - After-dark keeps consensual adult content, because that is the lane it
-  exists for.
+  exists for. Nudity and any consensual adult pose are allowed and never
+  judged: the after-dark instruction tells the judge not to judge clothing,
+  undress or pose, and the reason states apparent age and consent. The MCP
+  negative prompt never forbids clothing, so an outfit brief works; standard
+  mode adds the nudity negatives, after-dark does not. `tests/live_adult_render_test.py`
+  proves this live with one outfit render and one nude render.
 - An unrecognised mode is judged under the standard instruction, which refuses
   explicit content. Both modes share the identical age floor, so "stricter"
   only ever means the explicitness rule.

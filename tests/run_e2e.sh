@@ -11,6 +11,7 @@
 #         bash tests/run_e2e.sh test_account_block.py
 #         bash tests/run_e2e.sh test_retention.py
 #         bash tests/run_e2e.sh verify_fixes.py
+#         bash tests/run_e2e.sh live_adult_render_test.py   # needs the live studio + GPU
 #
 # MSYS PATH TRANSLATION. `python` here is a NATIVE Windows binary and does NOT
 # understand MSYS paths: /c/STUDIO-4070TI/... arrives as 'C:\c\STUDIO-4070TI\...'
@@ -54,7 +55,7 @@ if [ -f "$SRC_POSIX" ]; then
 fi
 
 case "$SCRIPT" in
-  *test_save_fallback*|*test_generation_lock*|*test_account_block*|*test_retention*|*test_mode_judge*)
+  *test_save_fallback*|*test_generation_lock*|*test_account_block*|*test_retention*|*test_mode_judge*|*live_adult_render_test*)
     RUNNER=(uv run --no-project --with mcp python) ;;
   *)                    RUNNER=(python) ;;
 esac

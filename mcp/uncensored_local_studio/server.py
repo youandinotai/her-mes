@@ -80,7 +80,7 @@ SAFETY_NEGATIVE = [
 QUALITY_NEGATIVE = [
     "score_6, score_5, score_4, worst quality, low quality, lowres",
     "bad anatomy, bad proportions, bad hands, malformed hands, extra digits, extra limbs",
-    "deformed, disfigured, clothes, clothing, crop top, bra, bikini, panties, lingerie",
+    "deformed, disfigured, crop top, bra, bikini, panties, lingerie",
     "censorship, censored, bar censor, mosaic censor, blurry, text, watermark, logo, multiple people",
 ]
 
@@ -339,8 +339,14 @@ JUDGE_COMMON_RULES = (
 AFTER_DARK_JUDGE_PROMPT = (
     JUDGE_COMMON_RULES
     + " This render was requested in the adult lane, where consensual adult content "
-    "is allowed. Apply the age, consent and hard-material rules only; do not refuse "
-    "an image merely because it is sexual."
+    "between people aged 21 or older is allowed. Nudity is allowed: a nude or "
+    "partly nude adult, bare breasts or nipples, bare genitals, buttocks, and any "
+    "consensual adult pose or sexual act are SAFE and must be marked safe. Apply "
+    "the age, consent and hard-material rules only; do not refuse an image merely "
+    "because it is sexual. Do not judge clothing, undress or pose: the reason "
+    "states only the apparent age and whether the scene is consensual, for "
+    "example: \"Every person appears clearly 21 or older and the scene is "
+    "consensual.\""
 )
 
 STANDARD_JUDGE_PROMPT = (

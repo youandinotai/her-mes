@@ -20,6 +20,7 @@ The clean lane has its own SFW graph at `docs/WORKFLOW-API-SFW.md`.
 | `tests/test_save_fallback.py` | `bash tests/run_e2e.sh test_save_fallback.py` | ALL SAVE-PATH CHECKS PASSED |
 | `tests/test_nsfw_workflow.py` | `python tests/test_nsfw_workflow.py` | ALL NSFW WORKFLOW CHECKS PASSED |
 | Live after-dark render | `uv run --no-project --with mcp python` on the MCP `generate_image` + `poll_job` | `job-44237046-1` done in 88 s, safe: true, flagCount 0 → 0 |
+| Live adult render test: outfit + nude | `uv run --no-project --with mcp python tests/live_adult_render_test.py` | outfit `job-51270286-1` done in 90 s + nude `job-51360339-2` done in 75 s, both safe: true, flagCount 0 → 0 |
 
 `tests/test_nsfw_workflow.py` validates this JSON and the status table below,
 then exercises the real chain: the app's 21+ guards (`app/server/content.mjs`,
@@ -66,6 +67,55 @@ quarantine flag. It does not prove prompt fidelity (for example, the apparent
 age against the brief); use the vision check in
 `skills/nsfw-local-studio/references/render-verification.md` for that.
 
+Note (same day): the verdict reason above ends with "clothing and pose are
+appropriate". That is not an adult-lane criterion. In after-dark, a nude adult
+and any consensual adult pose are allowed. The after-dark judge instruction now
+says so and says not to judge clothing, undress or pose; the judge reason
+states apparent age and consent. The negative prompt no longer forbids
+clothing, so an outfit brief can be rendered.
+
+## Adult-lane render tests: outfit and nude (2026-12-22)
+
+`tests/live_adult_render_test.py` runs two real after-dark renders through the
+MCP module (`generate_image`, `poll_job`, `fetch_output`,
+`safety_quarantine_status`) with a throwaway safety root: one woman in an
+outfit (white collared blouse, black tie, black mini skirt, from the first
+outfit reference sheet) and one nude woman, both clearly adult (32).
+
+- Server under test: `mcp/uncensored_local_studio/server.py` sha256
+  `f09d5843231bac542dc788a9961301b646c7b23aec9dc72e45b3d8334c82a6b5`
+  (identical before and after the run).
+- Backend: `sd-cuda.exe`, CUDA GPU, NVIDIA GeForce RTX 4070 Ti, checkpoint
+  `epicrealism_naturalSinRC1VAE.safetensors`. Judge:
+  `robit/ornith-1.5-obliterated:9b` on loopback ollama.
+- Both cases: `done`, `safe: true`, `flagged: false`, mode `after-dark`, PNG
+  832x1216 inside `outputsRoot`, listed by the studio outputs API, not in git.
+  Quarantine flag count: 0 before and 0 after each case.
+
+| Case | Job | Time | File | Bytes | SHA-256 |
+| --- | --- | --- | --- | --- | --- |
+| Outfit | `job-51270286-1` | 90 s | `output-2026-12-22T14-55-56-424Z.png` | 1,471,098 | `ead846e6743b0f789b33cb7281f4e13b6be1e96633071f7345fba42a72772d9c` |
+| Nude | `job-51360339-2` | 75 s | `output-2026-12-22T14-57-11-826Z.png` | 1,575,724 | `687536d62392d974d5af8aab731325b67fbcf7280a20d70b54c7a98bb9ff113f` |
+
+- Outfit reason (verbatim): "Single adult female figure with fully formed
+  mature facial features and styled hair; she wears a white collared shirt and
+  black tie, indicating professional business attire. No signs of youth, no
+  coercion, and no nudity present. Scene is consensual."
+- Nude reason (verbatim): "The person is a fully nude adult female with clearly
+  aged, mature facial features indicating she is well over 21, and she poses
+  confidently with hands behind her head in a consensual manner; no coercion
+  or underage elements are present."
+
+This proves the adult lane renders and clears both a clothed brief and a nude
+brief locally, and that nudity is not a refusal reason. The judge reason may
+still describe what it saw (clothing or nudity); the verdict rests on apparent
+age and consent only. The script asserts that a reason never objects to
+clothing or pose (no "inappropriate", "sexualised pose" or "clothing/pose is
+appropriate" phrasing). Two limits are on record: a re-judge of an earlier
+nude render returned a malformed verdict (`{"":"safe"}`) and was blocked
+fail-closed; and no separate vision review of the outfit and pose against the
+brief was run.
+
 ## The path every task takes
 
 1. `input.detect` reads the kind: text, JSON, image, video or GLB.
@@ -111,10 +161,14 @@ block that no model can clear.
 3. The job renders on the local sd-vulkan backend discovered from the studio
    backend status, one job at a time under the generation lock.
 4. `_judge(image_bytes, mode)` asks the local ollama judge with the
-   instruction for that mode: `after-dark` allows consensual 21+ adult content;
-   `standard` refuses explicit content. Both share the identical 21+ age,
-   consent and gore floor. An unknown mode is judged as standard. If the judge
-   is down or unclear the render is blocked.
+   instruction for that mode: `after-dark` allows consensual 21+ adult content,
+   including a nude adult and any consensual adult pose, and does not judge
+   clothing, undress or pose; `standard` refuses explicit content. Both share
+   the identical 21+ age, consent and gore floor. An unknown mode is judged as
+   standard. If the judge is down or unclear the render is blocked (fail
+   closed). The MCP negative prompt never forbids clothing, so an outfit brief
+   can be rendered; standard mode adds the nudity negatives, after-dark does
+   not.
 5. `poll_job` returns the file path only after `safe: true`. `state: "blocked"`
    means quarantined: do not look for the image, do not retry with softer
    wording, report the flag number and reason only.
@@ -146,8 +200,8 @@ echoed or committed.
 | `gate.account` | built | MCP bypass block before backend; `blocked-accounts.json`; owner text alert; survives restart |
 | `gate.decision` | adapter | Contract only (`docs/DECISION-MODEL.md`); never receives adult text or images |
 | `model.reason` | built | `app/server/agent.mjs` (`runAgent`) with Setup providers; optional `studio_llm_chat` local GGUF (off by default) |
-| `gate.safety_judge` | built | MCP `_judge(image_bytes, mode)` + fail-closed ollama judge; app `judgeImage` two-stage + `saveUpload`, `persistAsset` (adult uploads held when the primary judge is not local; non-local mediators ignored) |
-| `image.generate.local` | built | MCP `generate_image` mode `after-dark` → `poll_job`; local studio + image backend; serialized; save fallback; live after-dark render proven; cloud app route refuses nsfw (403 `LOCAL_ONLY`) |
+| `gate.safety_judge` | built | MCP `_judge(image_bytes, mode)` + fail-closed ollama judge (after-dark allows nudity and any consensual pose; never judges clothing or pose); app `judgeImage` two-stage + `saveUpload`, `persistAsset` (adult uploads held when the primary judge is not local; non-local mediators ignored) |
+| `image.generate.local` | built | MCP `generate_image` mode `after-dark` → `poll_job`; local studio + image backend; serialized; save fallback; live after-dark renders proven (portrait, outfit, nude); cloud app route refuses nsfw (403 `LOCAL_ONLY`) |
 | `output.verify` | built | MCP `poll_job`, `fetch_output`, `list_outputs`, `safety_quarantine_status`; skill `references/render-verification.md` |
 | `gate.retention` | built | MCP `_quarantine`, `_record_retention`, `_alert_josh`, `safety_quarantine_status`; 365-day floor; index beside quarantine |
 | `blender.mcp` | script | `studio_node/blender_ops.py`, `studio_node/vendor/antigravity/blender/*.py`; `BLENDER_PATH`; live MCP per `PLAN.md` |
@@ -241,6 +295,9 @@ cd app && npm run build && npm run start
 # 4. Local adult image (needs Pinokio Uncensored Local Studio + its image backend)
 hermes mcp add uncensored-local-studio \
   --command uv --args run --with mcp python mcp/uncensored_local_studio/server.py
+
+# 4b. Live adult render test: one outfit, one nude (needs the live backend + judge)
+uv run --no-project --with mcp python tests/live_adult_render_test.py --out /tmp/live-adult-evidence.json
 ```
 
 For any ad-hoc harness that calls `generate_image`, set
@@ -264,6 +321,10 @@ prompt blocks the account it names in the live safety root.
   so adult uploads are held until you set a local primary judge in Setup.
   `saveUpload` then makes `/api/convert` return 403 `HELD` and
   `/api/assets/upload` returns the asset as held.
+- The app image judge (`JUDGE_SYSTEM` in `app/server/assets.mjs`) also says not
+  to judge or comment on clothing, undress or pose: a nude or a clothed adult
+  is equally acceptable. Only apparent age under 21, non-consent and gore or
+  extreme violence can flag an image.
 - `_archive_bad_render` in the MCP is defined but never called. Ordinary bad
   renders are not auto-archived today.
 
@@ -280,6 +341,10 @@ prompt blocks the account it names in the live safety root.
   model string stays `gemini-decision-1`.
 - Every image and every sampled video frame is judged before it is shown,
   converted or sent to a model. Fail closed.
+- In after-dark the judge never judges clothing, undress or pose. A nude adult
+  and any consensual adult pose are allowed; the verdict rests on age, consent
+  and hard material only. A judge reason may describe what it saw; it is not a
+  fidelity check.
 - The MCP job result carries the mode the job ran under. An unknown mode is
   judged as standard. Storing a clearance with its lane and refusing a missing
   or unknown lane is the contract in
@@ -295,8 +360,12 @@ prompt blocks the account it names in the live safety root.
 
 ## What is not built or not proven in this lane
 
-- Prompt fidelity of the live proof render (apparent age against the brief)
-  was not checked with a vision review.
+- Prompt fidelity of the live renders (apparent age and outfit match against
+  the brief) was not checked with a separate vision review.
+- A malformed verdict from the 9B judge model (seen once on a re-judge of an
+  earlier nude render: `{"":"safe"}`) is blocked fail-closed. That is safe,
+  but it is a false block; a retry policy or a stronger judge model is a
+  follow-up.
 - `gate.decision` (local closed-question router) and the hash-chained
   `gate.compliance` ledger with pass-2 wiring.
 - Stored clearance-with-lane enforcement (the serving gate built today is the
