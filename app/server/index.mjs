@@ -46,7 +46,7 @@ import { decide } from './decisionRouter.mjs';
 import { DiaryError, diaryState, reflectOnRun, setDiaryMode } from './diary.mjs';
 import { MemoryError, forgetFact, learnFromRun, storyState } from './memory.mjs';
 import { StockImagesError, searchBackdrops, stockStatus } from './stockImages.mjs';
-import { collectEasyStatus, runEasyShip } from './easyButton.mjs';
+import { registerEasyRoutes } from './easyRoutes.mjs';
 import {
   buildBundle,
   buildDesignDoc,
@@ -1436,56 +1436,15 @@ app.get('/api/studio/mannequin/:lod', adultOnly, (req, res) => {
 
 /* ---------- Buffy Easy Button (loopback owner only) ---------- */
 
-function easyOnly(req, res, next) {
-  if (EASY_DISABLED) return fail(res, 403, 'The Easy Button is switched off (HM_EASY_DISABLED=1).', 'EASY_DISABLED');
-  if (!isLocal(req)) return fail(res, 403, 'The Easy Button is for the owner on this computer only.', 'EASY_LOCAL_ONLY');
-  next();
-}
-
-app.get('/easy', easyOnly, (req, res) => {
-  if (!fs.existsSync(EASY_PAGE)) return fail(res, 404, 'The Easy Button page is missing.', 'NOT_FOUND');
-  res.setHeader('Cache-Control', 'no-store');
-  res.type('html').send(fs.readFileSync(EASY_PAGE, 'utf8'));
-});
-
-app.get('/api/easy/status', easyOnly, async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  try {
-    res.json(await collectEasyStatus({ port: PORT, appDir: APP_ROOT, herImageDir: HER_IMAGE_DIR }));
-  } catch (error) {
-    fail(res, 500, `Could not read the Easy Button status: ${error.message}`, 'EASY_STATUS');
-  }
-});
-
-app.post('/api/easy/ship', easyOnly, async (req, res) => {
-  const origin = req.headers.origin;
-  if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) {
-    return fail(res, 403, 'The Easy Button only accepts requests from its own page.', 'EASY_ORIGIN');
-  }
-  if (req.headers['x-easy-button'] !== 'ship') {
-    return fail(res, 400, 'Missing Easy Button confirmation header.', 'EASY_CONFIRM');
-  }
-  const body = req.body && typeof req.body === 'object' ? req.body : {};
-  const runScripts = Array.isArray(body.runScripts)
-    ? body.runScripts.filter((entry) => typeof entry === 'string' && entry.trim()).slice(0, 8)
-    : [];
-  try {
-    const result = await runEasyShip({
-      port: PORT,
-      appDir: APP_ROOT,
-      herImageDir: HER_IMAGE_DIR,
-      message: clean(body.message, 300),
-      runScripts,
-      commit: body.commit !== false,
-      push: body.push !== false,
-      deleteBranches: body.deleteBranches !== false,
-      startServer: true,
-    });
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(result);
-  } catch (error) {
-    fail(res, 500, `Easy Button ship failed: ${error.message}`, 'EASY_SHIP');
-  }
+registerEasyRoutes(app, {
+  port: PORT,
+  appDir: APP_ROOT,
+  herImageDir: HER_IMAGE_DIR,
+  pageFile: EASY_PAGE,
+  isLocal,
+  fail,
+  clean,
+  disabled: EASY_DISABLED,
 });
 
 /* ---------- static app ---------- */

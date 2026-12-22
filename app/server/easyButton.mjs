@@ -53,6 +53,13 @@ export function execFileResult(command, args, options = {}) {
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
+
+/** Remove terminal colour and title escapes from captured command output. */
+export function stripAnsi(text) {
+  return String(text ?? '').replace(ANSI, '');
+}
+
 function lines(text) {
   return String(text || '')
     .split(/\r?\n/)
@@ -61,8 +68,15 @@ function lines(text) {
 }
 
 function tail(res, count = 4) {
-  const text = lines(`${res?.stdout || ''}\n${res?.stderr || ''}`);
+  const text = lines(`${stripAnsi(res?.stdout || '')}\n${stripAnsi(res?.stderr || '')}`);
   return text.slice(-count).join(' | ').slice(0, 400) || res?.error || `exit ${res?.code ?? 'unknown'}`;
+}
+
+/** The one line worth showing for a passed step: last stdout line, else last stderr line. */
+function summary(res) {
+  const out = lines(stripAnsi(res?.stdout || ''));
+  const err = lines(stripAnsi(res?.stderr || ''));
+  return (out.pop() || err.pop() || 'pass').slice(0, 200);
 }
 
 function newestMtime(target) {
@@ -185,7 +199,7 @@ export async function collectEasyStatus({
   exec = execFileResult,
 } = {}) {
   const appUrl = `http://127.0.0.1:${port}/`;
-  const urls = { app: appUrl, easy: `${appUrl}easy`, health: `${appUrl}api/health`, preview: `${appUrl}easy` };
+  const urls = { app: appUrl, easy: `${appUrl}easy`, health: `${appUrl}api/health` };
   const [server, git] = await Promise.all([checkHealth(fetchImpl, port), readGit(exec, repoRoot)]);
   const build = readBuild(appDir);
   const media = readMedia(herImageDir);
@@ -203,13 +217,16 @@ export async function collectEasyStatus({
       light = 'yellow';
       reasons.push('the build is older than the source');
     }
-    if (media.count === 0) {
+    if (!media.chatArt) {
       light = 'yellow';
-      reasons.push('no local GIF art in app/data/her-images');
+      reasons.push('local chat GIF art is missing from app/data/her-images');
     }
   }
   const label = light === 'green' ? 'WORKS — UP' : server.ok ? 'UP — NEEDS A SHIP' : 'DOWN — NOT RUNNING';
   const clean = git.dirty === 0 && git.ahead === 0 && git.behind === 0;
+  const gitSync = git.hasOriginMain
+    ? `${git.dirty} uncommitted · ${git.ahead} to push · ${git.behind} behind origin/main`
+    : `${git.dirty} uncommitted · no origin/main yet`;
   return {
     ok: light === 'green',
     light,
@@ -223,7 +240,7 @@ export async function collectEasyStatus({
         detail: server.ok ? `health 200 on 127.0.0.1:${port}` : `no answer on 127.0.0.1:${port}`,
       },
       build: { ok: Boolean(build.exists && build.fresh), exists: build.exists, fresh: build.fresh, detail: build.detail },
-      media: { ok: media.count > 0, count: media.count, chatArt: media.chatArt, detail: media.detail },
+      media: { ok: media.chatArt, count: media.count, chatArt: media.chatArt, detail: media.detail },
       git: {
         ok: clean,
         branch: git.branch,
@@ -234,9 +251,7 @@ export async function collectEasyStatus({
         behind: git.behind,
         hasOriginMain: git.hasOriginMain,
         error: git.error,
-        detail: git.error
-          ? `git: ${git.error}`
-          : `${git.branch || 'no branch'} @ ${git.head || '?'} · ${git.dirty} uncommitted · ${git.ahead} to push · ${git.behind} behind origin/main`,
+        detail: git.error ? `git: ${git.error}` : `${git.branch || 'no branch'} @ ${git.head || '?'} · ${gitSync}`,
       },
     },
   };
@@ -321,12 +336,97 @@ function scriptCommand(script, repoRoot) {
   return { error: `unsupported fix script type: ${script} (use .mjs, .js, .cjs, .sh or .py)` };
 }
 
+/** Conventional fix script: when present and no --run scripts are named, ship runs it first. */
+export const DEFAULT_FIX_SCRIPT = 'scripts/easy-fix.mjs';
+
+const SECRET_NAME = /(^|\/)(\.env(\.[^/]+)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|p12|pfx|keystore|jks)|credentials(\.[^/]+)?|secrets?(\.[^/]+)?|service[-_]?account[^/]*\.json|tokens?\.(txt|json)|auth\.json|\.npmrc|\.netrc)$/i;
+const EXAMPLE_NAME = /(\.(example|sample|template)$|(^|[._-])(example|sample|template)(\.[^/]+)?$)/i;
+
+/** Files in a `git status --porcelain` listing whose names look like keys or credentials. */
+export function secretLookingFiles(statusOutput) {
+  const found = [];
+  // Porcelain lines are "XY path": the first two columns are status codes, so do NOT trim first.
+  for (const line of String(statusOutput ?? '').split(/\r?\n/)) {
+    if (line.trim().length < 4) continue;
+    const raw = line.slice(3).trim();
+    const name = (raw.includes(' -> ') ? raw.split(' -> ').pop() : raw).replace(/^"|"$/g, '').trim();
+    const base = name.split('/').pop() || name;
+    if (EXAMPLE_NAME.test(base)) continue;
+    if (SECRET_NAME.test(name)) found.push(name);
+  }
+  return found;
+}
+
+const activeShips = new Set();
+const LOCK_FILE = 'easy-button.lock';
+const STALE_LOCK_MS = 30 * 60 * 1000;
+
+async function gitDirOf(repoRoot, exec) {
+  const res = await exec('git', ['rev-parse', '--absolute-git-dir'], { cwd: repoRoot, timeoutMs: GIT_TIMEOUT });
+  return res.ok && res.stdout.trim() ? res.stdout.trim() : path.join(repoRoot, '.git');
+}
+
+/** One ship at a time per repo: in-process set plus a lock file shared by the server, CLI and MCP. */
+async function acquireShipLock(repoRoot, exec) {
+  const key = path.resolve(repoRoot);
+  if (activeShips.has(key)) return { ok: false, error: 'another ship is already running for this repo' };
+  activeShips.add(key);
+  const release = async () => {
+    activeShips.delete(key);
+  };
+  try {
+    const dir = await gitDirOf(repoRoot, exec);
+    const file = path.join(dir, LOCK_FILE);
+    const stat = await fsp.stat(file).catch(() => null);
+    if (stat) {
+      if (Date.now() - stat.mtimeMs < STALE_LOCK_MS) {
+        await release();
+        return { ok: false, error: `another ship is already running (lock file ${file})` };
+      }
+      await fsp.rm(file, { force: true });
+    }
+    await fsp.writeFile(file, `pid ${process.pid} at ${new Date().toISOString()}\n`, { flag: 'wx' });
+    return {
+      ok: true,
+      release: async () => {
+        await fsp.rm(file, { force: true }).catch(() => {});
+        await release();
+      },
+    };
+  } catch (error) {
+    await release();
+    if (error?.code === 'EEXIST') return { ok: false, error: 'another ship is already running (lock file exists)' };
+    // No usable git dir yet: git steps fail later with their own error, so do not block on the lock.
+    return { ok: true, release: async () => {} };
+  }
+}
+
 /**
  * Run the full ship pipeline. Returns { ok, light, steps, commit, pushed,
  * mergedBranch, mergedOrigin, deleted, server, urls, status }.
  * Every step is injectable so tests never touch a real remote or server.
+ * Only one ship runs per repo at a time; a second call returns failedStep 'lock'.
  */
 export async function runEasyShip(options = {}) {
+  const { repoRoot = DEFAULT_REPO_ROOT, exec = execFileResult } = options;
+  const lock = await acquireShipLock(repoRoot, exec);
+  if (!lock.ok) {
+    const step = { name: 'lock', ok: false, error: lock.error };
+    try {
+      options.onStep?.(step);
+    } catch {
+      /* ignore listener errors */
+    }
+    return { ok: false, light: 'red', failedStep: 'lock', error: lock.error, steps: [step] };
+  }
+  try {
+    return await shipLocked(options);
+  } finally {
+    await lock.release();
+  }
+}
+
+async function shipLocked(options = {}) {
   const {
     repoRoot = DEFAULT_REPO_ROOT,
     port = DEFAULT_PORT,
@@ -361,8 +461,11 @@ export async function runEasyShip(options = {}) {
   };
   const git = (args, timeoutMs = GIT_TIMEOUT) => exec('git', args, { cwd: repoRoot, timeoutMs });
 
-  // 1. Fix scripts: any .mjs / .js / .cjs / .sh / .py file the caller names.
-  for (const script of runScripts) {
+  // 1. Fix scripts: the ones the caller names, or the repo's own scripts/easy-fix.mjs when present.
+  const fixScripts = runScripts.length > 0
+    ? runScripts
+    : fs.existsSync(path.join(repoRoot, DEFAULT_FIX_SCRIPT)) ? [DEFAULT_FIX_SCRIPT] : [];
+  for (const script of fixScripts) {
     const spec = scriptCommand(script, repoRoot);
     if (spec.error) return fail('fix script', spec.error);
     const res = await exec(spec.command, spec.args, { cwd: repoRoot, timeoutMs: LONG_TIMEOUT });
@@ -375,8 +478,7 @@ export async function runEasyShip(options = {}) {
   for (const step of checkList) {
     const res = await exec(step.command, step.args, { cwd: step.cwd ?? repoRoot, timeoutMs: LONG_TIMEOUT });
     if (!res.ok) return fail(step.name, `${step.name} failed: ${tail(res)}`);
-    const info = tail(res, 1);
-    record({ name: step.name, ok: true, info: info.slice(0, 240) });
+    record({ name: step.name, ok: true, info: summary(res) });
   }
 
   // 3. Where are we?
@@ -385,15 +487,19 @@ export async function runEasyShip(options = {}) {
   const branch = branchRes.stdout.trim();
   if (branch === 'HEAD') return fail('git', 'detached HEAD: check out main before shipping');
 
-  // 4. Commit local changes.
+  // 4. Commit local changes. Refuse first when a changed file looks like a key or credential.
   let committed = null;
   if (commit) {
-    const status = await git(['status', '--porcelain']);
+    const status = await git(['status', '--porcelain', '-uall']);
     if (!status.ok) return fail('commit', `git status failed: ${tail(status)}`);
     const dirty = lines(status.stdout).length;
     if (dirty === 0) {
       record({ name: 'commit', ok: true, info: 'nothing to commit' });
     } else {
+      const suspicious = secretLookingFiles(status.stdout);
+      if (suspicious.length > 0) {
+        return fail('commit', `refusing to commit secret-looking files: ${suspicious.join(', ')}. Move them out of the repo or add them to .gitignore, then ship again.`);
+      }
       const add = await git(['add', '-A']);
       if (!add.ok) return fail('commit', `git add failed: ${tail(add)}`);
       const made = await git(commitArgs(message, dirty));
@@ -453,7 +559,7 @@ export async function runEasyShip(options = {}) {
   let pushed = 'off';
   if (push) {
     const count = await git(['rev-list', '--left-right', '--count', 'origin/main...HEAD']);
-    const ahead = base.ok && count.ok ? Number(count.stdout.trim().split(/\s+/)[1]) : Number.NaN;
+    const ahead = base.ok && count.ok ? Number(count.stdout.trim().split(/\s+/)[1]) : null;
     if (ahead === 0) {
       pushed = 'already up to date';
       record({ name: 'push', ok: true, info: pushed });

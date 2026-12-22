@@ -88,8 +88,8 @@ repo or on the public web page named. The rest is the owner's plan.
 
 - The repo root now carries the shared rules for every tool: `AGENTS.md`
   (canonical), `CLAUDE.md` and `GEMINI.md` (both import `@AGENTS.md`),
-  `.github/copilot-instructions.md` (Copilot) and `.cursor/rules/her-mes.mdc`
-  (Cursor).
+  `.github/copilot-instructions.md` (Copilot), `.cursor/rules/her-mes.mdc`
+  (Cursor) and `.aider.conf.yml` (Aider reads `AGENTS.md`).
 - Every MCP config lists the same two servers: `buffy-easy-button` (Node, zero
   dependencies, `mcp/buffy_easy_button/server.mjs`) and
   `uncensored-local-studio` (Python via `uv`, Hermes node only). Files:

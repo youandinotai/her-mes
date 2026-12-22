@@ -161,10 +161,16 @@
   .floatbar a:hover { border-color: var(--accent); color: var(--accent); }
 
   @media (max-width: 760px) {
+    .wrap { padding-bottom: 26px; }
     .checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .row { grid-template-columns: 1fr; }
     .lamp-panel { flex-direction: column; align-items: flex-start; gap: 16px; padding: 22px 20px; }
     .lamp { width: 84px; height: 84px; }
+    /* On a phone the bar sits in the page flow, so it can never cover the links or the log. */
+    .floatbar {
+      position: static; transform: none; margin: 4px auto 22px;
+      width: calc(100% - 40px); max-width: 940px; border-radius: 20px; padding: 12px 14px;
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     body::before, .lamp.green { animation: none; }

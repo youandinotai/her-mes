@@ -68,7 +68,7 @@ branches, keep the preview server up.
   source and local GIF art is present; **yellow** when up but a ship is needed;
   **red** when down. The **Ship it** button runs the full pipeline.
 - **CLI**: `node app/scripts/easy-button.mjs status|ship|preview [--json] [--port 3101]`
-  - `ship` options: `--message "subject"`, `--run <fix-script>` (repeatable, `.mjs` / `.js` / `.cjs` / `.sh` / `.py`), `--no-commit`, `--no-push`, `--no-delete`, `--no-start`.
+  - `ship` options: `--message "subject"`, `--run <fix-script>` (repeatable, `.mjs` / `.js` / `.cjs` / `.sh` / `.py`), `--no-commit`, `--no-push`, `--no-delete`, `--no-start`. With no `--run`, a repo `scripts/easy-fix.mjs` runs first when it exists.
   - `npm run easy -- status` works from `app/`.
 - **HTTP** (loopback owner only):
   - `GET /api/easy/status` → JSON `{ ok, light, label, reasons, urls, checks }`.
@@ -84,6 +84,10 @@ branches, keep the preview server up.
   push/merge → fetch + merge `origin/main` → push `main` → delete merged local and
   remote branches → keep or start the server → fresh status. A failed check stops
   the ship before anything is committed or pushed.
+- **Guards**: one ship at a time per repo (in-process set + `.git/easy-button.lock`);
+  secret-looking files (`credentials.json`, `id_rsa`, `*.pem`, `token.json`, a
+  stray `.env.*`) refuse the commit and are listed for you; `.env.example` and
+  `*.example.*` stay allowed.
 - **Skill**: `skills/buffy-easy-button/SKILL.md`.
 
 ## Preview and deploy
@@ -101,7 +105,7 @@ branches, keep the preview server up.
 | Path | What it is |
 | --- | --- |
 | `app/src/` | React app: `App.tsx`, `components/` (AgentChat, HerPanel, WorldBook, OurStory, SettingsPanel, CardArt, ...), `cardArt.ts`, `herWardrobe.ts`, `herStyle.ts`, `useHerStyle.ts`, `types.ts`, `api.ts`, styles `styles.css` / `her.css` |
-| `app/server/` | Express API and modules: `index.mjs`, `store.mjs`, `auth.mjs`, `agent.mjs`, `diary.mjs`, `memory.mjs`, `stockImages.mjs`, `assets.mjs`, `easyButton.mjs`, `studioNode.mjs`, `content.mjs`, `localPolicy.mjs`, tests `*.test.mjs` |
+| `app/server/` | Express API and modules: `index.mjs`, `store.mjs`, `auth.mjs`, `agent.mjs`, `diary.mjs`, `memory.mjs`, `stockImages.mjs`, `assets.mjs`, `easyButton.mjs`, `easyRoutes.mjs`, `studioNode.mjs`, `content.mjs`, `localPolicy.mjs`, tests `*.test.mjs` |
 | `app/scripts/` | `easy-button.mjs` (Buffy Easy Button CLI), `studio.mjs`, `dev-api.mjs` |
 | `app/easy.html` | Buffy Easy Button page served at `/easy` |
 | `app/data/` | Local runtime data + `her-images/` art (not in git) |
@@ -119,7 +123,8 @@ and points at real server paths.
 
 | Tool | Instruction file | MCP config |
 | --- | --- | --- |
-| Codex, Freebuff, Copilot CLI, OpenCode, Aider | `AGENTS.md` | `.codex/config.toml` (Codex), `opencode.json` (OpenCode) |
+| Codex, Freebuff, Copilot CLI, OpenCode | `AGENTS.md` | `.codex/config.toml` (Codex), `opencode.json` (OpenCode) |
+| Aider | `.aider.conf.yml` (`read: [AGENTS.md]`) | none |
 | Claude Code | `CLAUDE.md` (imports `@AGENTS.md`) | `.mcp.json` |
 | Gemini CLI | `GEMINI.md` (imports `@AGENTS.md`) | `.gemini/settings.json` |
 | GitHub Copilot (VS Code) | `.github/copilot-instructions.md` | `.vscode/mcp.json` |

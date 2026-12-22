@@ -1,0 +1,3 @@
+# Aider reads the repo's shared rules on start: the same file every other AI tool reads.
+read:
+  - AGENTS.md

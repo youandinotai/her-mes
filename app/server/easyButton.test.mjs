@@ -3,7 +3,14 @@ import { test } from 'node:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { collectEasyStatus, ensureEasyServer, execFileResult, runEasyShip } from './easyButton.mjs';
+import {
+  collectEasyStatus,
+  ensureEasyServer,
+  execFileResult,
+  runEasyShip,
+  secretLookingFiles,
+  stripAnsi,
+} from './easyButton.mjs';
 
 const ok = (stdout = '') => ({ ok: true, code: 0, stdout, stderr: '', error: null });
 
@@ -260,6 +267,78 @@ test('runEasyShip rejects a missing or unsupported fix script before running che
   assert.equal(missing.failedStep, 'fix script');
   assert.match(missing.error, /not found/);
   assert.equal(missing.steps.length, 1);
+});
+
+test('stripAnsi removes colour codes and secretLookingFiles flags key-like names but allows examples', () => {
+  assert.equal(stripAnsi('\u001b[39mAdjust chunk size\u001b[0m\u001b]0;title\u0007built in 1.5s'), 'Adjust chunk sizebuilt in 1.5s');
+  assert.deepEqual(
+    secretLookingFiles(['?? credentials.json', '?? .env.example', '?? src/config.ts', ' M id_rsa', '?? token.json', '?? keys/server.pem', '?? negative-prompts.example.json', '?? notes/readme.md'].join('\n')),
+    ['credentials.json', 'id_rsa', 'token.json', 'keys/server.pem'],
+  );
+});
+
+test('runEasyShip refuses to commit a secret-looking file, and allows a .env.example', async () => {
+  const { work } = await makeTempRepo();
+  const before = await git(work, ['rev-parse', 'origin/main']);
+  const checks = [{ name: 'ok check', command: process.execPath, args: ['-e', 'process.exit(0)'], cwd: work }];
+  await fs.writeFile(path.join(work, 'credentials.json'), '{"key":"not-real"}\n');
+  await fs.writeFile(path.join(work, 'change.txt'), 'changed\n');
+
+  const refused = await runEasyShip({ repoRoot: work, port: 4599, message: 'should not land', checks, startServer: false, fetchImpl: fakeHealth(true) });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.failedStep, 'commit');
+  assert.match(refused.error, /credentials\.json/);
+  assert.equal(await git(work, ['rev-parse', 'origin/main']), before);
+  assert.equal(await git(work, ['rev-parse', 'HEAD']), before);
+  assert.match(await git(work, ['status', '--porcelain']), /credentials\.json/);
+
+  await fs.rm(path.join(work, 'credentials.json'));
+  await fs.writeFile(path.join(work, '.env.example'), 'KEY=<placeholder>\n');
+  const shipped = await runEasyShip({ repoRoot: work, port: 4599, message: 'Easy Button: example env', checks, startServer: false, fetchImpl: fakeHealth(true) });
+  assert.equal(shipped.ok, true, JSON.stringify(shipped.steps));
+  assert.equal(await git(work, ['show', 'origin/main:.env.example']), 'KEY=<placeholder>');
+});
+
+test('runEasyShip runs the repo scripts/easy-fix.mjs first when no fix script is named', async () => {
+  const { work } = await makeTempRepo();
+  await fs.mkdir(path.join(work, 'scripts'), { recursive: true });
+  await fs.writeFile(
+    path.join(work, 'scripts', 'easy-fix.mjs'),
+    "import fs from 'node:fs';\nfs.writeFileSync('auto-fixed.txt', 'fixed');\n",
+  );
+  const result = await runEasyShip({
+    repoRoot: work,
+    port: 4599,
+    message: 'Easy Button: auto fix',
+    checks: [{ name: 'ok check', command: process.execPath, args: ['-e', 'process.exit(0)'], cwd: work }],
+    startServer: false,
+    fetchImpl: fakeHealth(true),
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.steps));
+  assert.ok(result.steps.some((step) => step.name === 'fix script scripts/easy-fix.mjs'));
+  assert.equal(await git(work, ['show', 'origin/main:auto-fixed.txt']), 'fixed');
+});
+
+test('runEasyShip allows only one ship at a time: lock file and in-process guard', async () => {
+  const { work } = await makeTempRepo();
+  const checks = [{ name: 'ok check', command: process.execPath, args: ['-e', 'process.exit(0)'], cwd: work }];
+
+  const lockFile = path.join(work, '.git', 'easy-button.lock');
+  await fs.writeFile(lockFile, 'pid 1 at test\n');
+  const blocked = await runEasyShip({ repoRoot: work, port: 4599, checks, startServer: false, fetchImpl: fakeHealth(true) });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.failedStep, 'lock');
+  assert.equal(blocked.steps.length, 1);
+  await fs.rm(lockFile);
+
+  const slow = [{ name: 'slow check', command: process.execPath, args: ['-e', 'setTimeout(() => {}, 700)'], cwd: work }];
+  const first = runEasyShip({ repoRoot: work, port: 4599, message: 'Easy Button: slow', checks: slow, startServer: false, fetchImpl: fakeHealth(true) });
+  const second = await runEasyShip({ repoRoot: work, port: 4599, message: 'Easy Button: second', checks, startServer: false, fetchImpl: fakeHealth(true) });
+  assert.equal(second.ok, false);
+  assert.equal(second.failedStep, 'lock');
+  const finished = await first;
+  assert.equal(finished.ok, true, JSON.stringify(finished.steps));
+  assert.equal(await fs.stat(lockFile).catch(() => null), null, 'the lock file is removed after the ship');
 });
 
 test('ensureEasyServer reuses a running server and starts one when it is down', async () => {

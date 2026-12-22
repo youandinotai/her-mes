@@ -15,12 +15,14 @@ test('every AI entry file exists and points to the shared rules in AGENTS.md', (
     'GEMINI.md',
     '.github/copilot-instructions.md',
     '.cursor/rules/her-mes.mdc',
+    '.aider.conf.yml',
   ];
   for (const file of entries) assert.ok(exists(file), `${file} exists`);
   assert.match(read('CLAUDE.md'), /@AGENTS\.md/);
   assert.match(read('GEMINI.md'), /@AGENTS\.md/);
   assert.match(read('.github/copilot-instructions.md'), /AGENTS\.md/);
   assert.match(read('.cursor/rules/her-mes.mdc'), /^---\n[\s\S]*alwaysApply: true[\s\S]*---/);
+  assert.match(read('.aider.conf.yml'), /read:\s*\n\s*- AGENTS\.md/);
   const agents = read('AGENTS.md');
   for (const needle of [
     '21+',
@@ -32,52 +34,92 @@ test('every AI entry file exists and points to the shared rules in AGENTS.md', (
     'easy-button.mjs',
     'easy_status',
     'easy_ship',
+    'scripts/easy-fix.mjs',
     'skills/buffy-easy-button/SKILL.md',
     'mcp/buffy_easy_button/server.mjs',
+    '.aider.conf.yml',
     'Freebuff',
   ]) {
     assert.ok(agents.includes(needle), `AGENTS.md mentions ${needle}`);
   }
 });
 
-test('all MCP configs list the Buffy Easy Button and the local studio with real server paths', () => {
-  const jsonConfigs = ['.mcp.json', '.gemini/settings.json', '.cursor/mcp.json', '.vscode/mcp.json', 'opencode.json'];
-  for (const file of jsonConfigs) {
+test('all MCP configs list the Buffy Easy Button and the local studio in the shape each client reads', () => {
+  const serversWant = {
+    'buffy-easy-button': 'mcp/buffy_easy_button/server.mjs',
+    'uncensored-local-studio': 'mcp/uncensored_local_studio/server.py',
+  };
+
+  // Claude Code (.mcp.json), Gemini CLI (.gemini/settings.json) and Cursor (.cursor/mcp.json) share one shape.
+  for (const file of ['.mcp.json', '.gemini/settings.json', '.cursor/mcp.json']) {
     const config = JSON.parse(read(file));
-    const servers = config.mcpServers || config.servers || config.mcp;
-    assert.ok(servers && typeof servers === 'object', `${file} has a server map`);
-    for (const name of ['buffy-easy-button', 'uncensored-local-studio']) {
-      const entry = servers[name];
+    assert.ok(config.mcpServers && !config.servers, `${file} uses mcpServers`);
+    for (const [name, wanted] of Object.entries(serversWant)) {
+      const entry = config.mcpServers[name];
       assert.ok(entry, `${file} lists ${name}`);
-      const parts = Array.isArray(entry.command) ? entry.command : [entry.command, ...(entry.args || [])];
-      assert.ok(parts.every((part) => typeof part === 'string' && part.length > 0), `${file} ${name} parts`);
-      const wanted = name === 'buffy-easy-button' ? 'mcp/buffy_easy_button/server.mjs' : 'mcp/uncensored_local_studio/server.py';
-      assert.ok(parts.some((part) => part.includes(wanted)), `${file} ${name} points at ${wanted}`);
+      assert.equal(typeof entry.command, 'string', `${file} ${name} command is a string`);
+      assert.ok(Array.isArray(entry.args), `${file} ${name} args is an array`);
+      assert.ok(entry.args.some((part) => part.includes(wanted)), `${file} ${name} points at ${wanted}`);
     }
   }
+
+  // VS Code / Copilot reads `servers` with an explicit stdio type.
+  const vscode = JSON.parse(read('.vscode/mcp.json'));
+  assert.ok(vscode.servers && !vscode.mcpServers, '.vscode/mcp.json uses servers');
+  for (const [name, wanted] of Object.entries(serversWant)) {
+    const entry = vscode.servers[name];
+    assert.ok(entry, `.vscode/mcp.json lists ${name}`);
+    assert.equal(entry.type, 'stdio', `.vscode/mcp.json ${name} type`);
+    assert.equal(typeof entry.command, 'string');
+    assert.ok(entry.args.some((part) => part.includes(wanted)), `.vscode/mcp.json ${name} points at ${wanted}`);
+  }
+
+  // OpenCode: local MCP servers take one command array and an enabled flag.
+  const opencode = JSON.parse(read('opencode.json'));
+  assert.ok(Array.isArray(opencode.instructions) && opencode.instructions.includes('AGENTS.md'));
+  for (const [name, wanted] of Object.entries(serversWant)) {
+    const entry = opencode.mcp[name];
+    assert.ok(entry, `opencode.json lists ${name}`);
+    assert.equal(entry.type, 'local', `opencode.json ${name} type`);
+    assert.equal(entry.enabled, true, `opencode.json ${name} enabled`);
+    assert.ok(Array.isArray(entry.command) && entry.command.some((part) => part.includes(wanted)), `opencode.json ${name} command`);
+  }
+
+  // Codex CLI reads TOML tables.
+  const toml = read('.codex/config.toml');
+  assert.match(toml, /\[mcp_servers\.buffy-easy-button\]\s*\ncommand = "node"\s*\nargs = \["mcp\/buffy_easy_button\/server\.mjs"\]/);
+  assert.match(toml, /\[mcp_servers\.uncensored-local-studio\]\s*\ncommand = "uv"\s*\nargs = \[[^\]]*mcp\/uncensored_local_studio\/server\.py[^\]]*\]/);
+  assert.ok(!/sk-[a-z0-9]{16,}/i.test(toml), 'no keys in config');
+
   for (const rel of [
     'mcp/buffy_easy_button/server.mjs',
     'mcp/uncensored_local_studio/server.py',
     'app/server/easyButton.mjs',
+    'app/server/easyRoutes.mjs',
     'app/scripts/easy-button.mjs',
     'app/easy.html',
   ]) {
     assert.ok(exists(rel), `${rel} exists`);
   }
-
-  const toml = read('.codex/config.toml');
-  assert.match(toml, /\[mcp_servers\.buffy-easy-button\]/);
-  assert.match(toml, /\[mcp_servers\.uncensored-local-studio\]/);
-  assert.match(toml, /mcp\/buffy_easy_button\/server\.mjs/);
-  assert.match(toml, /mcp\/uncensored_local_studio\/server\.py/);
-  assert.ok(!/sk-[a-z0-9]{16,}/i.test(toml), 'no keys in config');
 });
 
 test('the Buffy Easy Button skill and its YAML metadata are complete', () => {
   const skill = read('skills/buffy-easy-button/SKILL.md');
-  assert.match(skill, /^---\nname: buffy-easy-button\n/);
-  assert.match(skill, /description:/);
-  for (const needle of ['easy_status', 'easy_ship', 'easy_preview', '/easy', 'easy-button.mjs', 'X-Easy-Button']) {
+  const front = skill.match(/^---\n([\s\S]*?)\n---\n/);
+  assert.ok(front, 'SKILL.md has YAML frontmatter');
+  for (const key of ['name: buffy-easy-button', 'description:', 'version:', 'license:', 'metadata:']) {
+    assert.ok(front[1].includes(key), `frontmatter has ${key}`);
+  }
+  for (const needle of [
+    'easy_status',
+    'easy_ship',
+    'easy_preview',
+    '/easy',
+    'easy-button.mjs',
+    'X-Easy-Button',
+    'scripts/easy-fix.mjs',
+    'lock',
+  ]) {
     assert.ok(skill.includes(needle), `skill mentions ${needle}`);
   }
   const yaml = read('skills/buffy-easy-button/agents/openai.yaml');

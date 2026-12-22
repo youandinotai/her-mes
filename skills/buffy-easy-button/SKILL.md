@@ -53,7 +53,7 @@ while there are merely uncommitted or unpushed changes; the git badge shows them
   - `node app/scripts/easy-button.mjs preview` — make sure the server is up and print the URLs.
   - `node app/scripts/easy-button.mjs ship` — the full pipeline.
     - `--message "subject"` commit subject; a body can follow after a newline.
-    - `--run <script>` run a fix script first; repeatable; `.mjs`, `.js`, `.cjs`, `.sh` or `.py`.
+    - `--run <script>` run a fix script first; repeatable; `.mjs`, `.js`, `.cjs`, `.sh` or `.py`. With no `--run`, a repo `scripts/easy-fix.mjs` runs first when it exists.
     - `--no-commit`, `--no-push`, `--no-delete`, `--no-start` skip a step.
   - Inside `app/`: `npm run easy -- status`.
 - **HTTP** (loopback owner only, `HM_EASY_DISABLED=1` turns it off):
@@ -92,11 +92,16 @@ while there are merely uncommitted or unpushed changes; the git badge shows them
 
 ## What ship does, in order
 
-1. **Fix scripts** — each path must exist and be `.mjs` / `.js` / `.cjs` / `.sh` / `.py`.
+1. **Fix scripts** — the scripts named with `--run` / `run_scripts`, else the
+   repo's own `scripts/easy-fix.mjs` when present. Each path must exist and be
+   `.mjs` / `.js` / `.cjs` / `.sh` / `.py`.
 2. **Checks** — typecheck (`tsc --noEmit`), build (`vite build`), tests
    (`node --test` on `app/src/*.test.ts` and `app/server/*.test.mjs`).
 3. **Commit** — `git add -A` and a commit when the tree is dirty. The message
    gets the `🤖 Generated with Freebuff` / `Co-Authored-By: Freebuff` footer.
+   Before anything is staged, a secret guard refuses files whose names look
+   like keys or credentials (`credentials.json`, `id_rsa`, `*.pem`, `token.json`,
+   a stray `.env.*`). `.env.example` and `*.example.*` are allowed.
 4. **Feature branch** — when HEAD is not `main`: push the branch, check out
    `main`, merge the branch.
 5. **Merge `origin/main`** — fetch, and when `origin/main` is ahead merge it into
@@ -111,6 +116,12 @@ while there are merely uncommitted or unpushed changes; the git badge shows them
 
 ## Pitfalls
 
+- **One ship at a time.** A ship holds an in-process guard and a
+  `.git/easy-button.lock` file. A second ship started from another tab, the CLI
+  or the MCP gets `failedStep: "lock"` and changes nothing. A lock older than
+  30 minutes is treated as stale and removed.
+- **The secret guard is name-based.** It catches key-like file names, not a
+  secret pasted inside an ordinary source file. Read your diff before you ship.
 - **`PORT=0` in a Freebuff shell.** Set `PORT=3101` explicitly. The Easy Button
   always passes its own port when it starts the server.
 - **A running server keeps old server code.** Ship restarts nothing that is
@@ -134,7 +145,7 @@ while there are merely uncommitted or unpushed changes; the git badge shows them
 | `app/easy.html` | The `/easy` page (light, checks, Ship it button, status bar) |
 | `app/scripts/easy-button.mjs` | CLI: `status`, `preview`, `ship` |
 | `mcp/buffy_easy_button/server.mjs` | MCP stdio server: `easy_status`, `easy_ship`, `easy_preview` |
-| `app/server/index.mjs` | Routes `/easy`, `/api/easy/status`, `/api/easy/ship` |
+| `app/server/easyRoutes.mjs` | Routes `/easy`, `/api/easy/status`, `/api/easy/ship` (mounted from `index.mjs`) |
 | `app/server/easyButton.test.mjs` | Engine tests on throwaway git repos (no network, no real push) |
 | `app/server/easyButtonMcp.test.mjs` | MCP handshake, tool list, `easy_status` over stdio |
 | `app/server/easyRoutes.test.mjs` | Loopback guard, confirmation header, origin check, disable flag |

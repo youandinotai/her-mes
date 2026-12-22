@@ -19,7 +19,10 @@ is in `app/data/her-images/`; yellow means up but a ship is needed; red means
 down. **Ship it** runs, in order: optional fix scripts, typecheck, build, the
 full test suite, commit, merge, push `main`, delete merged branches, and keep or
 start the preview server. A failed check stops the ship before anything is
-committed or pushed.
+committed or pushed. With no fix script named, a repo `scripts/easy-fix.mjs`
+runs first when it exists. Only one ship runs at a time (lock file in `.git`),
+and a secret-looking file (`credentials.json`, `id_rsa`, `*.pem`, `token.json`,
+a stray `.env.*`) refuses the commit; `.env.example` stays allowed.
 
 - CLI: `node app/scripts/easy-button.mjs status|ship|preview` (`--json`, `--message "..."`, `--run <fix-script>`, `--no-push`, `--no-delete`, `--no-commit`, `--no-start`). Inside `app/`: `npm run easy -- status`.
 - HTTP: `GET /api/easy/status`, `POST /api/easy/ship` (header `X-Easy-Button: ship`). `HM_EASY_DISABLED=1` turns the button off.
@@ -31,8 +34,11 @@ committed or pushed.
 Every coding agent reads the same rules: `AGENTS.md` at the repo root is the
 canonical file. `CLAUDE.md` (Claude Code) and `GEMINI.md` (Gemini CLI) import it;
 `.github/copilot-instructions.md` (Copilot) and `.cursor/rules/her-mes.mdc`
-(Cursor) point to it. `app/server/agentSetup.test.mjs` checks that each entry
-file and MCP config exists, parses, and names real server paths.
+(Cursor) point to it; `.aider.conf.yml` makes Aider read it too. The MCP configs
+(`.mcp.json`, `.gemini/settings.json`, `.cursor/mcp.json`, `.vscode/mcp.json`,
+`.codex/config.toml`, `opencode.json`) list the same two servers.
+`app/server/agentSetup.test.mjs` checks that each entry file and MCP config
+exists, parses, matches the client's shape, and names real server paths.
 
 ## Soul Memory diary
 

@@ -49,11 +49,7 @@ if (flags.help || !['status', 'ship', 'preview'].includes(command)) {
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
-const dot = (light) => {
-  const glyph = light === 'green' ? '●' : light === 'yellow' ? '●' : '●';
-  const code = light === 'green' ? '32;1' : light === 'yellow' ? '33;1' : '31;1';
-  return paint(code, glyph);
-};
+const dot = (light) => paint(light === 'green' ? '32;1' : light === 'yellow' ? '33;1' : '31;1', '●');
 
 function printStatus(status) {
   console.log(`${dot(status.light)} ${paint(status.light === 'green' ? '32;1' : status.light === 'yellow' ? '33;1' : '31;1', status.label)}  (${status.light.toUpperCase()})`);
@@ -107,10 +103,10 @@ if (flags.json) {
     console.log(`${dot(result.light)} shipped — ${result.status.label}`);
     if (result.commit) console.log(`  commit  ${result.commit}`);
     if (result.mergedBranch) console.log(`  merged  ${result.mergedBranch} into main`);
+    if (result.mergedOrigin && result.mergedOrigin !== 'none') console.log(`  merged  ${result.mergedOrigin}`);
     console.log(`  push    ${result.pushed}`);
     console.log(`  app     ${result.urls.app}`);
     console.log(`  easy    ${result.urls.easy}`);
-    console.log(`  preview ${result.urls.preview}`);
   } else {
     console.log(`${dot('red')} ship stopped at "${result.failedStep}": ${result.error}`);
     console.log('  Nothing was committed or pushed after the failed step.');

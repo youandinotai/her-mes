@@ -144,6 +144,13 @@ async function handle(message) {
 }
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+// Piped clients often send every request and close stdin at once. Answer them
+// all first: the process exits only when stdin is closed AND no call is in flight.
+let inFlight = 0;
+let closing = false;
+const exitWhenDrained = () => {
+  if (closing && inFlight === 0) process.exit(0);
+};
 input.on('line', (line) => {
   const text = line.trim();
   if (!text) return;
@@ -154,6 +161,17 @@ input.on('line', (line) => {
     send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     return;
   }
-  void handle(message);
+  inFlight += 1;
+  handle(message)
+    .catch((error) => {
+      send({ jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32603, message: String(error?.message || error) } });
+    })
+    .finally(() => {
+      inFlight -= 1;
+      exitWhenDrained();
+    });
 });
-input.on('close', () => process.exit(0));
+input.on('close', () => {
+  closing = true;
+  exitWhenDrained();
+});

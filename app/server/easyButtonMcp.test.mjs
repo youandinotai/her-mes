@@ -89,3 +89,42 @@ test('the Buffy Easy Button MCP server handshakes, lists its tools and answers e
     child.kill();
   }
 });
+
+test('the MCP server finishes in-flight tool calls before it exits when stdin closes', async () => {
+  const port = await freePort();
+  const child = spawn(process.execPath, ['mcp/buffy_easy_button/server.mjs'], {
+    cwd: ROOT,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.on('data', (chunk) => {
+    out += String(chunk);
+  });
+  child.stdin.write(
+    `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pipe-test', version: '1.0.0' } },
+    })}\n`,
+  );
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+  child.stdin.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'easy_status', arguments: { port } } })}\n`,
+  );
+  child.stdin.end();
+
+  const code = await Promise.race([
+    new Promise((resolve) => child.once('exit', resolve)),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('the MCP server did not exit after stdin closed')), 15000)),
+  ]);
+  assert.equal(code, 0);
+  const replies = out
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(replies.map((reply) => reply.id).sort(), [1, 2]);
+  const status = JSON.parse(replies.find((reply) => reply.id === 2).result.content[0].text);
+  assert.equal(status.light, 'red');
+  assert.equal(status.checks.server.ok, false);
+});

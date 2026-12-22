@@ -21,6 +21,14 @@ test('studio node client defaults to the literal loopback URL on port 4311', asy
   }
 });
 
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
 /** True when another process already listens on the studio's default loopback port. */
 function portBusy(port, host = '127.0.0.1') {
   return new Promise((resolve) => {
@@ -75,7 +83,49 @@ test('Express defaults to loopback port 3101 and preserves the closed SFW gate',
         assert.notEqual(child.exitCode, 0, `default server exited cleanly while port 3101 was busy: ${stdout}${stderr}`);
         assert.match(stderr, /EADDRINUSE/);
         assert.match(stderr, /http:\/\/127\.0\.0\.1:3101/);
-        t.diagnostic('port 3101 is held by the running studio; the default was verified through the bind error.');
+
+        // The closed SFW gate still runs, on a free port with a fresh data dir.
+        const gatePort = await freePort();
+        const gateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-env-gate-'));
+        const gate = spawn(process.execPath, ['server/index.mjs'], {
+          cwd: APP_ROOT,
+          env: {
+            ...env,
+            PORT: String(gatePort),
+            HM_DATA_DIR: gateDir,
+            HM_HER_IMAGE_DIR: path.join(gateDir, 'her-images'),
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        try {
+          let gateStatus;
+          for (let attempt = 0; attempt < 120; attempt += 1) {
+            if (gate.exitCode !== null || gate.signalCode !== null) break;
+            try {
+              const response = await fetch(`http://127.0.0.1:${gatePort}/api/status`);
+              if (response.ok) {
+                gateStatus = await response.json();
+                break;
+              }
+            } catch { /* starting */ }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          assert.equal(gate.exitCode, null, 'the free-port gate server exited early');
+          assert.equal(gateStatus?.ok, true, 'the free-port gate server did not start');
+          assert.equal(gateStatus.minAge, 21);
+          const gateMe = await fetch(`http://127.0.0.1:${gatePort}/api/me`).then((response) => response.json());
+          assert.equal(gateMe.verified, false);
+          assert.equal(gateMe.lane, 'sfw');
+          assert.equal(gateMe.nsfwUnlocked, false);
+        } finally {
+          if (gate.exitCode === null && gate.signalCode === null) {
+            const exited = new Promise((resolve) => gate.once('exit', resolve));
+            gate.kill();
+            await exited;
+          }
+          await fs.rm(gateDir, { recursive: true, force: true });
+        }
+        t.diagnostic('port 3101 is held by the running studio; the default was verified through the bind error and the closed SFW gate on a free port.');
         return;
       }
       // The port was freed between the probe and the spawn: fall through to the live check.
