@@ -849,6 +849,27 @@ def _execute_job(job: Job) -> None:
 # --------------------------------------------------------------------------
 
 
+def _blender_bridge():
+    """Import the stdlib bridge only when a Blender tool is called."""
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from studio_node.blender_mcp import BlenderBridge
+    return BlenderBridge()
+
+
+@mcp.tool()
+def blender_status() -> dict:
+    """Report local Blender availability without starting a render."""
+    return _blender_bridge().status()
+
+
+@mcp.tool()
+def render_blender_world(world: dict, options: dict | None = None) -> dict:
+    """Render a structured SFW world locally; no code or cloud assets accepted."""
+    return _blender_bridge().render(world, options)
+
+
 @mcp.tool()
 def studio_status() -> dict:
     """Health of the local Uncensored Local Studio, its image backend and its LLM."""

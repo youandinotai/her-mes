@@ -25,6 +25,71 @@ pushed back there.
   `build_avatar_glb` and `preset: "mannequin"`.
 - `build_mannequin.py` rebuilds the fixture with Blender when the asset changes.
 
+### Owner-supplied animated GLB preview
+
+Set `HM_MANNEQUIN_PREVIEW` to an absolute local GLB path before starting the
+studio. The Express server then serves that file only at the adult-gated LOD1
+route; LOD0, LOD2, and every checked-in source asset remain unchanged. Keep the
+owner-supplied binary in private runtime storage, not in Git.
+
+```powershell
+$env:HM_MANNEQUIN_PREVIEW = 'C:\private\preview\animated-model.glb'
+.\scripts\studio-boot.ps1
+```
+
+When the GLB contains animation clips, the world scene exposes a **Motion**
+selector plus **Play/Pause**. Embedded clips drive the real Three.js rig;
+reduced-motion preference starts playback paused. Remove the environment
+variable and restart the owned Express process to restore the checked-in LOD1.
+This is a local preview override, not proof of aesthetic improvement, full
+deployment, phone access, or reboot recovery.
+
+### Rig Studio, motion, and scenery
+
+Rig Studio edits the avatar in the existing live scene. Local GLB and
+self-contained glTF imports are limited to 100 MB; external buffer/image resources
+are rejected, and no file is uploaded. The audit reports real bones, skinned
+meshes, weighted vertices, embedded clips, and canonical anatomy roles. Ordinary
+imports establish the baseline used by **Reset**. While an armature-only template
+is active, a wholly unskinned mesh import is fitted and appended without replacing
+that template baseline; an already-rigged import replaces the template instead.
+Empty or invalid imports leave both the current rig and its baseline unchanged.
+
+- **Rig. Refine.** Create human (48 bones), quadruped (23), or fantasy (57)
+  armatures; add bounded tail chains or individual three-joint finger chains;
+  inspect skeletons; and auto-bind only unskinned meshes. Existing skin weights
+  are preserved. Prompt commands are deterministic and fully local—no hosted
+  model interprets them. Initial transferred weights require artistic refinement,
+  and adding tail bones does not invent tail geometry. A partial weight transfer
+  that would require a fifth influence is refused before mutation and disclosed;
+  unchanged vertices are not counted as rebound. Auto-bind preserves authored
+  local/world matrices even when automatic matrix updates are disabled. Edit
+  totals survive Studio remounts and mesh appends, and clear for replacement or
+  template baselines and Reset.
+- **Animate.** Choose an embedded clip or any of 256 procedural presets (16 motion
+  families × 4 tempos × 4 amplitudes), then play/pause, change speed, loop, and
+  seek. The grouped menu reports how many presets fit the current rig. Generated
+  tracks move every available bone with a matching role, including numbered
+  secondary wings, and disclose partial motion and missing anatomy. Non-looping
+  clips can be explicitly replayed after completion, including from the exact end
+  of the timeline. Export writes a
+  self-contained GLB with the edited rig and only the selected clip. These presets
+  are not motion capture or production-quality arbitrary-character animation.
+- **Scenery.** Control room, Night observatory, Forest clearing, and Desert ruins
+  change real background, fog, floor, lighting, and procedural set dressing. Grid
+  and auto-orbit settings persist separately per world. Reduced motion starts
+  playback paused and disables automatic orbit; changing the preference live
+  pauses playback without later auto-resuming it. Explicit Play remains available.
+  Scenery is procedural, not a photorealistic finished world.
+- **Presentation.** Active UI uses textual agent status and mature studio copy,
+  not cartoon HER/Hermes pets or mascot sprites. Archived pet modules and existing
+  `hm_pet` storage are retained but unreachable and unused by the active app.
+
+The supplied animated model starts with seven deform joints, no articulated leg
+chain, and grouped rather than individual fingers. Templates are armatures, not
+finished realistic characters. Functional import/export and deformation tests do
+not establish subjective visual improvement; that remains the owner's judgment.
+
 ## Prompt
 
 `HERMES_PROMPT.md` is the full system prompt for any model. Paste it into an
@@ -37,6 +102,7 @@ provider's own safety layer still runs; this prompt does not remove it.
 - `HERMES_PROMPT.md` — Her-Me's adult soul.
 - `MISSION_OS_PROMPT.md` — clean-lane Mission OS 3D technical director.
 - `PROMPT_HANDOFF.md` — the index and the local app status.
+- `docs/HERMES-MAUS-HANDOFF.md` — current deployment state, safety boundaries, and the remaining owner-observed recovery sequence for the next agent.
 - Docs MCP: https://gitmcp.io/Youandinotai/her-mes
 
 Load one prompt per lane. The clean prompt is not part of Her-Me's soul, and the
@@ -104,6 +170,7 @@ run can't silently test pre-fix code.
 
 ```
 bash tests/run_e2e.sh test_save_fallback.py   # ~1s, no GPU - save contract + fallback
+bash tests/run_e2e.sh test_age_gate.py         # 21+ prompt/character gate patterns
 bash tests/run_e2e.sh test_generation_lock.py  # ~1s, no GPU - concurrent jobs serialize
 bash tests/run_e2e.sh e2e_studio_test.py       # ~72s - one real render, end to end
 bash tests/run_e2e.sh verify_fixes.py         # ~72s - age/bypass gates + LLM-down contract
@@ -124,6 +191,7 @@ concurrent renders from different processes can still contend.
 - `MISSION_OS_PROMPT.md` — the clean-lane 3D technical director prompt. Never load it in the adult profile.
 - `PROMPT_HANDOFF.md` — the two-lane handoff index and the local app status.
 - `docs/original-soul.md` — the previous soul (research-agent default), kept for rollback.
+- `docs/OPEN-BOOK.md` — AI-assisted authorship, accountability, learning from failures, compliance intent, and the repository preservation rule.
 - `PLAN.md` — the build plan: soul → skills/MCPs → 3D avatar dashboard (openclaw + hermes in parallel).
 - `mcp/uncensored_local_studio/server.py` — the local studio MCP (9 tools). Fail-closed judge, non-blocking jobs, quarantine on flag.
 - `skills/nsfw-local-studio/SKILL.md` — the skill that drives the studio (submitted → poll → deliver).
@@ -146,35 +214,155 @@ checklist and `skills/nsfw-local-studio/SKILL.md` for the procedure.
 
 3D runs through the `blender` MCP against the local Blender 5.3 install.
 
-## Studio app (browser)
+## Mission Control local deployment
 
-`app/` is the browser studio: an age-gated world book, cast, quest lab, live 3D
-blockout and an agent that drives all of it. The model chooses a tool, the server
-writes it to the world, the preview updates in the same response.
+`app/` is the 21+ browser studio: world book, cast, quest lab, live 3D blockout,
+guided creator, narration, and an agent that writes to the active world. This
+deployment is **personal, single-admin, and pre-commercial**: no customers,
+shipping, acceptance of funds, checkout, payments, commerce, multi-tenancy, or
+paywalls. All admin capabilities remain visible to the owner; authentication is
+for privacy and adult-lane safety, not monetization.
 
+### Runtime configuration and secrets
+
+The real runtime file is `%LOCALAPPDATA%\HerMeStudio\studio.env`. The repository’s
+`.env.example` is a placeholder reference, not the file loaded by the launcher.
+GitHub Secrets are CI-only and are not read by this local deployment; no GitHub
+token is needed to run Mission Control locally. Import an owner-supplied source
+file without displaying its contents:
+
+```powershell
+.\scripts\import-local-env.ps1 `
+  -SourcePath 'C:\path\to\owner-supplied.env' `
+  -DestinationPath "$env:LOCALAPPDATA\HerMeStudio\studio.env"
 ```
-cd app
-npm install
-npm run build
-npm run studio       # web app + Python studio node
+
+The importer reads exactly `OMNIROUTE_API_KEY` and `CHEAPER_INFERENCE_API_KEY`,
+ignores unrelated source values, preserves existing non-empty `HM_ADMIN_KEY` and
+`STUDIO_TOKEN` values or generates random replacements, and applies an owner-only
+ACL. Never paste real keys into documentation, logs, commits, or chat.
+
+### Start the ordered local stack
+
+```powershell
+npm --prefix app ci
+.\scripts\studio-boot.ps1
 ```
 
-`npm run studio` starts both services. `npm start` starts only the web app.
-For hot reload, run `npm run dev:api` and `npm run dev` in two terminals.
+Use the deployment launcher rather than the development helper. The normal
+launcher opens `http://127.0.0.1:3101` and leaves its watchdog running. Use
+`-NoSupervise` to start and exit, `-NoBrowser` to suppress the browser, `-Build`
+to build first, or `-DryRun` to preview without launching, building, opening a
+browser, or changing tasks.
+
+| Start order | Service | Literal loopback address | Health gate |
+|---:|---|---|---|
+| 1 | Ollama | `127.0.0.1:11434` | `/api/tags` |
+| 2 | OmniRoute | `127.0.0.1:20128` | `/api/health` |
+| 3 | Her-Me Python compute node | `127.0.0.1:4311` | `/health` |
+| 4 | Her-Me Express / Mission Control | `127.0.0.1:3101` | `/api/health` |
+
+The launcher never takes a port from an existing owner. Existing listeners must
+be loopback-only and have a recognized executable; otherwise startup fails closed
+and leaves the listener untouched. State and logs are under
+`%LOCALAPPDATA%\HerMeStudio`. See [docs/STUDIO-BOOT.md](docs/STUDIO-BOOT.md) for
+scheduled recovery, Tailscale owner steps, verification, and troubleshooting.
+
+### Provider lanes, narration, and motion
+
+[docs/SETUP-PROVIDER-AUTH.md](docs/SETUP-PROVIDER-AUTH.md) contains the OmniRoute
+dry-run/apply workflow and verified local model configuration. Interactive NSFW
+writing and judging require the local adult combo. Hosted providers, including
+Cheaper Inference, are SFW-only; a loopback gateway address alone does not prove
+local execution. The guided creator orders lane choices **NSFW then SFW**, groups
+genre/dynamics/vibe chips, and shows live provider/model states.
+
+Narration uses pinned Kokoro ONNX assets on **CPU only**, with verified voices
+`af_heart` and `af_bella`:
+
+```powershell
+.\scripts\install-local-tts.ps1
+& "$env:LOCALAPPDATA\HerMeStudio\venvs\tts\Scripts\python.exe" .\scripts\verify-local-tts.py
+```
+
+The verifier blocks socket connections and writes synthetic WAVs only to ignored
+`outputs/tts-verification`. `python scripts/verify-local-tts.py --help` exits
+before loading the narration adapter or creating output directories. The app
+rejects narration WAV responses over 64 MiB, using `Content-Length` when present
+and a streaming byte ceiling otherwise.
+
+Motion conversion uses the Bear compatibility rig, separate 128-frame chunks, at
+most 4096 frames / 32 chunks, `dino_batch_size=1`, and serialized jobs. It does
+**not** claim human retargeting, seamless stitching, visual-quality approval, or
+lag-free simultaneous GPU rendering. `scripts/verify-motion-product.py` selects
+original private media from `.tmp/mocap-spike/all-inputs.json`; it has no
+synthetic-input mode and must not be run where that media is off limits.
+
+### Verification and current access status
+
+The full Python suite needs MCP and pywin32 in addition to the established global
+test interpreter. Keep these verification dependencies out of Kokoro’s
+`studio_node/requirements.txt`. From the repository root, create the ignored
+scratch target and use global `python` directly—not `uv` or a venv launcher—to
+preserve process identity. Run this setup and the tests in the same PowerShell
+session:
+
+```powershell
+New-Item -ItemType Directory -Force '.tmp\task8-test-env\Lib\site-packages' | Out-Null
+python -m pip install --disable-pip-version-check --target '.tmp\task8-test-env\Lib\site-packages' -r 'tests\requirements-verification.txt'
+$site = (Resolve-Path '.tmp\task8-test-env\Lib\site-packages').Path
+$env:PYTHONPATH = "$site;$site\pywin32_system32;$site\win32;$site\win32\lib"
+python -c "import sys; from importlib.metadata import version; print('executable=' + sys.executable); print('mcp==' + version('mcp')); print('pywin32==' + version('pywin32'))"
+python -m pytest tests -q
+```
+
+The identity check must report `mcp==2.3.0` and `pywin32==311`. Before the server
+and Python suites, stop only a verified owned Her-Me preview listening on
+`127.0.0.1:3101`; both suites cover default-port/startup behavior. Run them
+without exclusions, restore the preview afterward, and recheck `/api/health`.
+Never use a deselect to hide a product failure.
+
+Run the remaining verification from the repository root:
+
+```powershell
+node --test app/server/*.test.mjs
+node --experimental-strip-types --test "app/src/**/*.test.ts"
+npm --prefix app run typecheck
+npm --prefix app run build
+.\scripts\verify-startup-recovery.ps1
+.\scripts\verify-private-deployment.ps1 -RedactionSelfTest
+```
+
+The redaction self-test requires at least one nonempty owner, OmniRoute,
+Cheaper Inference, or Studio token secret in the protected runtime file or
+process environment. It supports file-only and process-only configurations and
+prints no secret values. `verify-private-deployment.ps1` without
+`-RedactionSelfTest` is a live verifier that activates and restores providers;
+run it only when those mutations are authorized. The startup verifier is
+read-only, but healthy services do not prove
+that scheduled tasks exist or that a reboot succeeded.
+
+The intended owner-only tailnet URLs are
+`https://studio-4070ti.tail58b3ed.ts.net/` and
+`https://studio-4070ti.tail58b3ed.ts.net:8443/`; they are **not currently
+Serve-verified**. Tailscale administration/ACL/tag/Serve setup, visible-UAC task
+registration and direct registered-task/session validation, Pinokio GUI
+observation, S24 Ultra phone observation, and an actual reboot remain owner-only
+checks. Remote MCP stays disabled unless authentication, scope enforcement, and
+wrong-scope rejection all pass.
 
 - **Age gate:** 21+ is checked on the server from a date of birth. Every read
   and write needs the signed session; the adult lane is hidden from the safe
   lane, and adult characters must be 21 or older.
-- **Models:** two cloud models only, both through Ollama — Kimi K3.1 Pro
-  (`kimi-k3.1-pro:cloud`) and MiniMax M3 (`minimax-m3:cloud`). Add a local Ollama
-  model if you want one. The stock `:cloud` tags are Ollama's own models, not
-  abliterated builds; point the model field at your own uncensored build if you
-  host one.
+- **Models:** the adult lane accepts only a loopback provider and a locally
+  hosted model. Stock `:cloud` tags are rejected even behind a loopback Ollama
+  URL because they can proxy to a cloud model. Clean-lane provider settings are
+  separate; missing local adult services fail closed.
 - **3D:** three.js renders the world live. The Python studio node builds GLB
   files in-house and drives Blender for renders.
 - **Export:** each world downloads as a design brief (Markdown), full world JSON,
   or a GLB. JSON and text also import back into a world.
-- **Images:** Grok Imagine through the xAI API, then two vision judges.
+- **Images:** adult-lane generation and judging are loopback-only and fail closed when no local service is configured. Adult image generation additionally requires both explicit **Verified local image execution** and **Allow adult 21+ image generation** settings; a loopback URL alone never authorizes it. Cloud image endpoints, cloud models, and remote adult result URLs are rejected before transmission. SFW image providers remain configurable.
 
 ## Studio node (Python + Blender)
 
@@ -182,7 +370,7 @@ For hot reload, run `npm run dev:api` and `npm run dev` in two terminals.
 work uses that machine's CPU and GPU, not this VM.
 
 ```
-python studio_node/server.py        # http://127.0.0.1:4310
+python studio_node/server.py        # http://127.0.0.1:4311
 export BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe"
 ```
 
@@ -196,20 +384,30 @@ export BLENDER_PATH="C:/Program Files/Blender Foundation/Blender 5.3/blender.exe
   through `blender_ops.py`. VRM needs a rigged armature and the VRM add-on; the
   blockout has no bones, so VRM fails with that reason until you rig it. A GLB
   export always works.
-- **Security:** the service binds to 127.0.0.1 and needs the token in
-  `studio_node/.token` (created on first run, gitignored). Adult jobs must carry
+- **Security:** the service binds to 127.0.0.1 and uses `STUDIO_TOKEN` from the
+  protected runtime environment, falling back to the gitignored
+  `studio_node/.token` for standalone development. Adult jobs must carry
   `ageVerified: true` from the gated app.
-- **Model setup:** run `ollama signin` on the studio node, then `ollama run
-  minimax-m3:cloud` and `ollama run kimi-k3.1-pro:cloud` once. The app's presets
-  point at `http://127.0.0.1:11434/v1`.
-- **Images:** set an xAI API key in Setup. The website sign-in cannot be used by
-  the API. The model defaults to `grok-imagine-image-2.0` at
-  `https://api.x.ai/v1`.
+- **Model setup:** use the verified local Ollama models and OmniRoute combo in
+  `docs/SETUP-PROVIDER-AUTH.md`. Do not configure `:cloud` models for NSFW work;
+  the local provider URL is `http://127.0.0.1:11434/v1`.
+- **Images:** configure a local image endpoint and model in Setup for the adult
+  lane, then explicitly enable verified local execution and the adult-image
+  capability. Legacy or incomplete settings migrate to hosted/SFW-only behavior.
+  No adult image key or cloud endpoint is seeded. Local services may use an
+  empty key; a remote SFW provider still needs its own key. Adult generation
+  also reads optional negative prompts from `app/data/negative-prompts.json`
+  (copy `app/negative-prompts.example.json`). That file is gitignored, is never
+  printed or returned, and is sent only to the configured loopback image service.
 - **Judges:** the first-pass judge runs only when needed; a non-clear answer
-  wakes the stronger mediator, which can clear a false alarm. A possible minor
-  from either model is locked for human review, never cleared by a model. The app
-  prepares the record and alerts in text only; it never files a report and never
-  deletes evidence. Retention is 365 days.
+  wakes the stronger mediator, which can clear a false alarm. Adult judges must
+  be local HTTP loopback services with local (not `:cloud`) models; missing or
+  unreachable judges hold the asset. A possible minor from either model is
+  locked for human review, never cleared by a model. The app prepares the record
+  and alerts in text only; it never files a report and never deletes evidence.
+  Retention is 365 days. `app/data/audit.jsonl` is an append-only SHA-256
+  hash chain containing digests, rule codes and statuses, never raw adult prompts
+  or negative prompts.
 
 ## Hard rules (from SOUL.md)
 

@@ -1,14 +1,38 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { createAnimationController, watchReducedMotion, type SceneAnimationController } from '../sceneAnimation';
+import { createSceneCharacter, disposeSceneTree } from '../sceneRig';
+import { createMotionClip } from '../rigging/motionLibrary';
+import type { MotionPreset, RigPlayback, RigSource } from '../rigging/types';
+import {
+  applyScenery,
+  loadScenerySettings,
+  saveScenerySettings,
+  shouldAutoOrbit,
+  type SceneryHandle,
+  type ScenerySettings,
+} from '../scenery';
+import { SceneryPanel } from './SceneryPanel';
 import type { Character, SceneObject } from '../types';
 
 type Props = {
   objects: SceneObject[];
   characters: Character[];
   accent: string;
+  worldId?: string;
   selectedId: string | null;
   onSelect?: (id: string | null) => void;
+  rigSource?: RigSource | null;
+  baselineRigSource?: RigSource | null;
+  onRigSource?: (source: RigSource) => void;
+  onPlaybackFinished?: () => void;
+  onPlaybackTime?: (time: number) => void;
+  showSkeleton?: boolean;
+  activePreset?: MotionPreset | null;
+  playback?: RigPlayback;
+  seekRequest?: { time: number; revision: number };
 };
 
 function geometryFor(shape: SceneObject['shape']): THREE.BufferGeometry {
@@ -28,28 +52,83 @@ function geometryFor(shape: SceneObject['shape']): THREE.BufferGeometry {
   }
 }
 
-function disposeTree(root: THREE.Object3D) {
-  root.traverse((child) => {
-    const mesh = child as THREE.Mesh;
-    if (mesh.geometry) mesh.geometry.dispose();
-    const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
-    if (Array.isArray(material)) material.forEach((m) => m.dispose());
-    else material?.dispose();
-  });
-}
-
-export function Scene3D({ objects, characters, accent, selectedId, onSelect }: Props) {
+export function Scene3D({
+  objects,
+  characters,
+  accent,
+  worldId = 'preview',
+  selectedId,
+  onSelect,
+  rigSource = null,
+  baselineRigSource = null,
+  onRigSource,
+  onPlaybackFinished,
+  onPlaybackTime,
+  showSkeleton = false,
+  activePreset = null,
+  playback,
+  seekRequest,
+}: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const sceneryRef = useRef<SceneryHandle | null>(null);
   const worldGroup = useRef<THREE.Group | null>(null);
   const meshById = useRef(new Map<string, THREE.Mesh>());
+  const characterById = useRef(new Map<string, THREE.Group>());
+  const animationControllers = useRef(new Map<string, SceneAnimationController>());
+  const reducedMotionRef = useRef(false);
+  const renderedAssetRef = useRef<THREE.Object3D | null>(null);
+  const [loadedSource, setLoadedSource] = useState<RigSource | null>(null);
+  const loadedSourceRef = useRef<RigSource | null>(null);
+  const activeSource = rigSource ?? loadedSource;
+  const activeSourceRef = useRef<RigSource | null>(activeSource);
+  const baselineSourceRef = useRef<RigSource | null>(baselineRigSource);
+  const characterAsset = activeSource?.root ?? null;
+  const generatedMotion = useMemo(
+    () => characterAsset && activePreset ? createMotionClip(characterAsset, activePreset) : null,
+    [characterAsset, activePreset],
+  );
+  const characterClips = useMemo(
+    () => activePreset ? (generatedMotion?.clip ? [generatedMotion.clip] : []) : (activeSource?.clips ?? []),
+    [activeSource, activePreset, generatedMotion],
+  );
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [sceneryState, setSceneryState] = useState(() => ({ worldId, settings: loadScenerySettings(worldId) }));
+  const scenerySettings = sceneryState.worldId === worldId ? sceneryState.settings : loadScenerySettings(worldId);
+  const [internalAnimationName, setInternalAnimationName] = useState('');
+  const [internalAnimationPlaying, setInternalAnimationPlaying] = useState(!reducedMotion);
+  const animationName = playback ? (activePreset?.id ?? playback.animationName) : internalAnimationName;
+  const animationPlaying = playback?.playing ?? internalAnimationPlaying;
+  const [sceneError, setSceneError] = useState<string | null>(null);
   const onSelectRef = useRef(onSelect);
+  const onRigSourceRef = useRef(onRigSource);
+  const onPlaybackFinishedRef = useRef(onPlaybackFinished);
+  const onPlaybackTimeRef = useRef(onPlaybackTime);
+  const animationNameRef = useRef(animationName);
+  const animationPlayingRef = useRef(animationPlaying);
   onSelectRef.current = onSelect;
+  onRigSourceRef.current = onRigSource;
+  onPlaybackFinishedRef.current = onPlaybackFinished;
+  onPlaybackTimeRef.current = onPlaybackTime;
+  activeSourceRef.current = activeSource;
+  baselineSourceRef.current = baselineRigSource;
+  loadedSourceRef.current = loadedSource;
+  reducedMotionRef.current = reducedMotion;
+  animationNameRef.current = animationName;
+  animationPlayingRef.current = animationPlaying;
+
+  useEffect(() => watchReducedMotion(window.matchMedia('(prefers-reduced-motion: reduce)'), setReducedMotion), []);
+
+  useEffect(() => {
+    for (const controller of animationControllers.current.values()) controller.setReducedMotion(reducedMotion);
+    if (reducedMotion) setInternalAnimationPlaying(false);
+  }, [reducedMotion]);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
 
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const scene = new THREE.Scene();
 
     const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
@@ -59,7 +138,7 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
     } catch {
-      host.innerHTML = '<p class="canvas-fallback">This browser cannot show WebGL. The object list still works.</p>';
+      setSceneError('WebGL is unavailable. The object list and studio controls still work; no avatar preview is shown.');
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -68,6 +147,7 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     renderer.toneMappingExposure = 1.08;
     renderer.domElement.setAttribute('aria-label', 'Live 3D scene preview');
     host.appendChild(renderer.domElement);
+    sceneRef.current = scene;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 1.1, 0);
@@ -76,37 +156,10 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     controls.minDistance = 4;
     controls.maxDistance = 24;
     controls.maxPolarAngle = Math.PI * 0.485;
-    controls.autoRotate = !reduceMotion;
+    controls.autoRotate = false;
     controls.autoRotateSpeed = 0.45;
     controls.update();
-
-    scene.add(new THREE.HemisphereLight(0x9aa8bd, 0x08080a, 0.5));
-
-    const key = new THREE.DirectionalLight(0xffffff, 1.45);
-    key.position.set(5, 9, 6);
-    scene.add(key);
-
-    const rim = new THREE.PointLight(accent, 26, 26, 2);
-    rim.position.set(-6, 2.4, -5);
-    scene.add(rim);
-
-    const fill = new THREE.PointLight(0x5bb8c9, 12, 24, 2);
-    fill.position.set(6, 3.2, 6);
-    scene.add(fill);
-
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(9, 64),
-      new THREE.MeshStandardMaterial({ color: 0x0b0b0f, roughness: 0.82, metalness: 0.4 }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -0.02;
-    scene.add(floor);
-
-    const grid = new THREE.GridHelper(18, 18, 0x3a3a46, 0x1c1c24);
-    grid.position.y = 0.005;
-    (grid.material as THREE.Material).transparent = true;
-    (grid.material as THREE.Material).opacity = 0.55;
-    scene.add(grid);
+    controlsRef.current = controls;
 
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(4.3, 4.34, 96),
@@ -120,15 +173,61 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     scene.add(group);
     worldGroup.current = group;
 
+    let cancelled = false;
+    if (!rigSource) {
+      new GLTFLoader().load(
+        '/api/studio/mannequin/lod1',
+        (gltf) => {
+          if (cancelled) {
+            disposeSceneTree(gltf.scene);
+            return;
+          }
+          const clips = gltf.animations || [];
+          gltf.scene.animations = clips;
+          const next = { name: 'Supplied animated GLB', root: gltf.scene, clips };
+          setLoadedSource(next);
+          onRigSourceRef.current?.(next);
+          setInternalAnimationName((current) => clips.some((clip) => clip.name === current) ? current : clips[0]?.name || '');
+        },
+        undefined,
+        () => {
+          if (!cancelled) {
+            setSceneError('The local rigged avatar could not be loaded. World objects and studio controls remain available.');
+          }
+        },
+      );
+    }
+
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      setSceneError('The 3D preview lost its WebGL context. Reload the preview to restore the local rigged avatars.');
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
     const clock = new THREE.Clock();
     let frame = 0;
+    let lastReportedTime = -1;
+    let lastTimeReportAt = -Infinity;
     const animate = () => {
       frame = requestAnimationFrame(animate);
-      const t = clock.getElapsedTime();
-      if (!reduceMotion) {
+      const delta = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+      animationControllers.current.forEach((controller) => controller.update(delta));
+      const controller = animationControllers.current.values().next().value as SceneAnimationController | undefined;
+      const playbackState = controller?.getState();
+      const now = performance.now();
+      if (playbackState && Math.abs(playbackState.time - lastReportedTime) > 0.001 && now - lastTimeReportAt >= 100) {
+        lastReportedTime = playbackState.time;
+        lastTimeReportAt = now;
+        onPlaybackTimeRef.current?.(playbackState.time);
+      }
+      if (!reducedMotionRef.current) {
         group.children.forEach((child, index) => {
           if (child.userData.bob) {
             child.position.y = child.userData.baseY + Math.sin(t * 0.9 + index * 1.7) * 0.035;
+          }
+          if (child.userData.character && !child.userData.animated) {
+            child.rotation.y = child.userData.baseRotation + Math.sin(t * 0.45 + child.userData.phase) * 0.025;
           }
         });
       }
@@ -183,30 +282,74 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
     renderer.domElement.addEventListener('pointermove', onPointerMove);
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(frame);
       observer.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
-      disposeTree(scene);
+      animationControllers.current.forEach((controller) => controller.dispose());
+      animationControllers.current.clear();
+      disposeSceneTree(scene, activeSourceRef.current?.root, baselineSourceRef.current?.root);
+      if (!onRigSourceRef.current && loadedSourceRef.current) disposeSceneTree(loadedSourceRef.current.root);
+      renderedAssetRef.current = null;
+      loadedSourceRef.current = null;
       renderer.dispose();
       renderer.domElement.remove();
+      sceneRef.current = null;
+      controlsRef.current = null;
+      sceneryRef.current = null;
       worldGroup.current = null;
       meshById.current.clear();
+      characterById.current.clear();
     };
     // The scene is built once; data updates are applied by the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
+    setSceneryState((current) => current.worldId === worldId
+      ? current
+      : { worldId, settings: loadScenerySettings(worldId) });
+  }, [worldId]);
+
+  useEffect(() => {
+    if (sceneryState.worldId === worldId) saveScenerySettings(worldId, sceneryState.settings);
+  }, [worldId, sceneryState]);
+
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const handle = applyScenery(scene, scenerySettings);
+    sceneryRef.current = handle;
+    return () => {
+      handle.dispose();
+      if (sceneryRef.current === handle) sceneryRef.current = null;
+    };
+  }, [scenerySettings.preset]);
+
+  useEffect(() => {
+    sceneryRef.current?.setGridVisible(scenerySettings.grid);
+  }, [scenerySettings.grid, scenerySettings.preset]);
+
+  useEffect(() => {
+    if (controlsRef.current) controlsRef.current.autoRotate = shouldAutoOrbit(scenerySettings, reducedMotion);
+  }, [scenerySettings, reducedMotion]);
+
+  useEffect(() => {
     const group = worldGroup.current;
     if (!group) return;
+    const previousAsset = renderedAssetRef.current;
     for (const child of [...group.children]) {
       group.remove(child);
-      disposeTree(child);
+      disposeSceneTree(child, characterAsset, baselineRigSource?.root, previousAsset);
     }
     meshById.current.clear();
+    characterById.current.clear();
+    animationControllers.current.forEach((controller) => controller.dispose());
+    animationControllers.current.clear();
 
     objects.forEach((object) => {
       const material = new THREE.MeshStandardMaterial({
@@ -220,59 +363,152 @@ export function Scene3D({ objects, characters, accent, selectedId, onSelect }: P
       mesh.position.set(object.position[0], object.position[1], object.position[2]);
       if (object.shape === 'plane') mesh.rotation.x = -Math.PI / 2;
       mesh.scale.setScalar(object.scale);
+      mesh.name = `Blockout object: ${object.name}`;
       mesh.userData.objectId = object.id;
+      mesh.userData.blockout = true;
       group.add(mesh);
       meshById.current.set(object.id, mesh);
     });
 
     const total = Math.max(characters.length, 1);
-    characters.forEach((character, index) => {
-      const angle = (index / total) * Math.PI * 2 - Math.PI / 2;
-      const radius = characters.length > 4 ? 4.1 : 3.3;
-      const figure = new THREE.Group();
-      figure.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
-      figure.userData.baseY = 0;
-      figure.userData.bob = true;
+    if (characterAsset) {
+      characters.forEach((character, index) => {
+        const angle = (index / total) * Math.PI * 2 - Math.PI / 2;
+        const radius = characters.length > 4 ? 4.1 : 3.3;
+        const figure = createSceneCharacter(characterAsset, `Rigged character: ${character.name}`);
+        const color = new THREE.Color(character.color);
+        figure.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+        figure.rotation.y = -angle + Math.PI / 2;
+        figure.userData.objectId = character.id;
+        figure.userData.character = true;
+        figure.userData.baseY = 0;
+        figure.userData.baseRotation = figure.rotation.y;
+        figure.userData.phase = index * 1.7;
+        figure.userData.bob = characterClips.length === 0;
+        figure.userData.animated = characterClips.length > 0;
 
-      const color = new THREE.Color(character.color);
-      const body = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.26, 0.8, 6, 16),
-        new THREE.MeshStandardMaterial({
-          color,
-          roughness: 0.4,
-          metalness: 0.35,
-          emissive: color,
-          emissiveIntensity: 0.08,
-        }),
-      );
-      body.position.y = 0.95;
-      figure.add(body);
+        figure.traverse((node) => {
+          const mesh = node as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.geometry = mesh.geometry.clone();
+          const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const tinted = materials.map((material) => {
+            const next = material.clone();
+            const name = material.name.toLowerCase();
+            if (characterClips.length === 0 && next instanceof THREE.MeshStandardMaterial && /coat|cyan|amber/.test(name)) {
+              next.color.lerp(color, name.includes('dark') ? 0.45 : 0.7);
+              next.emissive.copy(color);
+              next.emissiveIntensity = 0.04;
+            }
+            return next;
+          });
+          mesh.material = Array.isArray(mesh.material) ? tinted : tinted[0];
+        });
 
-      const head = new THREE.Mesh(
-        new THREE.SphereGeometry(0.23, 22, 16),
-        new THREE.MeshStandardMaterial({ color: 0xdedee6, roughness: 0.62, metalness: 0.1 }),
-      );
-      head.position.y = 1.66;
-      figure.add(head);
+        if (characterClips.length > 0) {
+          const controller = createAnimationController(figure, characterClips, reducedMotionRef.current, () => {
+            setInternalAnimationPlaying(false);
+            onPlaybackFinishedRef.current?.();
+          });
+          controller.select(animationNameRef.current || characterClips[0].name);
+          controller.setPlaying(animationPlayingRef.current);
+          animationControllers.current.set(character.id, controller);
+        }
 
-      const base = new THREE.Mesh(
-        new THREE.TorusGeometry(0.4, 0.014, 10, 48),
-        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 }),
-      );
-      base.rotation.x = -Math.PI / 2;
-      base.position.y = 0.02;
-      figure.add(base);
+        const base = new THREE.Mesh(
+          new THREE.TorusGeometry(0.4, 0.014, 10, 48),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7 }),
+        );
+        base.rotation.x = -Math.PI / 2;
+        base.position.y = 0.02;
+        base.name = `Selection ring: ${character.name}`;
+        figure.add(base);
+        figure.userData.selectionRing = base;
 
-      group.add(figure);
+        group.add(figure);
+        if (showSkeleton) {
+          const helper = new THREE.SkeletonHelper(figure);
+          helper.name = `Skeleton: ${character.name}`;
+          group.add(helper);
+        }
+        characterById.current.set(character.id, figure);
+      });
+    }
+    if (previousAsset && previousAsset !== characterAsset && previousAsset !== baselineRigSource?.root) {
+      disposeSceneTree(previousAsset, characterAsset, baselineRigSource?.root);
+      if (loadedSourceRef.current?.root === previousAsset) {
+        loadedSourceRef.current = null;
+        setLoadedSource(null);
+      }
+    }
+    renderedAssetRef.current = characterAsset;
+  }, [objects, characters, characterAsset, characterClips, showSkeleton, baselineRigSource]);
+
+  useEffect(() => {
+    animationControllers.current.forEach((controller) => {
+      controller.select(animationName || characterClips[0]?.name || '');
+      controller.setPlaying(animationPlaying);
+      controller.setSpeed(playback?.speed ?? 1);
+      controller.setLoop(playback?.loop ?? true);
     });
-  }, [objects, characters]);
+  }, [animationName, animationPlaying, characterClips, characterAsset, playback?.speed, playback?.loop]);
+
+  useEffect(() => {
+    if (!seekRequest) return;
+    animationControllers.current.forEach((controller) => controller.seek(seekRequest.time));
+    onPlaybackTimeRef.current?.(seekRequest.time);
+  }, [seekRequest]);
 
   useEffect(() => {
     meshById.current.forEach((mesh, id) => {
       const material = mesh.material as THREE.MeshStandardMaterial;
       material.emissiveIntensity = id === selectedId ? 0.85 : 0.1;
     });
-  }, [selectedId, objects]);
+    characterById.current.forEach((figure, id) => {
+      const selected = id === selectedId;
+      const ring = figure.userData.selectionRing as THREE.Mesh | undefined;
+      if (ring) {
+        (ring.material as THREE.MeshBasicMaterial).opacity = selected ? 1 : 0.7;
+        ring.scale.setScalar(selected ? 1.18 : 1);
+      }
+      figure.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        materials.forEach((material) => {
+          if (material instanceof THREE.MeshStandardMaterial && material.emissiveIntensity > 0) {
+            material.emissiveIntensity = selected ? 0.16 : 0.04;
+          }
+        });
+      });
+    });
+  }, [selectedId, objects, characters, characterAsset]);
 
-  return <div className="scene-host" ref={hostRef} />;
+  const motionError = activePreset && generatedMotion && generatedMotion.missing.length > 0
+    ? `${generatedMotion.clip ? 'Partial motion' : 'Motion unavailable'}. Missing anatomy: ${generatedMotion.missing.join(', ')}.`
+    : null;
+  const status = sceneError || motionError || (!characterAsset && characters.length > 0 ? 'Loading local rigged avatars…' : null);
+  return (
+    <div className="scene-host" ref={hostRef}>
+      <SceneryPanel
+        settings={scenerySettings}
+        reducedMotion={reducedMotion}
+        onChange={(settings: ScenerySettings) => setSceneryState({ worldId, settings })}
+      />
+      {status && <p className="canvas-fallback scene-status" role="status">{status}</p>}
+      {!playback && characterClips.length > 0 && (
+        <div className="scene-animation-controls">
+          <label>
+            <span>Motion</span>
+            <select aria-label="Avatar motion" value={animationName || characterClips[0].name} onChange={(event) => setInternalAnimationName(event.target.value)}>
+              {characterClips.map((clip) => <option key={clip.name} value={clip.name}>{clip.name}</option>)}
+            </select>
+          </label>
+          <button type="button" aria-pressed={animationPlaying} onClick={() => setInternalAnimationPlaying((playing) => !playing)}>
+            {animationPlaying ? 'Pause motion' : 'Play motion'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }

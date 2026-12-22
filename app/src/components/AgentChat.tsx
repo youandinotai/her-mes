@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, Lane } from '../types';
-import type { Pet, PetMood } from '../pets';
 import { Markdown } from './Markdown';
-import { PetSprite } from './PetSprite';
 import { CheckIcon, SendIcon, SlidersIcon, SparkIcon, StopIcon, XIcon } from './Icons';
 
 type Props = {
@@ -11,14 +9,12 @@ type Props = {
   messages: ChatMessage[];
   busy: boolean;
   provider: { label: string; model: string } | null;
-  pet: Pet | null;
-  petMood: PetMood;
   onSend: (text: string) => void;
   onStop: () => void;
   onSettings: () => void;
 };
 
-export function AgentChat({ worldTitle, lane, messages, busy, provider, pet, petMood, onSend, onStop, onSettings }: Props) {
+export function AgentChat({ worldTitle, lane, messages, busy, provider, onSend, onStop, onSettings }: Props) {
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -27,7 +23,7 @@ export function AgentChat({ worldTitle, lane, messages, busy, provider, pet, pet
     lane === 'nsfw'
       ? [
           'Add a 34-year-old night-desk rival and the quiet room they meet in. Keep it suggestive, not explicit.',
-          'Place a glass tower and a dead relay sculpture in the 3D scene, then aim the blockout at a night meeting.',
+          'Place a glass tower and a dead relay sculpture in the 3D scene, then frame a night meeting.',
           'Write the Act I design brief from what we have.',
         ]
       : [
@@ -59,11 +55,10 @@ export function AgentChat({ worldTitle, lane, messages, busy, provider, pet, pet
     <section className="panel chat-panel">
       <header className="panel-head">
         <div className="chat-title">
-          {pet && (
-            <span className={`chat-pet ${busy ? 'talking' : petMood}`} aria-hidden="true">
-              <PetSprite pet={pet} state={busy ? 'talking' : petMood} size={44} />
-            </span>
-          )}
+          <span className={`agent-live-status ${busy ? 'busy' : 'ready'}`} role="status">
+            <i aria-hidden="true" />
+            {busy ? 'Studio agent · working' : 'Studio agent · ready'}
+          </span>
           <div>
             <p className="eyebrow">Director of operations</p>
             <h2>Her-Me&rsquo;s</h2>
@@ -89,8 +84,8 @@ export function AgentChat({ worldTitle, lane, messages, busy, provider, pet, pet
             </p>
             <h3>Build the world. She is already in it.</h3>
             <p className="chat-empty-copy">
-              Ask for a faction, a character, a quest step or a 3D blockout in {worldTitle}. She makes the
-              call, moves the files, and flirts while the render finishes.
+              Ask for a faction, a character, a quest step or a 3D scene in {worldTitle}. The studio agent
+              updates the world, reports each tool action, and leaves the finished work available for review.
             </p>
             <div className="suggestions">
               {suggestions.map((suggestion) => (

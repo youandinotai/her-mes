@@ -55,7 +55,7 @@ export function AgeGate({ onVerified }: { onVerified: (me: Me) => void }) {
         <p className="eyebrow">Her-Me&rsquo;s — private studio</p>
         <h1>Worlds, casts and 3D scenes. Built by an agent.</h1>
         <p className="lede">
-          An adult-gated creation studio for lore books, game design and live 3D blockouts. Any model you
+          An adult-gated creation studio for lore books, game design and live 3D scenes. Any model you
           connect — local or hosted — drives the same tools.
         </p>
         <ul className="gate-facts">
@@ -107,8 +107,8 @@ export function AgeGate({ onVerified }: { onVerified: (me: Me) => void }) {
           {busy ? 'Checking…' : 'Enter studio'}
         </button>
         <p className="gate-fine">
-          No account. This gate is a stated check, not identity verification. Adult content in this app is
-          text and blockout only; every character must be 21 or older.
+          No account. This gate is a stated check, not identity verification. Adult content stays in the
+          private adult lane; every character must be 21 or older.
         </p>
       </form>
     </div>

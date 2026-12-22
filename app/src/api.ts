@@ -6,6 +6,10 @@ import type {
   Lane,
   LoreEntry,
   Me,
+  MotionConvertResult,
+  NarrationEntityKind,
+  NarrationResult,
+  NarrationVoice,
   Provider,
   Quest,
   SceneObject,
@@ -14,6 +18,7 @@ import type {
   StudioJob,
   StudioSettings,
   World,
+  WorldCreationInput,
 } from './types';
 
 export class ApiError extends Error {
@@ -60,7 +65,7 @@ export const api = {
   world: (id: string) => request<{ bundle: Bundle }>(`/api/worlds/${id}`),
   importWorld: (body: { bundle?: unknown; text?: string; title?: string }) =>
     request<{ bundle: Bundle }>('/api/worlds/import', post(body)),
-  createWorld: (body: { title: string; logline: string; genre: string; lane: Lane }) =>
+  createWorld: (body: WorldCreationInput) =>
     request<{ world: World; bundle: Bundle }>('/api/worlds', post(body)),
   patchWorld: (id: string, body: Partial<Pick<World, 'title' | 'logline' | 'genre'>>) =>
     request<{ world: World }>(`/api/worlds/${id}`, patch(body)),
@@ -79,16 +84,34 @@ export const api = {
   deleteEntity: (kind: EntityKind, id: string) =>
     request<{ ok: boolean; bundle: Bundle }>(`/api/${kind}/${id}`, { method: 'DELETE' }),
 
-  providers: () => request<{ providers: Provider[]; activeProviderId: string | null }>('/api/providers'),
+  narrationVoices: () => request<{ voices: NarrationVoice[] }>('/api/narration/voices'),
+  narrate: (body: {
+    worldId: string;
+    entityKind?: NarrationEntityKind;
+    entityId?: string;
+    text?: string;
+    voiceId: NarrationVoice['id'];
+  }) => request<NarrationResult>('/api/narration', post(body)),
+
+  providers: () =>
+    request<{ providers: Provider[]; activeProviderId: string | null; activeAdultProviderId: string | null }>(
+      '/api/providers',
+    ),
   addProvider: (body: Partial<Provider> & { apiKey?: string }) =>
     request<{ provider: Provider }>('/api/providers', post(body)),
   patchProvider: (id: string, body: Partial<Provider> & { apiKey?: string | null }) =>
     request<{ provider: Provider }>(`/api/providers/${id}`, patch(body)),
   deleteProvider: (id: string) => request<{ ok: boolean }>(`/api/providers/${id}`, { method: 'DELETE' }),
-  activateProvider: (id: string) =>
-    request<{ activeProviderId: string }>(`/api/providers/${id}/activate`, { method: 'POST' }),
-  testProvider: (id: string) =>
-    request<{ ok: boolean; models: string[] }>(`/api/providers/${id}/test`, { method: 'POST' }),
+  activateProvider: (id: string, lane: Lane = 'sfw') =>
+    request<{ activeProviderId: string | null; activeAdultProviderId: string | null }>(
+      `/api/providers/${id}/activate`,
+      post({ lane }),
+    ),
+  testProvider: (id: string, lane?: Lane) =>
+    request<{ ok: boolean; models: string[] }>(`/api/providers/${id}/test`, {
+      method: 'POST',
+      ...(lane ? { body: JSON.stringify({ lane }) } : {}),
+    }),
 
   chat: (
     worldId: string,
@@ -99,8 +122,10 @@ export const api = {
   studioHealth: () => request<StudioHealth>('/api/studio/health'),
   studioJobs: () => request<{ jobs: StudioJob[] }>('/api/studio/jobs'),
   studioJob: (id: string) => request<{ job: StudioJob }>(`/api/studio/jobs/${id}`),
-  studioCreateJob: (worldId: string, kind: StudioJob['kind'], options: Record<string, unknown> = {}) =>
+  studioCreateJob: (worldId: string, kind: Exclude<StudioJob['kind'], 'motion_glb'>, options: Record<string, unknown> = {}) =>
     request<{ job: StudioJob }>('/api/studio/jobs', post({ worldId, kind, options })),
+  releaseMotionJob: (id: string) =>
+    request<{ job: StudioJob }>(`/api/studio/jobs/${id}/release`, post({})),
   studioSettings: () => request<StudioSettings>('/api/studio/settings'),
   saveStudioSettings: (body: Record<string, unknown>) =>
     request<StudioSettings>('/api/studio/settings', post(body)),
@@ -113,6 +138,17 @@ export const api = {
     }>('/api/assets'),
   uploadAsset: (body: { name: string; mime: string; dataBase64: string }) =>
     request<{ asset: StudioAsset }>('/api/assets/upload', post(body)),
-  convertFile: (body: { name: string; mime: string; dataBase64: string; title?: string }) =>
-    request<ConvertResult>('/api/convert', post(body)),
+  convertFile: (body: {
+    name: string;
+    mime: string;
+    dataBase64: string;
+    title?: string;
+    provenance?: string;
+    license?: string;
+    tags?: string[];
+    mode?: 'card' | 'motion';
+    chunkFrames?: 128;
+    device?: 'cuda' | 'cpu';
+  }) =>
+    request<ConvertResult | MotionConvertResult>('/api/convert', post(body)),
 };

@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import type { Bundle, Lane, LoreKind } from '../types';
 import { DownloadIcon, PlusIcon, TrashIcon, XIcon } from './Icons';
+import { NarrationButton } from './NarrationButton';
 
 type Props = {
   bundle: Bundle;
@@ -267,6 +268,14 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
                 <div className="lore-card-head">
                   <span className="kind-tag">{entry.kind}</span>
                   <h3>{entry.title}</h3>
+                  <NarrationButton
+                    worldId={world.id}
+                    lane={lane}
+                    entityKind="lore"
+                    entityId={entry.id}
+                    label={entry.title}
+                    onError={notify}
+                  />
                   <button
                     type="button"
                     className="icon-btn"
@@ -368,6 +377,14 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
                   <div className="cast-name-row">
                     <h3>{character.name}</h3>
                     <span className={`age-pill ${character.age < 21 ? 'warn' : ''}`}>{character.age}</span>
+                    <NarrationButton
+                      worldId={world.id}
+                      lane={lane}
+                      entityKind="characters"
+                      entityId={character.id}
+                      label={character.name}
+                      onError={notify}
+                    />
                     <button
                       type="button"
                       className="icon-btn"

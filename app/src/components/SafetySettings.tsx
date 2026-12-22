@@ -10,9 +10,11 @@ export function SafetySettings({ notify }: Props) {
   const [settings, setSettings] = useState<StudioSettings | null>(null);
   const [primary, setPrimary] = useState('');
   const [mediator, setMediator] = useState('');
-  const [model, setModel] = useState('grok-imagine-image-2.0');
-  const [baseUrl, setBaseUrl] = useState('https://api.x.ai/v1');
+  const [model, setModel] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [localExecution, setLocalExecution] = useState(false);
+  const [adultEnabled, setAdultEnabled] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   const apply = (next: StudioSettings) => {
@@ -21,6 +23,8 @@ export function SafetySettings({ notify }: Props) {
     setMediator(next.judgeMediatorId);
     setModel(next.image.model);
     setBaseUrl(next.image.baseUrl);
+    setLocalExecution(next.image.execution === 'local');
+    setAdultEnabled(next.image.allowedLanes.includes('nsfw'));
   };
 
   useEffect(() => {
@@ -53,6 +57,8 @@ export function SafetySettings({ notify }: Props) {
         await api.saveStudioSettings({
           imageModel: model,
           imageBaseUrl: baseUrl,
+          imageExecution: localExecution ? 'local' : 'hosted',
+          imageAllowedLanes: localExecution && adultEnabled ? ['sfw', 'nsfw'] : ['sfw'],
           ...(apiKey.trim() ? { imageApiKey: apiKey.trim() } : {}),
         }),
       );
@@ -111,27 +117,65 @@ export function SafetySettings({ notify }: Props) {
 
       <form className="settings-form" onSubmit={saveImage}>
         <p className="eyebrow image-eyebrow">
-          <SparkIcon size={13} /> Grok image (cloud)
+          <SparkIcon size={13} /> Image endpoint
         </p>
         <p className="settings-copy">
-          Fast cloud images for either lane. Needs an xAI API key. The Grok website sign-in cannot be used by
-          the API.
+          Leave blank until a local image service is configured. Adult-lane generation and judging accept only
+          loopback providers and local image results; missing services fail closed. Cloud endpoints are never
+          used for adult prompts, images, or negative prompts.
         </p>
         <label className="field">
           <span>Base URL</span>
-          <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
+          <input
+            value={baseUrl}
+            onChange={(event) => setBaseUrl(event.target.value)}
+            placeholder="http://127.0.0.1:8188/v1"
+            autoComplete="off"
+          />
         </label>
         <label className="field">
-          <span>Model</span>
-          <input value={model} onChange={(event) => setModel(event.target.value)} />
+          <span>Image model</span>
+          <input
+            value={model}
+            onChange={(event) => setModel(event.target.value)}
+            placeholder="Local image model name"
+          />
         </label>
         <label className="field">
-          <span>xAI API key {settings?.image.hasKey ? '(key set — leave blank to keep)' : ''}</span>
+          <span>
+            <input
+              type="checkbox"
+              checked={localExecution}
+              onChange={(event) => {
+                setLocalExecution(event.target.checked);
+                if (!event.target.checked) setAdultEnabled(false);
+              }}
+            />{' '}
+            Verified local image execution
+          </span>
+        </label>
+        <label className="field">
+          <span>
+            <input
+              type="checkbox"
+              checked={adultEnabled}
+              onChange={(event) => setAdultEnabled(event.target.checked)}
+              disabled={!localExecution}
+            />{' '}
+            Allow adult 21+ image generation
+          </span>
+        </label>
+        <p className="settings-copy">
+          Select local execution only after verifying this exact endpoint runs on this machine. Loopback alone
+          never authorizes adult generation; both controls are required.
+        </p>
+        <label className="field">
+          <span>API key (optional) {settings?.image.hasKey ? '(key set — leave blank to keep)' : ''}</span>
           <input
             type="password"
             value={apiKey}
             onChange={(event) => setApiKey(event.target.value)}
-            placeholder={settings?.image.hasKey ? '••••••••' : 'xai-…'}
+            placeholder={settings?.image.hasKey ? '••••••••' : 'Not required for a local service'}
           />
         </label>
         <button className="btn ghost small" type="submit" disabled={busy === 'image'}>

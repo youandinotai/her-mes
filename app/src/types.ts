@@ -3,6 +3,20 @@ export type Tab = 'studio' | 'her' | 'world' | 'game' | 'node' | 'settings';
 export type Shape = 'box' | 'sphere' | 'cylinder' | 'torus' | 'cone' | 'plane';
 export type LoreKind = 'lore' | 'faction' | 'location' | 'item' | 'event';
 export type QuestStatus = 'idea' | 'active' | 'done';
+export type NarrationEntityKind = 'lore' | 'characters' | 'quests';
+
+export interface NarrationVoice {
+  id: 'af_heart' | 'af_bella';
+  label: string;
+  language: 'en-us';
+  gender: 'female';
+}
+
+export interface NarrationResult {
+  audioBase64: string;
+  mime: 'audio/wav';
+  voiceId: NarrationVoice['id'];
+}
 
 export interface Me {
   verified: boolean;
@@ -20,9 +34,24 @@ export interface World {
   logline: string;
   genre: string;
   lane: Lane;
+  providerId?: string | null;
+  model?: string;
+  dynamics?: string[];
+  vibes?: string[];
   designDoc: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorldCreationInput {
+  title: string;
+  logline: string;
+  genre: string;
+  lane: Lane;
+  providerId?: string | null;
+  model?: string;
+  dynamics?: string[];
+  vibes?: string[];
 }
 
 export interface LoreEntry {
@@ -87,7 +116,10 @@ export interface Provider {
   model: string;
   kind: 'openai' | 'ollama';
   hasKey: boolean;
+  execution: 'local' | 'hosted';
+  allowedLanes: Lane[];
   active: boolean;
+  activeAdult: boolean;
 }
 
 export interface TraceStep {
@@ -118,11 +150,12 @@ export interface StudioArtifact {
   url: string;
   sha256: string;
   format?: string;
+  pending?: boolean;
 }
 
 export interface StudioJob {
   id: string;
-  kind: 'scene_glb' | 'avatar_glb' | 'render_still' | 'turntable' | 'vrm';
+  kind: 'scene_glb' | 'avatar_glb' | 'render_still' | 'turntable' | 'vrm' | 'motion_glb';
   status: 'queued' | 'running' | 'done' | 'failed';
   progress: number;
   createdAt: string;
@@ -131,6 +164,16 @@ export interface StudioJob {
   error: string | null;
   logs: string[];
   artifacts: StudioArtifact[];
+  options?: { mode?: 'card' | 'motion'; chunkFrames?: 128; device?: 'cuda' | 'cpu' };
+  motion?: {
+    decodedFrames: number;
+    processedFrames: number;
+    chunkFrames: 128;
+    dinoBatchSize: 1;
+    chunks: number;
+    rig: 'Bear';
+    stitched: false;
+  };
 }
 
 export interface ConvertOutput {
@@ -155,6 +198,10 @@ export interface ConvertResult {
     lore?: unknown[];
     objects?: unknown[];
   } | null;
+}
+
+export interface MotionConvertResult {
+  job: StudioJob;
 }
 
 export interface StudioNodeHealth {
@@ -201,7 +248,9 @@ export interface StudioAsset {
   mime: string;
   bytes: number;
   source: string;
-  prompt: string;
+  /** Clean-lane assets may include a prompt; adult assets expose only its digest. */
+  prompt?: string;
+  promptSha256?: string;
   lane: Lane;
   createdAt: string;
   status: 'clear' | 'held' | 'quarantined';
@@ -219,7 +268,13 @@ export interface StudioAsset {
 export interface StudioSettings {
   judgePrimaryId: string;
   judgeMediatorId: string;
-  image: { baseUrl: string; model: string; hasKey: boolean };
+  image: {
+    baseUrl: string;
+    model: string;
+    hasKey: boolean;
+    execution: 'local' | 'hosted';
+    allowedLanes: Lane[];
+  };
   candidates: Array<{ id: string; label: string; model: string }>;
   retentionDays: number;
 }

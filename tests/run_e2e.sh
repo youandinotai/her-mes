@@ -55,7 +55,7 @@ if [ -f "$SRC_POSIX" ]; then
 fi
 
 case "$SCRIPT" in
-  *test_save_fallback*|*test_generation_lock*|*test_account_block*|*test_retention*|*test_mode_judge*|*live_adult_render_test*)
+  *test_save_fallback*|*test_generation_lock*|*test_account_block*|*test_retention*|*test_mode_judge*|*test_age_gate*|*live_adult_render_test*)
     RUNNER=(uv run --no-project --with mcp python) ;;
   *)                    RUNNER=(python) ;;
 esac

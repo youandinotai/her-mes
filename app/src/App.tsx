@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ComponentType, FormEvent } from 'react';
+import type { ComponentType } from 'react';
 import { api, ApiError } from './api';
 import type { Bundle, ChatMessage, Lane, Me, Provider, Tab, World } from './types';
 import { AgeGate } from './components/AgeGate';
@@ -7,14 +7,18 @@ import { AgentChat } from './components/AgentChat';
 import { GameLab } from './components/GameLab';
 import { HerPanel } from './components/HerPanel';
 import { NodePanel } from './components/NodePanel';
-import { PetOverlay } from './components/PetOverlay';
+import { RigStudio } from './components/RigStudio';
 import { Scene3D } from './components/Scene3D';
 import { SettingsPanel } from './components/SettingsPanel';
 import type { SettingsView } from './components/SettingsPanel';
 import { WorldBook } from './components/WorldBook';
+import { WorldCreator } from './components/WorldCreator';
 import { BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
-import { DEFAULT_PET, petById } from './pets';
-import type { PetConfig, PetMood } from './pets';
+import { MOTION_PRESETS } from './rigging/motionLibrary';
+import { emptyRigEditStats, transitionRigEditStats } from './rigging/rigStudioModel';
+import type { RigEditStats } from './rigging/rigStudioModel';
+import { watchReducedMotion } from './sceneAnimation';
+import type { RigPlayback, RigSource } from './rigging/types';
 
 const EMPTY_ME: Me = {
   verified: false,
@@ -58,19 +62,6 @@ function stamp() {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-function loadPetState(): { config: PetConfig; saved: boolean } {
-  try {
-    const raw = localStorage.getItem('hm_pet');
-    if (!raw) return { config: DEFAULT_PET, saved: false };
-    return {
-      config: { ...DEFAULT_PET, ...(JSON.parse(raw) as Partial<PetConfig>) },
-      saved: true,
-    };
-  } catch {
-    return { config: DEFAULT_PET, saved: false };
-  }
-}
-
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [worlds, setWorlds] = useState<World[]>([]);
@@ -82,16 +73,62 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
-  const [newWorld, setNewWorld] = useState({ title: '', genre: '', logline: '', lane: 'sfw' as Lane });
   const [clock, setClock] = useState(stamp);
   const [settingsView, setSettingsView] = useState<SettingsView>('harness');
-  const [initialPet] = useState(loadPetState);
-  const [pet, setPet] = useState<PetConfig>(initialPet.config);
-  const [petMood, setPetMood] = useState<PetMood>('idle');
-  const wasBusyRef = useRef(false);
+  const [rigSource, setRigSource] = useState<RigSource | null>(null);
+  const [baselineRigSource, setBaselineRigSource] = useState<RigSource | null>(null);
+  const [rigEditStats, setRigEditStats] = useState<RigEditStats>(emptyRigEditStats);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [rigPlayback, setRigPlayback] = useState<RigPlayback>({ animationName: '', presetId: null, playing: !reducedMotion, speed: 1, loop: true });
+  const [rigTime, setRigTime] = useState(0);
+  const [seekRequest, setSeekRequest] = useState({ time: 0, revision: 0 });
   const abortRef = useRef<AbortController | null>(null);
 
   const notify = useCallback((message: string) => setNotice(message), []);
+
+  useEffect(() => watchReducedMotion(window.matchMedia('(prefers-reduced-motion: reduce)'), (reduced) => {
+    setReducedMotion(reduced);
+    if (reduced) setRigPlayback((current) => ({ ...current, playing: false }));
+  }), []);
+
+  const applyRigSource = useCallback((next: RigSource, baseline = false) => {
+    setRigSource(next);
+    setRigEditStats((current) => transitionRigEditStats(current, { type: baseline ? 'replace' : 'append' }));
+    setRigTime(0);
+    if (baseline) setBaselineRigSource(next);
+  }, []);
+
+  const recordRigEdit = useCallback((delta: RigEditStats) => {
+    setRigEditStats((current) => transitionRigEditStats(current, { type: 'edit', delta }));
+  }, []);
+
+  const loadDefaultRig = useCallback((next: RigSource) => {
+    setRigSource((current) => current ?? next);
+    setBaselineRigSource((current) => current ?? next);
+    setRigTime(0);
+    setRigPlayback((current) => current.animationName || current.presetId
+      ? current
+      : { ...current, animationName: next.clips[0]?.name ?? '' });
+  }, []);
+
+  const resetRig = useCallback(() => {
+    setRigEditStats((current) => transitionRigEditStats(current, { type: 'reset' }));
+    if (!baselineRigSource) return;
+    setRigSource(baselineRigSource);
+    setRigTime(0);
+    setSeekRequest((current) => ({ time: 0, revision: current.revision + 1 }));
+    setRigPlayback({ animationName: baselineRigSource.clips[0]?.name ?? '', presetId: null, playing: !reducedMotion, speed: 1, loop: true });
+  }, [baselineRigSource, reducedMotion]);
+
+  const seekRig = useCallback((time: number) => {
+    setRigTime(time);
+    setSeekRequest((current) => ({ time, revision: current.revision + 1 }));
+  }, []);
+
+  const finishRigPlayback = useCallback(() => {
+    setRigPlayback((current) => ({ ...current, playing: false }));
+  }, []);
 
   const handleError = useCallback((error: unknown) => {
     if (error instanceof ApiError) {
@@ -168,48 +205,6 @@ export default function App() {
     const timer = setInterval(() => setClock(stamp()), 1000);
     return () => clearInterval(timer);
   }, []);
-
-  useEffect(() => {
-    if (!me?.verified || !me.admin || initialPet.saved) return;
-    setPet((prev) => ({ ...prev, enabled: true }));
-  }, [me?.verified, me?.admin]);
-
-  useEffect(() => {
-    if (!me?.verified) return;
-    try {
-      localStorage.setItem('hm_pet', JSON.stringify(pet));
-    } catch {
-      /* the pet still runs for this session */
-    }
-  }, [pet, me?.verified]);
-
-  useEffect(() => {
-    if (!me?.admin || !pet.react) {
-      wasBusyRef.current = false;
-      setPetMood('idle');
-      return;
-    }
-    if (busy) {
-      wasBusyRef.current = true;
-      setPetMood('working');
-      return;
-    }
-    if (!wasBusyRef.current) return;
-    wasBusyRef.current = false;
-    const last = messages[messages.length - 1];
-    if (last?.error) {
-      setPetMood('sad');
-      const sadTimer = setTimeout(() => setPetMood('idle'), 4800);
-      return () => clearTimeout(sadTimer);
-    }
-    setPetMood('talking');
-    const talkTimer = setTimeout(() => setPetMood('happy'), 2200);
-    const restTimer = setTimeout(() => setPetMood('idle'), 5600);
-    return () => {
-      clearTimeout(talkTimer);
-      clearTimeout(restTimer);
-    };
-  }, [busy, messages, me?.admin, pet.react]);
 
   const switchLane = async (lane: Lane) => {
     if (!me || lane === me.lane) return;
@@ -290,11 +285,6 @@ export default function App() {
     }
   };
 
-  const openPetSettings = useCallback(() => {
-    setSettingsView('pet');
-    setTab('settings');
-  }, []);
-
   const startStory = async (story: { title: string; logline: string; genre: string; lane: Lane; look?: string }) => {
     if (story.lane === 'nsfw' && me?.lane !== 'nsfw') {
       notify('Switch to the 21+ lane before you start an adult story.');
@@ -329,21 +319,14 @@ export default function App() {
     setTab('world');
   };
 
-  const createWorld = async (event: FormEvent) => {
-    event.preventDefault();
-    try {
-      const result = await api.createWorld(newWorld);
-      setWorlds((prev) => [result.world, ...prev]);
-      applyBundle(result.bundle);
-      setMessages([]);
-      setSelectedId(null);
-      setShowNew(false);
-      setNewWorld({ title: '', genre: '', logline: '', lane: me?.lane || 'sfw' });
-      setTab('studio');
-      notify('World created.');
-    } catch (error) {
-      handleError(error);
-    }
+  const finishCreatedWorld = (result: { world: World; bundle: Bundle }) => {
+    setWorlds((prev) => [result.world, ...prev]);
+    applyBundle(result.bundle);
+    setMessages([]);
+    setSelectedId(null);
+    setShowNew(false);
+    setTab('studio');
+    notify('World and lorebook created.');
   };
 
   if (!me) {
@@ -365,8 +348,14 @@ export default function App() {
     );
   }
 
-  const activeProvider = providers.find((provider) => provider.active) || null;
+  const worldProvider = bundle?.world.providerId
+    ? providers.find((provider) => provider.id === bundle.world.providerId) || null
+    : null;
+  const activeProvider = bundle?.world.providerId
+    ? worldProvider ? { ...worldProvider, model: bundle.world.model || '' } : null
+    : providers.find((provider) => me.lane === 'nsfw' ? provider.activeAdult : provider.active) || null;
   const accent = '#FFD21E';
+  const activeRigPreset = MOTION_PRESETS.find((preset) => preset.id === rigPlayback.presetId) ?? null;
 
   return (
     <div className="shell" data-lane={me.lane}>
@@ -403,10 +392,7 @@ export default function App() {
             className="btn icon"
             type="button"
             aria-label="New world"
-            onClick={() => {
-              setNewWorld({ title: '', genre: '', logline: '', lane: me.lane });
-              setShowNew(true);
-            }}
+            onClick={() => setShowNew(true)}
           >
             <PlusIcon />
           </button>
@@ -461,16 +447,13 @@ export default function App() {
                 <h1>Start a world</h1>
                 <p>
                   {worlds.length === 0
-                    ? 'Give the studio a name and a lane. Lore, cast, quests and a live 3D blockout follow.'
+                    ? 'Give the studio a name and a lane. Lore, cast, quests and a live 3D scene follow.'
                     : 'Pick a world above, or create a new one.'}
                 </p>
                 <button
                   className="btn primary"
                   type="button"
-                  onClick={() => {
-                    setNewWorld({ title: '', genre: '', logline: '', lane: me.lane });
-                    setShowNew(true);
-                  }}
+                  onClick={() => setShowNew(true)}
                 >
                   <PlusIcon /> Create world
                 </button>
@@ -488,6 +471,7 @@ export default function App() {
           )}
 
           {bundle && tab === 'studio' && (
+            <div className="page-scroll studio-page">
             <div className="studio-grid">
               <AgentChat
                 worldTitle={bundle.world.title}
@@ -495,8 +479,6 @@ export default function App() {
                 messages={messages}
                 busy={busy}
                 provider={activeProvider ? { label: activeProvider.label, model: activeProvider.model } : null}
-                pet={me.admin && pet.voiceProxy && pet.enabled ? petById(pet.id) : null}
-                petMood={petMood}
                 onSend={(text) => void handleSend(text)}
                 onStop={() => abortRef.current?.abort()}
                 onSettings={() => setTab('settings')}
@@ -505,7 +487,7 @@ export default function App() {
               <section className="panel preview-panel">
                 <header className="panel-head preview-head">
                   <div>
-                    <p className="eyebrow">Live 3D · blockout</p>
+                    <p className="eyebrow">Live 3D · scene</p>
                     <h2>{bundle.world.title}</h2>
                   </div>
                   <span className="hint">drag to orbit</span>
@@ -517,8 +499,18 @@ export default function App() {
                     objects={bundle.objects}
                     characters={bundle.characters}
                     accent={accent}
+                    worldId={bundle.world.id}
                     selectedId={selectedId}
                     onSelect={setSelectedId}
+                    rigSource={rigSource}
+                    baselineRigSource={baselineRigSource}
+                    onRigSource={loadDefaultRig}
+                    onPlaybackFinished={finishRigPlayback}
+                    onPlaybackTime={setRigTime}
+                    showSkeleton={showSkeleton}
+                    activePreset={activeRigPreset}
+                    playback={rigPlayback}
+                    seekRequest={seekRequest}
                   />
                   <div className="scene-chips">
                     <span className="chip on">
@@ -552,6 +544,21 @@ export default function App() {
                   </button>
                 </div>
               </section>
+            </div>
+            <RigStudio
+              source={rigSource}
+              onSource={applyRigSource}
+              onReset={resetRig}
+              editStats={rigEditStats}
+              onEdit={recordRigEdit}
+              showSkeleton={showSkeleton}
+              onShowSkeleton={setShowSkeleton}
+              playback={rigPlayback}
+              onPlayback={setRigPlayback}
+              onSeek={seekRig}
+              reducedMotion={reducedMotion}
+              playbackTime={rigTime}
+            />
             </div>
           )}
 
@@ -597,8 +604,6 @@ export default function App() {
             <SettingsPanel
               me={me}
               providers={providers}
-              pet={pet}
-              onPet={setPet}
               view={settingsView}
               onView={setSettingsView}
               onRefresh={refreshProviders}
@@ -626,10 +631,6 @@ export default function App() {
         <span className="status-item status-time">{clock}</span>
       </footer>
 
-      {me.admin && tab !== 'her' && !(tab === 'settings' && settingsView === 'pet') && (
-        <PetOverlay config={pet} mood={petMood} onOpen={openPetSettings} />
-      )}
-
       {notice && (
         <div className="toast panel" role="status">
           {notice}
@@ -640,66 +641,12 @@ export default function App() {
       )}
 
       {showNew && (
-        <div className="modal-backdrop" onClick={() => setShowNew(false)}>
-          <form className="modal panel" onClick={(event) => event.stopPropagation()} onSubmit={createWorld}>
-            <header className="panel-head">
-              <div>
-                <p className="eyebrow">New world</p>
-                <h2>Name the place</h2>
-              </div>
-              <button type="button" className="icon-btn" aria-label="Close" onClick={() => setShowNew(false)}>
-                <XIcon />
-              </button>
-            </header>
-            <label className="field">
-              <span>Title</span>
-              <input
-                value={newWorld.title}
-                onChange={(event) => setNewWorld({ ...newWorld, title: event.target.value })}
-                placeholder="The Glass Coast"
-                required
-                autoFocus
-              />
-            </label>
-            <label className="field">
-              <span>Genre</span>
-              <input
-                value={newWorld.genre}
-                onChange={(event) => setNewWorld({ ...newWorld, genre: event.target.value })}
-                placeholder="Coastal science fantasy"
-              />
-            </label>
-            <label className="field">
-              <span>Logline</span>
-              <textarea
-                rows={3}
-                value={newWorld.logline}
-                onChange={(event) => setNewWorld({ ...newWorld, logline: event.target.value })}
-                placeholder="One sentence the whole world has to earn."
-              />
-            </label>
-            <label className="field">
-              <span>Lane</span>
-              <select
-                value={newWorld.lane}
-                onChange={(event) => setNewWorld({ ...newWorld, lane: event.target.value as Lane })}
-              >
-                <option value="sfw">Safe for work</option>
-                <option value="nsfw" disabled={me.lane !== 'nsfw'}>
-                  Adult 21+ {me.lane !== 'nsfw' ? '(switch lane first)' : ''}
-                </option>
-              </select>
-            </label>
-            <div className="row">
-              <button className="btn primary" type="submit" disabled={!newWorld.title.trim()}>
-                Create world
-              </button>
-              <button className="btn ghost" type="button" onClick={() => setShowNew(false)}>
-                Cancel
-              </button>
-            </div>
-          </form>
-        </div>
+        <WorldCreator
+          sessionLane={me.lane}
+          providers={providers}
+          onClose={() => setShowNew(false)}
+          onCreated={finishCreatedWorld}
+        />
       )}
     </div>
   );

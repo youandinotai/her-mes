@@ -2,6 +2,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pipeline } from 'node:stream/promises';
 
 import {
   MIN_AGE,
@@ -13,13 +14,19 @@ import {
   serializeCookie,
 } from './auth.mjs';
 import { ProviderError, runAgent } from './agent.mjs';
+import { assertLocalProvider, fetchWithLane } from './localPolicy.mjs';
 import { guardAgeText, guardText } from './content.mjs';
 import {
   convertFile,
   createStudioJob,
   getStudioJob,
+  listNarrationVoices,
   listStudioJobs,
-  readStudioFile,
+  synthesizeNarration,
+  readPendingStudioFile,
+  openStudioFile,
+  releaseStudioFiles,
+  releaseStudioJob,
   studioHealth,
 } from './studioNode.mjs';
 import {
@@ -40,6 +47,7 @@ import {
   listWorlds,
   mutate,
   newId,
+  providerSupportsLane,
   worldById,
 } from './store.mjs';
 
@@ -47,7 +55,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.HM_DATA_DIR || path.join(APP_ROOT, 'data');
 const HER_IMAGE_DIR = process.env.HM_HER_IMAGE_DIR || path.join(DATA_DIR, 'her-images');
-const PORT = Number(process.env.PORT || 3000);
+const MANNEQUIN_DIR = path.resolve(APP_ROOT, '..', 'studio_node', 'vendor', 'antigravity', 'mannequin');
+const MANNEQUIN_PREVIEW = process.env.HM_MANNEQUIN_PREVIEW ? path.resolve(process.env.HM_MANNEQUIN_PREVIEW) : '';
+const MANNEQUIN_FILES = new Map([
+  ['lod0', 'mannequin-lod0.glb'],
+  ['lod1', 'mannequin-lod1.glb'],
+  ['lod2', 'mannequin-lod2.glb'],
+]);
+const PORT = Number(process.env.PORT || 3101);
 
 initAuth(DATA_DIR);
 await initStore(DATA_DIR);
@@ -83,6 +98,13 @@ function adminOf(req, session = sessionOf(req)) {
   return OWNER_ALWAYS || session?.admin === true || isLocal(req);
 }
 
+function ownerOnly(req, res, next) {
+  if (!adminOf(req, req.session)) {
+    return fail(res, 403, 'Owner access is required for this setting.', 'ADMIN_ONLY');
+  }
+  next();
+}
+
 function adultOnly(req, res, next) {
   const session = sessionOf(req);
   if (!session || session.age < MIN_AGE) {
@@ -98,6 +120,34 @@ function laneOf(req) {
 
 function clean(value, max = 500) {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function providerCapabilities(input, current = {}) {
+  const execution = input.execution === undefined ? current.execution || 'hosted' : input.execution;
+  if (execution !== 'local' && execution !== 'hosted') {
+    throw new ProviderError('Choose local or hosted execution.', 400, 'invalid_execution');
+  }
+  const requestedLanes = input.allowedLanes === undefined
+    ? current.allowedLanes || ['sfw']
+    : input.allowedLanes;
+  if (!Array.isArray(requestedLanes) || requestedLanes.some((lane) => lane !== 'sfw' && lane !== 'nsfw')) {
+    throw new ProviderError('Provider lanes must contain only SFW and NSFW.', 400, 'invalid_provider_lanes');
+  }
+  return {
+    execution,
+    allowedLanes: execution === 'hosted' ? ['sfw'] : [...new Set(requestedLanes)],
+  };
+}
+
+function assertProviderLane(provider, lane, purpose) {
+  if (!providerSupportsLane(provider, lane)) {
+    if (lane === 'nsfw') {
+      throw new ProviderError(`Adult ${purpose} requires an explicitly local provider with NSFW enabled.`, 400, 'adult_local_only');
+    }
+    throw new ProviderError(`This provider is not enabled for ${purpose} in the SFW lane.`, 400, 'provider_lane');
+  }
+  assertLocalProvider(provider, lane, purpose);
+  return provider;
 }
 
 function alertLine(line) {
@@ -125,15 +175,18 @@ function openWorld(req, res) {
   return world;
 }
 
-function publicProvider(p, activeId) {
+function publicProvider(p, activeId, activeAdultId) {
   return {
     id: p.id,
     label: p.label,
     baseUrl: p.baseUrl,
     model: p.model,
     kind: p.kind,
+    execution: p.execution,
+    allowedLanes: Array.isArray(p.allowedLanes) ? [...p.allowedLanes] : [],
     hasKey: Boolean(p.apiKey),
     active: p.id === activeId,
+    activeAdult: p.id === activeAdultId,
   };
 }
 
@@ -266,7 +319,38 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
   }
   const logline = clean(req.body?.logline, 600);
   const genre = clean(req.body?.genre, 80);
-  const blocked = guardText(`${title} ${logline} ${genre}`, lane) || guardAgeText(`${title} ${logline} ${genre}`);
+  const rawProviderId = req.body?.providerId;
+  if (
+    rawProviderId !== undefined
+    && rawProviderId !== null
+    && (typeof rawProviderId !== 'string' || !rawProviderId.trim())
+  ) {
+    return fail(res, 400, 'World provider ID must be a non-empty string or null.', 'invalid_world_provider');
+  }
+  const providerId = clean(rawProviderId, 100);
+  let provider = null;
+  let model = '';
+  if (providerId) {
+    provider = getDb().providers.find((entry) => entry.id === providerId);
+    if (!provider) return fail(res, 409, 'The selected world provider no longer exists. Choose another provider.', 'world_provider_not_found');
+    model = clean(req.body?.model, 160);
+    if (!provider.baseUrl) return fail(res, 400, 'The selected provider needs a base URL.', 'incomplete');
+    if (!model) return fail(res, 400, 'Choose a live model for this world.', 'world_model_required');
+    try {
+      assertProviderLane({ ...provider, model }, lane, 'world creation');
+    } catch (error) {
+      if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+      throw error;
+    }
+  }
+  const dynamics = Array.isArray(req.body?.dynamics)
+    ? [...new Set(req.body.dynamics.map((value) => clean(value, 60)).filter(Boolean))].slice(0, 12)
+    : [];
+  const vibes = Array.isArray(req.body?.vibes)
+    ? [...new Set(req.body.vibes.map((value) => clean(value, 60)).filter(Boolean))].slice(0, 12)
+    : [];
+  const worldText = [title, logline, genre, ...dynamics, ...vibes].join(' ');
+  const blocked = guardText(worldText, lane) || guardAgeText(worldText);
   if (blocked) {
     alertLine('content guard refused a world create');
     return fail(res, 422, blocked, 'CONTENT_GUARD');
@@ -277,6 +361,10 @@ app.post('/api/worlds', adultOnly, async (req, res) => {
     logline,
     genre,
     lane,
+    providerId: provider?.id || null,
+    model,
+    dynamics,
+    vibes,
     designDoc: '',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -294,6 +382,10 @@ app.post('/api/worlds/import', adultOnly, async (req, res) => {
     logline: '',
     genre: '',
     lane: sessionLane,
+    providerId: null,
+    model: '',
+    dynamics: [],
+    vibes: [],
     designDoc: '',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -621,17 +713,24 @@ entityRoute('objects', (input, world, existing) => {
 app.get('/api/providers', adultOnly, (req, res) => {
   const db = getDb();
   res.json({
-    providers: db.providers.map((p) => publicProvider(p, db.activeProviderId)),
+    providers: db.providers.map((p) => publicProvider(p, db.activeProviderId, db.activeAdultProviderId)),
     activeProviderId: db.activeProviderId,
+    activeAdultProviderId: db.activeAdultProviderId,
   });
 });
 
-app.post('/api/providers', adultOnly, async (req, res) => {
+app.post('/api/providers', adultOnly, ownerOnly, async (req, res) => {
   const label = clean(req.body?.label, 60);
   const baseUrl = clean(req.body?.baseUrl, 500);
   const model = clean(req.body?.model, 160);
   if (!label) return fail(res, 400, 'Give the provider a name.', 'BAD_PROVIDER');
   if (!baseUrl) return fail(res, 400, 'A base URL is required, for example https://api.openai.com/v1.', 'BAD_PROVIDER');
+  let capabilities;
+  try {
+    capabilities = providerCapabilities(req.body || {});
+  } catch (error) {
+    return fail(res, error.status, error.message, error.code);
+  }
   const provider = {
     id: newId(),
     label,
@@ -639,27 +738,39 @@ app.post('/api/providers', adultOnly, async (req, res) => {
     model,
     kind: req.body?.kind === 'ollama' ? 'ollama' : 'openai',
     apiKey: clean(req.body?.apiKey, 500),
+    ...capabilities,
   };
   await mutate((db) => db.providers.push(provider));
-  res.status(201).json({ provider: publicProvider(provider, getDb().activeProviderId) });
+  res.status(201).json({
+    provider: publicProvider(provider, getDb().activeProviderId, getDb().activeAdultProviderId),
+  });
 });
 
-app.patch('/api/providers/:id', adultOnly, async (req, res) => {
+app.patch('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
+  const nextProvider = { ...provider };
   for (const key of ['label', 'baseUrl', 'model']) {
-    if (typeof req.body?.[key] === 'string') provider[key] = clean(req.body[key], 500);
+    if (typeof req.body?.[key] === 'string') nextProvider[key] = clean(req.body[key], 500);
   }
-  if (req.body?.kind === 'ollama' || req.body?.kind === 'openai') provider.kind = req.body.kind;
+  if (req.body?.kind === 'ollama' || req.body?.kind === 'openai') nextProvider.kind = req.body.kind;
   if (typeof req.body?.apiKey === 'string' && req.body.apiKey.trim()) {
-    provider.apiKey = req.body.apiKey.trim().slice(0, 500);
+    nextProvider.apiKey = req.body.apiKey.trim().slice(0, 500);
   }
-  if (req.body?.apiKey === null) provider.apiKey = '';
-  await mutate(() => {});
-  res.json({ provider: publicProvider(provider, getDb().activeProviderId) });
+  if (req.body?.apiKey === null) nextProvider.apiKey = '';
+  try {
+    Object.assign(nextProvider, providerCapabilities(req.body || {}, nextProvider));
+  } catch (error) {
+    return fail(res, error.status, error.message, error.code);
+  }
+  await mutate((db) => {
+    Object.assign(db.providers.find((entry) => entry.id === provider.id), nextProvider);
+  });
+  const saved = getDb().providers.find((entry) => entry.id === provider.id);
+  res.json({ provider: publicProvider(saved, getDb().activeProviderId, getDb().activeAdultProviderId) });
 });
 
-app.delete('/api/providers/:id', adultOnly, async (req, res) => {
+app.delete('/api/providers/:id', adultOnly, ownerOnly, async (req, res) => {
   const db = getDb();
   if (!db.providers.some((p) => p.id === req.params.id)) {
     return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
@@ -667,34 +778,59 @@ app.delete('/api/providers/:id', adultOnly, async (req, res) => {
   await mutate(() => {
     db.providers = db.providers.filter((p) => p.id !== req.params.id);
     if (db.activeProviderId === req.params.id) db.activeProviderId = null;
+    if (db.activeAdultProviderId === req.params.id) db.activeAdultProviderId = null;
   });
   res.json({ ok: true });
 });
 
-app.post('/api/providers/:id/activate', adultOnly, async (req, res) => {
+app.post('/api/providers/:id/activate', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
+  if (req.body?.lane !== undefined && req.body.lane !== 'sfw' && req.body.lane !== 'nsfw') {
+    return fail(res, 400, 'Lane must be SFW or NSFW.', 'invalid_lane');
+  }
   if (!provider.baseUrl || !provider.model) {
     return fail(res, 400, 'Set the base URL and model before you activate this provider.', 'INCOMPLETE');
   }
+  const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
+  try {
+    assertProviderLane(provider, lane, 'provider activation');
+  } catch (error) {
+    if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+    throw error;
+  }
   await mutate((db) => {
-    db.activeProviderId = provider.id;
+    if (lane === 'nsfw') db.activeAdultProviderId = provider.id;
+    else db.activeProviderId = provider.id;
   });
-  res.json({ activeProviderId: provider.id });
+  const db = getDb();
+  res.json({ activeProviderId: db.activeProviderId, activeAdultProviderId: db.activeAdultProviderId });
 });
 
-app.post('/api/providers/:id/test', adultOnly, async (req, res) => {
+app.post('/api/providers/:id/test', adultOnly, ownerOnly, async (req, res) => {
   const provider = getDb().providers.find((p) => p.id === req.params.id);
   if (!provider) return fail(res, 404, 'Provider not found.', 'NOT_FOUND');
   const base = (provider.baseUrl || '').replace(/\/+$/, '');
   if (!base) return fail(res, 400, 'This provider has no base URL yet.', 'INCOMPLETE');
+  const explicitLane = req.body?.lane !== undefined;
+  const lane = explicitLane ? req.body.lane : laneOf(req);
+  if (lane !== 'sfw' && lane !== 'nsfw') {
+    return fail(res, 400, 'Lane must be SFW or NSFW.', 'invalid_lane');
+  }
   const headers = {};
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   try {
-    const response = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) });
+    if (explicitLane) assertProviderLane(provider, lane, 'provider test');
+    else assertLocalProvider(provider, lane, 'provider test');
+    const response = await fetchWithLane(`${base}/models`, { headers, signal: AbortSignal.timeout(12000) }, lane);
     const raw = await response.text();
     if (!response.ok) {
-      return fail(res, 502, `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`, 'TEST_FAILED');
+      return fail(
+        res,
+        502,
+        lane === 'nsfw' ? `The local provider returned HTTP ${response.status}.` : `HTTP ${response.status}: ${raw.replace(/\s+/g, ' ').slice(0, 240)}`,
+        'TEST_FAILED',
+      );
     }
     let models = [];
     try {
@@ -708,7 +844,8 @@ app.post('/api/providers/:id/test', adultOnly, async (req, res) => {
     }
     res.json({ ok: true, models });
   } catch (error) {
-    fail(res, 502, `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
+    if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+    fail(res, 502, lane === 'nsfw' ? 'Could not reach the local provider.' : `Could not reach the endpoint: ${error.message}`, 'TEST_FAILED');
   }
 });
 
@@ -730,19 +867,41 @@ app.post('/api/chat', adultOnly, async (req, res) => {
   }
 
   const db = getDb();
-  const provider = db.providers.find((p) => p.id === db.activeProviderId);
+  const lane = laneOf(req);
+  let provider;
+  if (world.providerId) {
+    const configured = db.providers.find((entry) => entry.id === world.providerId);
+    if (!configured) {
+      return fail(res, 409, 'This world’s selected provider no longer exists. Choose another provider for the world.', 'world_provider_not_found');
+    }
+    if (!configured.baseUrl) return fail(res, 400, 'This world’s provider needs a base URL.', 'incomplete');
+    if (!world.model) return fail(res, 400, 'This world needs a model selection.', 'world_model_required');
+    provider = { ...configured, model: world.model };
+  } else {
+    provider = db.providers.find((p) =>
+      p.id === (lane === 'nsfw' ? db.activeAdultProviderId : db.activeProviderId));
+  }
   if (!provider) {
+    if (lane === 'nsfw') {
+      return fail(res, 409, 'No adult local model is connected. Open Settings and activate a provider for adult 21+.', 'NO_ADULT_PROVIDER');
+    }
     return fail(res, 409, 'No model is connected. Open Settings and activate a provider.', 'NO_PROVIDER');
   }
   if (!provider.model) {
     return fail(res, 409, `${provider.label} has no model set. Add one in Settings.`, 'NO_MODEL');
+  }
+  try {
+    assertProviderLane(provider, lane, 'chat');
+  } catch (error) {
+    if (error instanceof ProviderError) return fail(res, error.status, error.message, error.code);
+    throw error;
   }
 
   try {
     const result = await runAgent({
       provider,
       world,
-      lane: laneOf(req),
+      lane,
       messages,
       owner: adminOf(req),
     });
@@ -750,6 +909,68 @@ app.post('/api/chat', adultOnly, async (req, res) => {
   } catch (error) {
     if (error instanceof ProviderError) return fail(res, error.status, error.message, 'PROVIDER');
     return fail(res, 500, `Agent run failed: ${error.message}`, 'AGENT');
+  }
+});
+
+/* ---------- local narration ---------- */
+
+const NARRATION_ENTITY_KINDS = new Set(['lore', 'characters', 'quests']);
+
+function entityNarrationText(kind, item) {
+  if (kind === 'lore') return `${item.title || ''}\n\n${item.body || ''}`.trim();
+  if (kind === 'characters') return [item.name, item.role, item.summary].filter(Boolean).join('\n\n').trim();
+  if (kind === 'quests') {
+    return [
+      item.title,
+      item.objective,
+      ...(Array.isArray(item.steps) ? item.steps : []),
+      item.reward ? `Reward: ${item.reward}` : '',
+    ].filter(Boolean).join('\n\n').trim();
+  }
+  return '';
+}
+
+app.get('/api/narration/voices', adultOnly, async (req, res) => {
+  try {
+    res.json({ voices: await listNarrationVoices(laneOf(req)) });
+  } catch (error) {
+    fail(res, error.status || 502, error.message, error.code || 'NARRATION_ERROR');
+  }
+});
+
+app.post('/api/narration', adultOnly, async (req, res) => {
+  const world = worldById(req.body?.worldId);
+  if (!world) return fail(res, 404, 'World not found.', 'NOT_FOUND');
+  if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') {
+    return fail(res, 403, 'This world is in the adult lane. Switch lane to open it.', 'LANE_LOCKED');
+  }
+  const entityKind = req.body?.entityKind;
+  const entityId = req.body?.entityId;
+  let text = '';
+  if (entityKind !== undefined || entityId !== undefined) {
+    if (!NARRATION_ENTITY_KINDS.has(entityKind) || typeof entityId !== 'string' || !entityId) {
+      return fail(res, 400, 'Choose a lore, character, or quest entity to narrate.', 'NARRATION_ENTITY');
+    }
+    const item = getDb()[entityKind].find((entry) => entry.id === entityId && entry.worldId === world.id);
+    if (!item) return fail(res, 404, 'Narration entity not found in this world.', 'NOT_FOUND');
+    text = entityNarrationText(entityKind, item);
+  } else if (typeof req.body?.text === 'string') {
+    if (Array.from(req.body.text).length > 12000) {
+      return fail(res, 413, 'Narration text is limited to 12,000 characters.', 'NARRATION_TOO_LONG');
+    }
+    text = req.body.text.trim();
+  }
+  if (!text) return fail(res, 400, 'Narration text is required.', 'NARRATION_TEXT_REQUIRED');
+  if (Array.from(text).length > 12000) {
+    return fail(res, 413, 'Narration text is limited to 12,000 characters.', 'NARRATION_TOO_LONG');
+  }
+  const blocked = guardText(text, laneOf(req)) || guardAgeText(text);
+  if (blocked) return fail(res, 422, blocked, 'CONTENT_GUARD');
+  try {
+    const result = await synthesizeNarration({ text, voiceId: req.body?.voiceId, lane: laneOf(req) });
+    res.json({ audioBase64: result.buffer.toString('base64'), mime: result.mime, voiceId: result.voiceId });
+  } catch (error) {
+    fail(res, error.status || 502, error.message, error.code || 'NARRATION_ERROR');
   }
 });
 
@@ -766,21 +987,21 @@ function jobWorld(worldId, lane) {
 }
 
 app.get('/api/studio/health', adultOnly, async (req, res) => {
-  const node = await studioHealth();
+  const node = await studioHealth(laneOf(req));
   let jobs = [];
   if (node.up) {
     try {
-      jobs = await listStudioJobs();
+      jobs = await listStudioJobs(laneOf(req));
     } catch {
       jobs = [];
     }
   }
-  res.json({ node, jobs: jobs.slice(0, 25), settings: studioSettings(), summary: quarantineSummary() });
+  res.json({ node, jobs: jobs.slice(0, 25), settings: studioSettings(), summary: quarantineSummary(laneOf(req)) });
 });
 
 app.get('/api/studio/jobs', adultOnly, async (req, res) => {
   try {
-    res.json({ jobs: await listStudioJobs() });
+    res.json({ jobs: await listStudioJobs(laneOf(req)) });
   } catch (error) {
     fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
   }
@@ -788,9 +1009,23 @@ app.get('/api/studio/jobs', adultOnly, async (req, res) => {
 
 app.get('/api/studio/jobs/:id', adultOnly, async (req, res) => {
   try {
-    res.json({ job: await getStudioJob(req.params.id) });
+    res.json({ job: await getStudioJob(req.params.id, laneOf(req)) });
   } catch (error) {
     fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
+  }
+});
+
+app.post('/api/studio/jobs/:id/release', adultOnly, async (req, res) => {
+  try {
+    const job = await getStudioJob(req.params.id, laneOf(req));
+    if (job.kind !== 'motion_glb') return fail(res, 400, 'Only motion jobs use explicit artifact release.', 'BAD_KIND');
+    if (job.status !== 'done') return fail(res, 409, 'Motion outputs remain pending until the job completes.', 'JOB_NOT_DONE');
+    const names = Array.isArray(job.artifacts) ? job.artifacts.map((artifact) => artifact.name) : [];
+    if (!names.length) return fail(res, 422, 'The motion job has no artifacts to release.', 'OUTPUT_MISSING');
+    await releaseStudioJob(req.params.id, laneOf(req));
+    res.json({ job: await getStudioJob(req.params.id, laneOf(req)) });
+  } catch (error) {
+    fail(res, error.status || 502, error.message || 'Motion release failed.', error?.code || 'RELEASE_FAILED');
   }
 });
 
@@ -808,6 +1043,7 @@ app.post('/api/studio/jobs', adultOnly, async (req, res) => {
       world: jobWorld(world.id, laneOf(req)),
       options: req.body?.options || {},
       ageVerified: true,
+      lane: laneOf(req),
     });
     res.status(201).json({ job });
   } catch (error) {
@@ -817,7 +1053,7 @@ app.post('/api/studio/jobs', adultOnly, async (req, res) => {
 
 app.get('/api/studio/files/:name', adultOnly, async (req, res) => {
   try {
-    const file = await readStudioFile(req.params.name);
+    const file = await openStudioFile(req.params.name, laneOf(req));
     const ext = req.params.name.split('.').pop()?.toLowerCase();
     const types = {
       glb: 'model/gltf-binary',
@@ -826,11 +1062,17 @@ app.get('/api/studio/files/:name', adultOnly, async (req, res) => {
       mp4: 'video/mp4',
       vrm: 'model/gltf-binary',
     };
-    res.setHeader('Content-Type', types[ext] || 'application/octet-stream');
+    res.setHeader('Content-Type', types[ext] || file.contentType);
+    if (file.contentLength !== null) res.setHeader('Content-Length', String(file.contentLength));
     res.setHeader('Content-Disposition', `attachment; filename="${file.name}"`);
-    res.send(file.buffer);
+    try {
+      await pipeline(file.stream, res);
+    } catch (error) {
+      if (res.headersSent) return res.destroy(error);
+      throw error;
+    }
   } catch (error) {
-    fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
+    if (!res.headersSent) fail(res, error.status || 502, error.message, error.code || 'STUDIO_NODE');
   }
 });
 
@@ -838,7 +1080,7 @@ app.get('/api/studio/settings', adultOnly, (req, res) => {
   res.json(studioSettings());
 });
 
-app.post('/api/studio/settings', adultOnly, async (req, res) => {
+app.post('/api/studio/settings', adultOnly, ownerOnly, async (req, res) => {
   try {
     res.json(await saveStudioSettings(req.body || {}));
   } catch (error) {
@@ -847,12 +1089,12 @@ app.post('/api/studio/settings', adultOnly, async (req, res) => {
 });
 
 app.get('/api/assets', adultOnly, (req, res) => {
-  res.json({ assets: listAssets(), summary: quarantineSummary() });
+  res.json({ assets: listAssets(laneOf(req)), summary: quarantineSummary(laneOf(req)) });
 });
 
 app.get('/api/assets/:id/file', adultOnly, async (req, res) => {
   try {
-    const file = await serveAsset(req.params.id, req.query.download === '1');
+    const file = await serveAsset(req.params.id, req.query.download === '1', laneOf(req));
     res.setHeader('Content-Type', file.mime);
     res.setHeader(
       'Content-Disposition',
@@ -869,40 +1111,62 @@ app.post('/api/convert', adultOnly, async (req, res) => {
   const name = clean(req.body?.name, 200) || 'file';
   const mime = clean(req.body?.mime, 120);
   const title = clean(req.body?.title, 120);
+  const provenance = clean(req.body?.provenance, 240);
+  const license = clean(req.body?.license, 120);
+  const tags = Array.isArray(req.body?.tags)
+    ? req.body.tags.map((tag) => clean(tag, 48)).filter(Boolean).slice(0, 32)
+    : [];
   const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
   if (!dataBase64) return fail(res, 400, 'Send the file as dataBase64.', 'NO_FILE');
   if (dataBase64.length > 48 * 1024 * 1024) {
-    return fail(res, 413, 'That file is too large. The converter accepts up to 36 MB.', 'FILE_TOO_BIG');
+    return fail(res, 413, 'That request is too large. The converter accepts up to 48 MiB of base64 data.', 'FILE_TOO_BIG');
   }
   const lane = laneOf(req);
-  const fromImage = /^image\//i.test(mime);
-  const fromVideo = /^video\//i.test(mime);
+  const mode = req.body?.mode === undefined ? 'card' : req.body.mode;
+  if (!['card', 'motion'].includes(mode)) return fail(res, 400, 'Unknown conversion mode.', 'BAD_MODE');
+  const chunkFrames = req.body?.chunkFrames === undefined ? 128 : req.body.chunkFrames;
+  const device = req.body?.device === undefined ? 'cuda' : req.body.device;
+  if (mode === 'motion' && (chunkFrames !== 128 || !['cuda', 'cpu'].includes(device))) {
+    return fail(res, 400, 'Motion conversion requires 128-frame chunks and a CUDA or CPU device.', 'BAD_MOTION_OPTIONS');
+  }
   try {
-    if (fromImage) {
+    if (mode === 'motion') {
+      const job = await convertFile({ name, mime, dataBase64, title, provenance, license, tags, mode, chunkFrames, device, lane });
+      if (job.kind !== 'motion_glb' || !job.id) return fail(res, 502, 'The node returned an invalid motion job.', 'JOB_INVALID');
+      return res.status(202).json({ job });
+    }
+    const result = await convertFile({ name, mime, dataBase64, title, provenance, license, tags, lane });
+    const outputs = Array.isArray(result.outputs) ? result.outputs : [];
+    if (!outputs.length) return fail(res, 422, 'The converter produced no outputs.', 'OUTPUT_MISSING');
+    const inputKind = result.input?.kind;
+    if (!['text', 'image', 'video', 'glb', 'json'].includes(inputKind)) {
+      return fail(res, 422, 'The converter returned an unknown input kind.', 'INPUT_KIND_UNKNOWN');
+    }
+
+    if (inputKind === 'image') {
       const asset = await saveUpload({ name, mime, dataBase64, lane });
       if (asset.status !== 'clear') {
         return fail(res, 403, 'That image is held for review, so it was not converted.', 'HELD');
       }
     }
 
-    const result = await convertFile({ name, mime, dataBase64, title });
-
-    if (fromVideo) {
-      const frame = (result.outputs || []).find((item) => item.kind === 'image');
-      if (frame) {
-        const file = await readStudioFile(frame.name);
-        const asset = await saveUpload({
-          name: frame.name,
-          mime: frame.mime || 'image/png',
-          dataBase64: file.buffer.toString('base64'),
-          lane,
-        });
-        if (asset.status !== 'clear') {
-          return fail(res, 403, 'The video frame is held for review, so the outputs are not released.', 'HELD');
-        }
+    if (inputKind === 'video') {
+      const frame = outputs.find((item) => item.kind === 'image' && /\.png$/i.test(item.name));
+      if (!frame) return fail(res, 422, 'No video frame was produced for safety review.', 'FRAME_MISSING');
+      const file = await readPendingStudioFile(frame.name, lane);
+      const asset = await saveUpload({
+        name: frame.name,
+        mime: frame.mime || 'image/png',
+        dataBase64: file.buffer.toString('base64'),
+        lane,
+      });
+      if (asset.status !== 'clear') {
+        return fail(res, 403, 'The video frame is held for review, so the outputs are not released.', 'HELD');
       }
     }
 
+    await releaseStudioFiles(outputs.map((output) => output.name), lane);
+    result.outputs = outputs.map((output) => ({ ...output, pending: false }));
     res.status(201).json(result);
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
@@ -919,7 +1183,7 @@ app.post('/api/assets/upload', adultOnly, async (req, res) => {
       dataBase64: req.body?.dataBase64,
       lane: laneOf(req),
     });
-    res.status(201).json({ asset, summary: quarantineSummary() });
+    res.status(201).json({ asset, summary: quarantineSummary(laneOf(req)) });
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
     fail(res, 500, error.message);
@@ -972,11 +1236,15 @@ app.post('/api/images/generate', adultOnly, async (req, res) => {
       lane: laneOf(req),
       aspectRatio: clean(req.body?.aspectRatio, 12),
     });
-    res.status(201).json({ asset, summary: quarantineSummary() });
+    res.status(201).json({ asset, summary: quarantineSummary(laneOf(req)) });
   } catch (error) {
     if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
     fail(res, 500, error.message);
   }
+});
+
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, node: 'her-mes' });
 });
 
 app.get('/api/status', (req, res) => {
@@ -987,6 +1255,22 @@ app.get('/api/status', (req, res) => {
     worlds: db.worlds.length,
     provider: provider ? { label: provider.label, model: provider.model } : null,
     minAge: MIN_AGE,
+  });
+});
+
+/* ---------- verified local mannequin assets ---------- */
+
+app.get('/api/studio/mannequin/:lod', adultOnly, (req, res) => {
+  const filename = MANNEQUIN_FILES.get(req.params.lod);
+  if (!filename) return fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
+  const file = req.params.lod === 'lod1' && MANNEQUIN_PREVIEW
+    ? MANNEQUIN_PREVIEW
+    : path.join(MANNEQUIN_DIR, filename);
+  if (!fs.existsSync(file)) return fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.type('model/gltf-binary');
+  res.sendFile(file, (error) => {
+    if (error && !res.headersSent) fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
   });
 });
 
