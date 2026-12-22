@@ -14,6 +14,10 @@ They share code as source. They do not share data, keys or installs.
 Skills and agents: `docs/SKILLS-HANDOFF.md`.
 Decision model: `docs/DECISION-MODEL.md`.
 AI Studio decision prompt: `docs/AI-STUDIO-PROMPT.md`.
+AI Studio 3D world revision: `docs/AI-STUDIO-3D-PROMPT.md`.
+SFW workflow API JSON: `docs/WORKFLOW-API-SFW.md` (JSON at `docs/workflows/workflow-api.sfw.json`).
+NSFW workflow API JSON (adult lane only, 21+): `docs/WORKFLOW-API-NSFW.md` (JSON at `docs/workflows/workflow-api.nsfw.json`, tests at `tests/test_nsfw_workflow.py`).
+Boot after a power loss: `docs/STUDIO-BOOT.md`.
 
 | Lane | Prompt | What it is |
 | --- | --- | --- |

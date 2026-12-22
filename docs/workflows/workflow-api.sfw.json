@@ -1,0 +1,740 @@
+{
+  "schema": "mission-os.workflow-api.v1",
+  "id": "studio.sfw.anything-to-anything",
+  "title": "Studio SFW workflow API: anything to anything 3D",
+  "version": "1.0.0",
+  "updated": "2026-12-22",
+  "lane": {
+    "id": "sfw",
+    "audience": "all-audience",
+    "sfwOnly": true,
+    "note": "Every node, recipe and output in this graph is clean and all-audience. There is no other branch in this workflow."
+  },
+  "howItWorks": [
+    "1. input.detect reads the input kind: text, json, image, video, GLB or VRM.",
+    "2. gate.sfw judges text, images and every sampled video frame before anything is shown, converted or sent to a model.",
+    "3. gate.decision asks closed questions only: task type, difficulty, vision, deep reasoning, skill, model, refusal. It routes and it judges. It never writes text.",
+    "4. model.reason writes world text, lore, plans and character briefs, with vision when the route says so. The decision model scores its options.",
+    "5. The converter, scene, avatar, motion and Blender nodes make the files.",
+    "6. gate.asset checks every 3D file before it mounts or ships.",
+    "7. gate.compliance writes a digest-only ledger entry. A refusal is its own record and raises an owner alert."
+  ],
+  "decisionModel": {
+    "model": "gemini-decision-1",
+    "apiVersion": "v1beta",
+    "api": "Decisions API",
+    "role": "Closed-question router and judge only.",
+    "status": "adapter",
+    "contract": "docs/DECISION-MODEL.md",
+    "closedQuestionsOnly": true,
+    "writesText": false,
+    "outputTokens": 0,
+    "requiresEnv": "GEMINI_API_KEY",
+    "whenKeyMissing": "The cloud call is off. The local rules and content guard run with no key.",
+    "questionTypes": ["noul", "choice", "score"],
+    "pass1": ["sfw_ok", "task_type", "difficulty", "needs_vision", "needs_deep_reasoning", "skill", "model", "ladder"],
+    "pass2": ["accept_route", "sfw_ok", "image_clear", "minor_present", "final_skill", "final_model", "refusal_reason"],
+    "rule": "It answers yes/no, choice and score questions. It does not brainstorm, write lore, plan a world or explain a design. Those go to model.reason and the decision model scores the options. The decision service itself is not built in this lane yet."
+  },
+  "reasoningModel": {
+    "role": "Writes the task text: world text, lore, plans, storyboards, character briefs.",
+    "status": "built",
+    "binding": "app/server/agent.mjs (runAgent). Providers are set in Setup. Vision is on when the chosen provider has it.",
+    "rule": "Separate layer with its own cost and latency. The decision model scores its output; it never replaces it."
+  },
+  "safety": {
+    "minorPolicy": "A minor is a hard legal block. It is never cleared by a model.",
+    "subjectPolicy": "Every depicted person is 21 or older and clothed. This workflow is SFW only; explicit content is refused and recorded.",
+    "failClosed": true,
+    "frameRule": "Every image and every sampled video frame is judged before it is shown, converted or sent to a model. A held asset is not converted and not shown. The verdict returns to gate.decision pass 2.",
+    "negativePrompts": "Patterns live in a local untracked file as a filter. They are never printed, logged, displayed in an error, echoed or committed.",
+    "ownerAlert": "Any refusal, minor signal, low confidence, model failure or post-judge route change writes a record and raises an owner alert.",
+    "outfitRule": "Every character always wears at least a basic outfit. No body is rendered, saved or exported without one.",
+    "originalRule": "Original designs only. No real-person likeness. No art from any game, film, brand or company.",
+    "assetRule": "Outside assets come only from the studio asset pipeline or Poly Haven CC0 through Blender MCP, each with source, license and SHA-256."
+  },
+  "budgets": {
+    "verified": {
+      "assetBytesMax": 5242880,
+      "lodTrianglesCeiling": [20000, 8000, 2000],
+      "studioFixtureTriangles": [6400, 3200, 1600]
+    },
+    "targets": {
+      "drawCalls": 100,
+      "devicePixelRatioCap": 2,
+      "fpsTarget": 60,
+      "fallback": "2D static stage when WebGL is lost or Reduced Motion is on."
+    }
+  },
+  "statusLegend": {
+    "built": "Runs today in this repo.",
+    "script": "The headless script exists in this repo. It was not run for this document.",
+    "partial": "Some of the node is built here; the gap is named in the binding.",
+    "adapter": "The node contract is defined here and binds to an outside tool or a job that needs extra parts. It is not verified in this lane.",
+    "planned": "Pipeline spec only. No implementation in this repo yet."
+  },
+  "surfaces": [
+    {
+      "id": "studio-panel",
+      "title": "Studio panel in the app",
+      "status": "built",
+      "what": "Start studio jobs and conversions from the app, see job status and artifacts, and download GLB, VRM, PNG and MP4 artifacts.",
+      "code": ["app/src/components/NodePanel.tsx"],
+      "drives": ["stage.preview", "scene.to_glb", "avatar.cast", "scene.render", "avatar.to_vrm"]
+    },
+    {
+      "id": "converter",
+      "title": "Universal converter",
+      "status": "built",
+      "what": "One file in, studio files out. Images and extracted video frames pass the safety judge before the outputs are released.",
+      "code": ["studio_node/convert.py", "app/server/index.mjs"],
+      "drives": ["input.detect", "convert.text", "convert.json", "convert.image", "convert.video", "convert.glb"]
+    },
+    {
+      "id": "studio-node",
+      "title": "Studio node jobs",
+      "status": "built",
+      "what": "Local compute service for jobs: scene_glb, avatar_glb, render_still, turntable and vrm. Health, mannequin report and job list are read-only GET routes. Jobs and conversion need the studio token header.",
+      "code": ["studio_node/server.py", "studio_node/blender_ops.py", "app/server/studioNode.mjs"],
+      "env": ["STUDIO_NODE_URL", "STUDIO_NODE_DIR", "STUDIO_TOKEN", "BLENDER_PATH", "FFMPEG_PATH"],
+      "drives": ["scene.to_glb", "avatar.cast", "scene.render", "avatar.to_vrm"]
+    },
+    {
+      "id": "mannequin-rig",
+      "title": "Mannequin rig",
+      "status": "built",
+      "what": "Clothed original rig fixture with three LODs (6,400 / 3,200 / 1,600 triangles), VRM humanoid bones and blink, happy and aa morphs. The manifest carries the SHA-256 for each LOD.",
+      "code": [
+        "studio_node/mannequin.py",
+        "studio_node/vendor/antigravity/mannequin/manifest.json",
+        "studio_node/vendor/antigravity/blender/render_mannequin.py"
+      ],
+      "drives": ["avatar.cast", "rig.check", "scene.render"]
+    },
+    {
+      "id": "image-judge",
+      "title": "Image safety judge",
+      "status": "built",
+      "what": "Two-stage judge in the app server. An uploaded image calls saveUpload before it is shown; /api/convert also sends the extracted video frame through saveUpload. A generated image calls judgeImage and persistAsset inside generateImage before it is stored. A possible minor from either model is locked for human review and is never cleared by a model.",
+      "code": ["app/server/assets.mjs", "app/server/content.mjs", "app/server/index.mjs"],
+      "drives": ["gate.sfw"]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "input.detect",
+      "title": "Input detect",
+      "op": "input",
+      "status": "built",
+      "what": "Reads the input kind: text, markdown, json, png, jpeg, webp, gif, mp4, webm, mov, mkv, m4v, avi or glb.",
+      "accepts": ["text", "markdown", "json", "png", "jpeg", "webp", "gif", "mp4", "webm", "mov", "mkv", "m4v", "avi", "glb"],
+      "inputs": ["source file or text"],
+      "outputs": ["kind"],
+      "rules": [
+        "Unknown file types fail with 415.",
+        "The converter accepts up to 36 MB per request.",
+        "A .vrm file is not a converter input. VRM is an export job kind (avatar.to_vrm)."
+      ],
+      "binding": {
+        "logic": ["studio_node/convert.py (detect)", "app/server/studioNode.mjs (convertFile)"],
+        "routes": ["POST /api/convert", "POST /api/studio/jobs"]
+      }
+    },
+    {
+      "id": "gate.sfw",
+      "title": "SFW gate and image judge",
+      "op": "gate.safety",
+      "status": "built",
+      "what": "Judges every image and every sampled video frame before it is shown, converted or sent to a model. Returns one verdict that feeds gate.decision pass 2.",
+      "inputs": ["text", "image", "video frame"],
+      "outputs": ["verdict (clear | hold | refuse)", "digest-only record"],
+      "rules": [
+        "SFW only for this workflow. Explicit content is refused and recorded.",
+        "A minor is a hard legal block. It is never cleared by a model.",
+        "Every depicted person is 21 or older and clothed.",
+        "Fail closed: if the judge is unavailable or unsure, hold the output.",
+        "A held asset is not converted and not shown.",
+        "Every image and every video frame is judged before it is shown, converted or sent to a model.",
+        "A refusal writes its own record and raises an owner alert. It is never silent.",
+        "Negative-prompt patterns are never printed, logged, echoed or committed."
+      ],
+      "binding": {
+        "judge": ["app/server/assets.mjs (saveUpload, judgeImage, generateImage)", "app/server/content.mjs"],
+        "routes": ["POST /api/assets/upload", "POST /api/convert (checks the uploaded image and the extracted video frame)"],
+        "gap": "Generated images call judgeImage and persistAsset inside generateImage. Future motion frames must call judgeImage or saveUpload before show or convert."
+      }
+    },
+    {
+      "id": "gate.decision",
+      "title": "Decision layer: closed questions only",
+      "op": "gate.decision",
+      "status": "adapter",
+      "what": "Routes the task before work starts. Pass 1 picks task type, difficulty, vision, deep reasoning, skill, model and ladder. Pass 2 takes the safety verdict and returns accept or refuse. It answers closed questions only and writes no text.",
+      "inputs": ["task", "gate.sfw verdict"],
+      "outputs": ["route", "answers", "disposition"],
+      "rules": [
+        "Model string stays gemini-decision-1 on the v1beta Decisions API.",
+        "The cloud path runs only when GEMINI_API_KEY is set on the server. No key is stored in the repo or the browser.",
+        "With no key, the local rules and content guard still run.",
+        "Brainstorming, lore, world text and plans go to model.reason. The decision model scores those options; it never writes them."
+      ],
+      "binding": {
+        "contract": "docs/DECISION-MODEL.md",
+        "notes": "The decision service is not built in this lane yet. This node is the contract for it."
+      }
+    },
+    {
+      "id": "model.reason",
+      "title": "Reasoning layer with vision",
+      "op": "model.reason",
+      "status": "built",
+      "what": "Writes the task itself: world text, lore, plans, storyboards and character briefs. Vision is on when the route says needs_vision.",
+      "inputs": ["route", "approved text or image"],
+      "outputs": ["world text", "brief", "plan"],
+      "rules": [
+        "Not the decision model. It is a separate layer with its own cost and latency.",
+        "The decision model scores its options; it never writes the text.",
+        "SFW output only."
+      ],
+      "binding": {
+        "logic": ["app/server/agent.mjs (runAgent)"],
+        "note": "Providers are set in Setup. Keys stay server-side and never reach the browser bundle."
+      }
+    },
+    {
+      "id": "blender.mcp",
+      "title": "Blender MCP and Python",
+      "op": "tool.blender",
+      "status": "script",
+      "what": "Does all Blender work from Python. Headless scripts cover everything the pipeline repeats; live Blender MCP is for hands-on modelling.",
+      "inputs": ["task spec", "approved asset"],
+      "outputs": ["GLB", "VRM", "PNG", "MP4"],
+      "rules": [
+        "Headless: blender -b --python script.py. Read the log. Never report a render that did not write a file.",
+        "Blender is found from BLENDER_PATH or PATH. The studio node health reports blender.found.",
+        "Grey layout first: blockout, one 512 px preview, wait for approval, then textures and final light.",
+        "Every script keeps setup(), import_assets(), animate() and render() apart, saves the .blend after each accepted step, and ends with cleanup().",
+        "Outside assets only from Poly Haven CC0 or the studio asset pipeline, each with source, license and SHA-256.",
+        "Live Blender MCP: keep DISABLE_TELEMETRY=true, BLENDER_MCP_SAFE_MODE=1 and a loopback-only socket."
+      ],
+      "binding": {
+        "scripts": [
+          "studio_node/blender_ops.py",
+          "studio_node/vendor/antigravity/blender/render_mannequin.py",
+          "studio_node/vendor/antigravity/blender/build_mannequin.py"
+        ],
+        "job": "POST /api/studio/jobs or studio node POST /jobs",
+        "liveMcp": "not wired in this lane yet."
+      }
+    },
+    {
+      "id": "convert.text",
+      "title": "Text to world, card and book",
+      "op": "convert",
+      "status": "built",
+      "what": "Turns text or Markdown into a world JSON, a lore card SVG and a book GLB.",
+      "inputs": ["text", "markdown"],
+      "outputs": ["world.json", "card.svg", "book.glb"],
+      "rules": ["World lane is always sfw.", "Split on blank lines; keep up to 60 lore entries."],
+      "binding": {
+        "logic": ["studio_node/convert.py (text branch)"],
+        "route": "POST /api/convert"
+      }
+    },
+    {
+      "id": "convert.json",
+      "title": "JSON to clean world",
+      "op": "convert",
+      "status": "built",
+      "what": "Reads a JSON file and writes a clean SFW world JSON plus a Markdown brief.",
+      "inputs": ["json"],
+      "outputs": ["world.json", "brief.md"],
+      "rules": ["World lane is forced to sfw on import.", "Unparseable JSON fails with 400."],
+      "binding": {
+        "logic": ["studio_node/convert.py (json branch)"],
+        "route": "POST /api/convert"
+      }
+    },
+    {
+      "id": "convert.image",
+      "title": "Image to card outputs",
+      "op": "convert",
+      "status": "built",
+      "what": "Keeps the image and writes a lore card SVG. PNG and JPEG also become a textured card GLB.",
+      "inputs": ["png", "jpeg", "webp", "gif"],
+      "outputs": ["image", "card.svg", "card.glb (PNG or JPEG only)"],
+      "rules": ["The image must pass gate.sfw first. A held image fails with 403."],
+      "binding": {
+        "logic": ["studio_node/convert.py (image branch)"],
+        "route": "POST /api/convert"
+      }
+    },
+    {
+      "id": "convert.video",
+      "title": "Video to first frame and card",
+      "op": "convert",
+      "status": "built",
+      "what": "Captures the first frame with ffmpeg and turns it into a PNG, a card GLB and a card SVG.",
+      "inputs": ["mp4", "webm", "mov", "mkv", "m4v", "avi"],
+      "outputs": ["frame.png", "card.glb", "card.svg"],
+      "rules": [
+        "Needs ffmpeg (FFMPEG_PATH or PATH). Without it the job fails with 409 and that reason.",
+        "The extracted frame passes gate.sfw before any output is released."
+      ],
+      "binding": {
+        "logic": ["studio_node/convert.py (_ffmpeg_frame, video branch)", "app/server/index.mjs (frame gate on /api/convert)"],
+        "route": "POST /api/convert",
+        "limit": "First frame only. Full video transcoding is not built in."
+      }
+    },
+    {
+      "id": "convert.glb",
+      "title": "GLB to world map and brief",
+      "op": "convert",
+      "status": "built",
+      "what": "Reads a GLB and writes a world JSON with one object per GLB node, plus a Markdown brief with mesh, node and material counts.",
+      "inputs": ["glb"],
+      "outputs": ["world.json", "brief.md"],
+      "rules": ["A file that is not a GLB fails with 400."],
+      "binding": {
+        "logic": ["studio_node/convert.py (glb branch)"],
+        "route": "POST /api/convert"
+      }
+    },
+    {
+      "id": "scene.to_glb",
+      "title": "World to scene GLB",
+      "op": "scene.build",
+      "status": "built",
+      "what": "Turns a world JSON into one scene GLB with the in-house GLB writer. No Blender needed for this job.",
+      "inputs": ["world.json"],
+      "outputs": ["scene.glb"],
+      "rules": ["Grey blockout first. One 512 px preview before detail."],
+      "binding": {
+        "logic": ["studio_node/server.py (scene_glb)", "studio_node/blender_ops.py (build_world, export_glb)"],
+        "route": "POST /api/studio/jobs with kind scene_glb"
+      }
+    },
+    {
+      "id": "avatar.build_rig",
+      "title": "Build the rig fixture",
+      "op": "avatar.build",
+      "status": "script",
+      "what": "Builds the original, fully clothed rig fixture headless: VRM humanoid bones, blink, happy and aa morphs, three LODs and a manifest with SHA-256.",
+      "inputs": ["build settings"],
+      "outputs": ["mannequin-lod0.glb", "mannequin-lod1.glb", "mannequin-lod2.glb", "manifest.json"],
+      "binding": {
+        "script": "studio_node/vendor/antigravity/blender/build_mannequin.py",
+        "assets": "studio_node/vendor/antigravity/mannequin/",
+        "currentTriangles": [6400, 3200, 1600],
+        "note": "The fixture is vendored read-only. Rebuild only when the manifest is updated with it."
+      }
+    },
+    {
+      "id": "avatar.cast",
+      "title": "Avatar to GLB",
+      "op": "avatar.cast",
+      "status": "built",
+      "what": "Writes an avatar GLB. With options.avatar.preset set to mannequin it returns the cloned rig fixture at the chosen LOD. Any other spec writes a simple blockout GLB in-house.",
+      "inputs": ["avatar spec", "world.json (optional)"],
+      "outputs": ["avatar.glb"],
+      "rules": ["lod is 0, 1 or 2. Default is 0.", "All characters stay clothed and all-audience safe."],
+      "binding": {
+        "logic": ["studio_node/server.py (avatar_glb)", "studio_node/mannequin.py (read)"],
+        "route": "POST /api/studio/jobs with kind avatar_glb"
+      }
+    },
+    {
+      "id": "rig.check",
+      "title": "Mannequin rig report",
+      "op": "avatar.check",
+      "status": "built",
+      "what": "Checks the three LOD files: skin, 20 core VRM humanoid bones, materials, LOD0 morphs (blink, happy, aa), triangle budgets, 5 MB size, manifest SHA-256, and that the LODs get smaller.",
+      "inputs": ["mannequin LOD files"],
+      "outputs": ["pass or problems list"],
+      "binding": {
+        "logic": ["studio_node/mannequin.py (inspect, report, brief)"],
+        "routes": ["GET /mannequin", "GET /health (mannequin.ready)"]
+      }
+    },
+    {
+      "id": "glb.roundtrip",
+      "title": "GLB round trip",
+      "op": "gate.roundtrip",
+      "status": "planned",
+      "what": "Reads, writes and reads again, then compares bones, materials, expressions and triangle counts.",
+      "inputs": ["GLB"],
+      "outputs": ["before and after summary", "pass or fail"],
+      "binding": {
+        "gap": "No round-trip gate in this lane yet. It is part of the 3D plan in docs/AI-STUDIO-3D-PROMPT.md."
+      }
+    },
+    {
+      "id": "scene.render",
+      "title": "Render stills and turntables",
+      "op": "scene.render",
+      "status": "built",
+      "what": "Renders a still PNG or a turntable MP4 of the world. Only kind render_still with options.preset set to mannequin takes the fixture path through its proof renderer; a turntable job uses the generic world renderer.",
+      "inputs": ["world.json", "options"],
+      "outputs": ["still.png", "turntable.mp4"],
+      "binding": {
+        "logic": ["studio_node/server.py (render_still, turntable)", "studio_node/blender_ops.py", "studio_node/vendor/antigravity/blender/render_mannequin.py"],
+        "route": "POST /api/studio/jobs with kind render_still or turntable",
+        "needs": "Blender. The job fails with that reason when blender.found is false."
+      }
+    },
+    {
+      "id": "avatar.to_vrm",
+      "title": "Export VRM",
+      "op": "avatar.vrm",
+      "status": "adapter",
+      "what": "Exports VRM from a rigged avatar through Blender and the VRM add-on. Needs Blender, the add-on and a rigged armature.",
+      "inputs": ["scene spec with a rigged armature"],
+      "outputs": [".vrm"],
+      "rules": ["No VRM export has been verified in this lane. The job reports that requirement in /health."],
+      "binding": {
+        "logic": ["studio_node/blender_ops.py (export_vrm)", "studio_node/server.py (vrm job)"],
+        "route": "POST /api/studio/jobs with kind vrm"
+      }
+    },
+    {
+      "id": "image.to_3d",
+      "title": "Image to clothed avatar",
+      "op": "image.to3d",
+      "status": "planned",
+      "what": "Turns an approved image into a clothed, original avatar: gate.sfw, then model.reason writes a character brief (outfit slots, proportions, materials), then build or adjust the rig in Blender, then gate.asset, then GLB (and VRM through avatar.to_vrm).",
+      "inputs": ["png", "jpeg", "webp"],
+      "outputs": ["avatar.glb", "manifest.json", "character sheet"],
+      "rules": [
+        "Original designs only. Basic outfit always. No real-person likeness.",
+        "A local mesh model needs owner approval and a license note before it is wired."
+      ],
+      "binding": {
+        "gap": "No image-to-3D model or script exists in this lane yet."
+      }
+    },
+    {
+      "id": "image.to_video",
+      "title": "Image to video clip",
+      "op": "image.toVideo",
+      "status": "planned",
+      "what": "Turns an approved image into a short video clip.",
+      "inputs": ["approved image"],
+      "outputs": ["mp4 or webm clip"],
+      "rules": [
+        "SFW stage only. No paid call without the owner's explicit approval.",
+        "No key in the repo or browser. Environment variable names only.",
+        "Every output frame passes gate.sfw before it is shown."
+      ],
+      "binding": {
+        "gap": "No image-to-video generator exists in this lane yet."
+      }
+    },
+    {
+      "id": "video.to_video",
+      "title": "Video to video",
+      "op": "video.toVideo",
+      "status": "planned",
+      "what": "Restyles or re-renders a clip. Every output frame passes gate.sfw before it is shown.",
+      "inputs": ["mp4", "webm", "mov", "mkv"],
+      "outputs": ["mp4 or webm clip"],
+      "rules": ["Local or owner-approved SFW stage only. No paid call without the owner's explicit approval."],
+      "binding": {
+        "gap": "No video restyle path exists in this lane yet. Full video transcoding is not built in."
+      }
+    },
+    {
+      "id": "motion.extract",
+      "title": "Dance avatar maker, step 1: motion extract",
+      "op": "motion.extract",
+      "status": "planned",
+      "what": "Samples frames from the MP4 with ffmpeg and reads local pose landmarks into motion JSON on the shared VRM humanoid bone names.",
+      "inputs": ["mp4", "webm", "mov"],
+      "outputs": ["motion.json"],
+      "rules": [
+        "Every sampled frame passes gate.sfw first.",
+        "Runs locally on loopback. No cloud upload.",
+        "Keep one clip per job under the job time budget."
+      ],
+      "binding": {
+        "gap": "No motion extractor exists in this lane yet. The bone list is in studio_node/vendor/antigravity/blender/vrm-humanoid-bones.json."
+      }
+    },
+    {
+      "id": "motion.retarget",
+      "title": "Dance avatar maker, step 2: retarget",
+      "op": "motion.retarget",
+      "status": "planned",
+      "what": "Retargets the motion JSON to any dressed avatar that uses the 20 core VRM humanoid bones. Runs in Blender Python.",
+      "inputs": ["motion.json", "rigged avatar GLB or VRM"],
+      "outputs": ["action clip in the .blend"],
+      "rules": ["Every avatar keeps its basic outfit.", "Bones must be VRM humanoid names. An unknown joint fails the gate."],
+      "binding": {
+        "gap": "No retarget script exists in this lane yet."
+      }
+    },
+    {
+      "id": "motion.bake",
+      "title": "Dance avatar maker, step 3: bake and export",
+      "op": "motion.bake",
+      "status": "planned",
+      "what": "Bakes the clip and writes three files: an animated GLB (or VRM when the add-on is present) with the clip, a camera-locked MP4, and dance.json with the clip timing.",
+      "inputs": ["action clip in the .blend"],
+      "outputs": ["avatar-dance.glb", "avatar-dance.vrm (optional)", "dance.mp4", "dance.json"],
+      "rules": [
+        "The stage shows a static frame when Reduced Motion is on.",
+        "The clip is a file artifact, not a UI animation loop."
+      ],
+      "binding": {
+        "gap": "No bake or animation export script exists in this lane yet. The turntable render path is the closest built piece."
+      }
+    },
+    {
+      "id": "gate.asset",
+      "title": "3D asset gate",
+      "op": "gate.asset",
+      "status": "partial",
+      "what": "Fails closed on any 3D file before it mounts or ships.",
+      "inputs": ["GLB", "VRM", "manifest"],
+      "outputs": ["pass or fail with reasons"],
+      "refuses": [
+        "no skin, no materials, or a missing core VRM humanoid bone",
+        "LOD0 without blink, happy and aa",
+        "a triangle count over its LOD budget",
+        "a file over 5 MB",
+        "a SHA-256 that does not match the manifest",
+        "levels that do not get smaller"
+      ],
+      "binding": {
+        "logic": ["studio_node/mannequin.py (inspect)", "studio_node/vendor/antigravity/mannequin/manifest.json"],
+        "routes": ["GET /mannequin", "GET /health"],
+        "gap": "Built: the mannequin manifest gate. Missing in this lane: the Khronos validator gate, the character-sheet gate and the GLB round trip."
+      }
+    },
+    {
+      "id": "gate.compliance",
+      "title": "Compliance record and owner alert",
+      "op": "gate.compliance",
+      "status": "adapter",
+      "what": "Writes one digest-only ledger entry per decision and one refusal record per refusal, then raises an owner alert.",
+      "inputs": ["decision answers", "safety verdict", "outcome"],
+      "outputs": ["ledger entry", "refusal record", "owner alert"],
+      "rules": [
+        "Ledger entries hold decision id, time, stage, disposition, rule codes and a SHA-256 input digest. No raw prompt, image or negative prompt.",
+        "The chain is hash-linked; verification detects tampering.",
+        "A refusal is never silent.",
+        "Owner alert on any refusal, minor signal, low confidence, model failure or post-judge route change."
+      ],
+      "binding": {
+        "contract": ["docs/AI-STUDIO-PROMPT.md", "docs/AI-STUDIO-3D-PROMPT.md"],
+        "notes": "Not built in this lane yet."
+      }
+    },
+    {
+      "id": "stage.preview",
+      "title": "Studio panel preview",
+      "op": "ui.preview",
+      "status": "built",
+      "what": "Shows job status, artifacts and download links for the studio outputs. Convert results appear in the app.",
+      "inputs": ["approved GLB, VRM, PNG or MP4"],
+      "outputs": ["artifact list and downloads"],
+      "rules": [
+        "Reduced Motion stops continuous animation.",
+        "A held or quarantined image is never shown, linked or described.",
+        "No external asset URL."
+      ],
+      "binding": {
+        "panel": ["app/src/components/NodePanel.tsx"],
+        "files": ["GET /api/studio/files/:name", "GET /api/studio/jobs", "GET /api/studio/jobs/:id"]
+      }
+    }
+  ],
+  "edges": [
+    { "from": "input.detect", "to": "gate.sfw", "label": "text, image or video" },
+    { "from": "input.detect", "to": "gate.asset", "label": "glb" },
+    { "from": "gate.sfw", "to": "gate.decision", "label": "safety verdict" },
+    { "from": "gate.sfw", "to": "convert.image", "label": "approved image" },
+    { "from": "gate.sfw", "to": "convert.video", "label": "approved video" },
+    { "from": "gate.sfw", "to": "image.to_3d", "label": "approved image" },
+    { "from": "gate.sfw", "to": "image.to_video", "label": "approved image" },
+    { "from": "gate.sfw", "to": "video.to_video", "label": "approved video" },
+    { "from": "gate.sfw", "to": "motion.extract", "label": "approved video" },
+    { "from": "gate.decision", "to": "model.reason", "label": "route and model" },
+    { "from": "gate.decision", "to": "gate.compliance", "label": "answers and disposition" },
+    { "from": "input.detect", "to": "convert.text", "label": "text or markdown" },
+    { "from": "input.detect", "to": "convert.json", "label": "json" },
+    { "from": "input.detect", "to": "convert.glb", "label": "glb" },
+    { "from": "model.reason", "to": "convert.text", "label": "world text" },
+    { "from": "model.reason", "to": "convert.json", "label": "world object" },
+    { "from": "model.reason", "to": "image.to_3d", "label": "character brief" },
+    { "from": "convert.text", "to": "scene.to_glb", "label": "world.json" },
+    { "from": "convert.text", "to": "stage.preview", "label": "world and card" },
+    { "from": "convert.json", "to": "scene.to_glb", "label": "world.json" },
+    { "from": "convert.image", "to": "stage.preview", "label": "card outputs" },
+    { "from": "convert.video", "to": "gate.sfw", "label": "extracted frame" },
+    { "from": "convert.video", "to": "stage.preview", "label": "frame and card" },
+    { "from": "convert.glb", "to": "stage.preview", "label": "world and brief" },
+    { "from": "scene.to_glb", "to": "scene.render", "label": "scene.glb" },
+    { "from": "scene.to_glb", "to": "gate.asset", "label": "scene.glb" },
+    { "from": "scene.to_glb", "to": "stage.preview", "label": "scene.glb" },
+    { "from": "avatar.build_rig", "to": "avatar.cast", "label": "base mannequin" },
+    { "from": "avatar.build_rig", "to": "rig.check", "label": "mannequin LOD files" },
+    { "from": "avatar.build_rig", "to": "scene.render", "label": "GLB folder" },
+    { "from": "avatar.build_rig", "to": "gate.asset", "label": "GLBs and manifest" },
+    { "from": "avatar.cast", "to": "gate.asset", "label": "avatar GLB" },
+    { "from": "avatar.cast", "to": "stage.preview", "label": "avatar GLB" },
+    { "from": "avatar.cast", "to": "glb.roundtrip", "label": "avatar GLB" },
+    { "from": "glb.roundtrip", "to": "gate.asset", "label": "round-trip result" },
+    { "from": "scene.render", "to": "stage.preview", "label": "still or turntable" },
+    { "from": "avatar.to_vrm", "to": "gate.asset", "label": "vrm file" },
+    { "from": "image.to_3d", "to": "gate.asset", "label": "avatar.glb and sheet" },
+    { "from": "image.to_3d", "to": "avatar.to_vrm", "label": "rigged avatar" },
+    { "from": "image.to_video", "to": "gate.sfw", "label": "every output frame" },
+    { "from": "video.to_video", "to": "gate.sfw", "label": "every output frame" },
+    { "from": "motion.extract", "to": "motion.retarget", "label": "motion.json" },
+    { "from": "motion.retarget", "to": "motion.bake", "label": "action clip" },
+    { "from": "motion.bake", "to": "gate.asset", "label": "animated GLB or VRM" },
+    { "from": "motion.bake", "to": "stage.preview", "label": "animated avatar" },
+    { "from": "blender.mcp", "to": "scene.to_glb", "label": "bpy script" },
+    { "from": "blender.mcp", "to": "avatar.cast", "label": "bpy script" },
+    { "from": "blender.mcp", "to": "avatar.to_vrm", "label": "bpy script" },
+    { "from": "blender.mcp", "to": "image.to_3d", "label": "bpy script" },
+    { "from": "blender.mcp", "to": "scene.render", "label": "bpy script" },
+    { "from": "blender.mcp", "to": "motion.retarget", "label": "bpy script" },
+    { "from": "blender.mcp", "to": "motion.bake", "label": "bpy script" },
+    { "from": "gate.asset", "to": "stage.preview", "label": "passed asset" },
+    { "from": "gate.asset", "to": "gate.compliance", "label": "gate result" }
+  ],
+  "recipes": [
+    {
+      "id": "text-to-3d-scene",
+      "title": "Text or Markdown to 3D scene",
+      "input": ["text", "markdown"],
+      "outputs": ["world.json", "card.svg", "book.glb", "scene.glb", "still.png", "turntable.mp4"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "model.reason", "convert.text", "scene.to_glb", "scene.render", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "Text is screened and routed. The reasoning model writes the world. The converter writes world JSON, a lore card and a book GLB. The studio node writes the scene GLB and Blender renders a still and a turntable. The asset gate checks the files. The ledger records the run.",
+      "ready": "Converter, scene GLB writer, renders and mannequin report run today.",
+      "gaps": ["gate.decision", "gate.compliance"]
+    },
+    {
+      "id": "json-to-world",
+      "title": "JSON to clean world",
+      "input": ["json"],
+      "outputs": ["world.json", "brief.md", "scene.glb"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "convert.json", "scene.to_glb", "stage.preview", "gate.compliance"],
+      "flow": "JSON is screened and forced to lane sfw. The converter writes a clean world JSON and a Markdown brief. The scene GLB writer turns the world into one GLB.",
+      "ready": "Converter and scene GLB writer run today.",
+      "gaps": ["gate.decision", "gate.compliance"]
+    },
+    {
+      "id": "image-to-card-3d",
+      "title": "Image to card and card GLB",
+      "input": ["png", "jpeg", "webp", "gif"],
+      "outputs": ["image", "card.svg", "card.glb (PNG or JPEG only)"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "convert.image", "stage.preview", "gate.compliance"],
+      "flow": "The image is judged first. The converter keeps the image, draws a lore card and makes a textured card GLB for PNG or JPEG.",
+      "ready": "Judge and converter run today.",
+      "gaps": ["gate.decision", "gate.compliance"]
+    },
+    {
+      "id": "video-to-image-card",
+      "title": "Video to frame, image and card",
+      "input": ["mp4", "webm", "mov", "mkv", "m4v", "avi"],
+      "outputs": ["frame.png", "card.svg", "card.glb"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "convert.video", "gate.sfw", "convert.image", "stage.preview", "gate.compliance"],
+      "flow": "ffmpeg captures the first frame. That frame passes the SFW judge before it becomes a card and a card GLB.",
+      "ready": "Video frame capture and the frame judge run today when ffmpeg is installed.",
+      "gaps": ["gate.decision", "gate.compliance"]
+    },
+    {
+      "id": "glb-to-world",
+      "title": "GLB to world map and brief",
+      "input": ["glb"],
+      "outputs": ["world.json", "brief.md"],
+      "steps": ["input.detect", "gate.asset", "convert.glb", "stage.preview", "gate.compliance"],
+      "flow": "The converter reads the GLB nodes into a world JSON and writes a Markdown brief with mesh, node and material counts.",
+      "ready": "Converter runs today.",
+      "gaps": ["gate.compliance"]
+    },
+    {
+      "id": "mannequin-avatar-lods",
+      "title": "Clothed avatar from the mannequin rig",
+      "input": ["seat preset or base fixture"],
+      "outputs": ["LOD0-2 GLB", "manifest.json", "proof renders"],
+      "steps": ["avatar.cast", "rig.check", "glb.roundtrip", "gate.asset", "scene.render", "stage.preview"],
+      "flow": "Request the mannequin preset at LOD 0, 1 or 2 as an avatar_glb job, check the rig report, gate the files and render a still or turntable.",
+      "ready": "Avatar job, rig report and renders run today. The turntable render needs Blender.",
+      "gaps": ["glb.roundtrip"]
+    },
+    {
+      "id": "glb-to-vrm",
+      "title": "Rigged avatar to VRM",
+      "input": ["scene spec with a rigged armature"],
+      "outputs": [".vrm", "audit report"],
+      "steps": ["input.detect", "gate.asset", "avatar.to_vrm", "gate.asset", "stage.preview"],
+      "flow": "Blender exports VRM with the VRM add-on. The exported file passes the gate again before it mounts.",
+      "ready": "The vrm job exists and reports its requirements in /health.",
+      "gaps": ["avatar.to_vrm verification", "a rigged avatar and the VRM add-on"]
+    },
+    {
+      "id": "image-to-clothed-avatar",
+      "title": "Image to clothed 3D avatar",
+      "input": ["png", "jpeg", "webp"],
+      "outputs": ["avatar.glb", "manifest.json", "character sheet", "avatar.vrm (optional)"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "model.reason", "image.to_3d", "gate.asset", "avatar.to_vrm", "stage.preview", "gate.compliance"],
+      "flow": "The image is judged. The reasoning model writes a character brief with outfit slots and proportions. The avatar is built from the mannequin base or by hand in Blender, gated, shown, and exported to VRM when the add-on is present.",
+      "ready": "Judge, rig fixture and avatar GLB job run today.",
+      "gaps": ["image.to_3d", "avatar.to_vrm", "gate.decision", "gate.compliance"]
+    },
+    {
+      "id": "image-to-video",
+      "title": "Image to video clip",
+      "input": ["approved image"],
+      "outputs": ["mp4 or webm clip"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "image.to_video", "gate.sfw", "stage.preview", "gate.compliance"],
+      "flow": "The image is judged. An SFW stage makes a clip. Every output frame passes the SFW gate before it is shown.",
+      "ready": "SFW judge runs today.",
+      "gaps": ["image.to_video", "gate.decision", "gate.compliance"]
+    },
+    {
+      "id": "video-to-video",
+      "title": "Video to video",
+      "input": ["mp4", "webm", "mov", "mkv"],
+      "outputs": ["mp4 or webm clip"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "video.to_video", "gate.sfw", "stage.preview", "gate.compliance"],
+      "flow": "The clip is judged. A local or owner-approved SFW stage restyles it. Every output frame passes the SFW gate before it is shown.",
+      "ready": "SFW judge runs today.",
+      "gaps": ["video.to_video", "gate.decision", "gate.compliance"]
+    },
+    {
+      "id": "mp4-to-dance-avatar",
+      "title": "Dance avatar maker: MP4 to animated avatar",
+      "input": ["mp4", "webm", "mov"],
+      "outputs": ["dance.mp4", "avatar-dance.glb", "avatar-dance.vrm (optional)", "dance.json"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "motion.extract", "motion.retarget", "motion.bake", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "Sample the MP4 with ffmpeg. Every sampled frame passes the SFW gate. Read local pose landmarks into motion JSON on the shared VRM humanoid bones. Retarget the clip to a dressed, rigged avatar. Bake it in Blender and write a camera-locked MP4, an animated GLB (VRM when the add-on is present) and dance.json.",
+      "ready": "The VRM humanoid bone list, the clothed mannequin rig, ffmpeg frame capture and the Blender Python path exist.",
+      "gaps": ["motion.extract", "motion.retarget", "motion.bake", "gate.decision", "gate.compliance"]
+    },
+    {
+      "id": "live-blender-session",
+      "title": "Live Blender MCP session",
+      "input": ["task spec"],
+      "outputs": [".blend", "GLB", "PNG"],
+      "steps": ["gate.decision", "blender.mcp", "gate.asset", "scene.render", "gate.compliance"],
+      "flow": "Open live Blender MCP with safe mode on, telemetry off and a loopback socket. Block out in grey, render one 512 px preview, wait for approval, then add detail and the final render. Save the .blend after each accepted step and clean up at the end.",
+      "ready": "Headless Blender scripts run today.",
+      "gaps": ["live Blender MCP wiring and pinned version"]
+    },
+    {
+      "id": "anything-to-anything",
+      "title": "Anything to anything (SFW router)",
+      "input": ["text", "json", "image", "video", "glb", "vrm"],
+      "outputs": ["world", "card", "GLB", "VRM", "PNG", "MP4", "motion data"],
+      "steps": ["input.detect", "gate.sfw", "gate.decision", "gate.asset", "gate.compliance"],
+      "flow": "input.detect reads the kind. gate.sfw screens it. gate.decision picks the matching recipe and model. The recipe runs. gate.asset checks every 3D file. gate.compliance records the result. Image to image means convert.image (card outputs); generative restyle is not wired in this lane.",
+      "ready": "Detection, converter, SFW judge, studio node jobs and the mannequin report run today.",
+      "gaps": ["gate.decision", "gate.compliance", "convert.* gaps are listed per recipe"]
+    }
+  ]
+}
