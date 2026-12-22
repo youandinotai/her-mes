@@ -1,9 +1,11 @@
 import type {
+  AuditVerifyResult,
   Bundle,
   ChatResult,
   ConvertResult,
   Character,
   Lane,
+  LocalModelsResult,
   LoreEntry,
   Me,
   MotionConvertResult,
@@ -129,6 +131,11 @@ export const api = {
   studioSettings: () => request<StudioSettings>('/api/studio/settings'),
   saveStudioSettings: (body: Record<string, unknown>) =>
     request<StudioSettings>('/api/studio/settings', post(body)),
+  localModels: (refresh = false) =>
+    request<LocalModelsResult>(`/api/studio/local-models${refresh ? '?refresh=1' : ''}`),
+  setLocalVisionJudge: (model: string) =>
+    request<{ ok: boolean; settings: StudioSettings }>('/api/studio/local-judge', post({ model })),
+  verifyAudit: () => request<AuditVerifyResult>('/api/audit/verify'),
   generateImage: (worldId: string, prompt: string, aspectRatio: string) =>
     request<{ asset: StudioAsset }>('/api/images/generate', post({ worldId, prompt, aspectRatio })),
   assets: () =>

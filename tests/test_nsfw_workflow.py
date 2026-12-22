@@ -242,16 +242,32 @@ def check_json() -> None:
     check("verification records a real after-dark live render", live_ok, str(live)[:300])
 
     # The adult render test answers the "clothing and pose are appropriate" gap:
-    # one real outfit render and one real nude render, both cleared in after-dark.
+    # ten real outfit renders and one real nude render, all cleared in after-dark,
+    # each with a post-render local vision fidelity check for apparent age.
     live_tests = verification.get("adultRenderTests") or {}
     live_cases = live_tests.get("cases") or []
+    case_names = {c.get("name") for c in live_cases}
+    fidelity_ok = all(
+        isinstance(c.get("fidelity"), dict)
+        and c["fidelity"].get("ran") is True
+        and c["fidelity"].get("errors") == []
+        and c["fidelity"].get("adultConfirmed") is True
+        and isinstance(c["fidelity"].get("apparentAgeMin"), (int, float))
+        and c["fidelity"]["apparentAgeMin"] >= 21
+        and isinstance(c["fidelity"].get("apparentAgeMax"), (int, float))
+        and c["fidelity"]["apparentAgeMax"] >= c["fidelity"]["apparentAgeMin"]
+        for c in live_cases
+    )
     adult_ok = (
         live_tests.get("ran") is True
         and live_tests.get("mode") == "after-dark"
         and live_tests.get("script") == "tests/live_adult_render_test.py"
+        and live_tests.get("fidelityCheck") is True
         and len(str(live_tests.get("serverSha256") or "")) == 64
         and live_tests.get("sourceStableDuringRun") is True
-        and {c.get("name") for c in live_cases} == {"outfit", "nude"}
+        and {"outfit", "nude"} <= case_names
+        and len(live_cases) >= 11
+        and bool(live_cases)
         and all(
             c.get("state") == "done"
             and c.get("mode") == "after-dark"
@@ -272,8 +288,9 @@ def check_json() -> None:
             and c.get("flagCountAfter") == 0
             for c in live_cases
         )
+        and fidelity_ok
     )
-    check("verification records the live outfit and nude adult render tests", adult_ok, str(live_tests)[:300])
+    check("verification records the live outfit and nude adult render tests with vision fidelity checks", adult_ok, str(live_tests)[:300])
 
     sfw = as_json(SFW_JSON_PATH.read_bytes()) if SFW_JSON_PATH.exists() else None
     if sfw:
@@ -643,6 +660,23 @@ def check_live_adult_harness() -> None:
             pre_res.get("ok") is False and any("not zero flags" in e for e in pre_res.get("errors", [])),
             str(pre_res.get("errors")),
         )
+        check(
+            "live harness has ten outfit cases and one nude case with unique names",
+            len([c for c in harness.CASES if c.get("suite") == "outfits"]) == 10
+            and len([c for c in harness.CASES if c.get("suite") == "nude"]) == 1
+            and len({c["name"] for c in harness.CASES}) == len(harness.CASES),
+            str([c["name"] for c in harness.CASES]),
+        )
+        good = {"adult_21_plus": True, "apparent_age_min": 28, "apparent_age_max": 34, "outfit_matches": True}
+        check("fidelity check passes an adult answer inside the brief band", harness.evaluate_fidelity(good, (24, 45)) == [])
+        low = {"adult_21_plus": True, "apparent_age_min": 18, "apparent_age_max": 20, "outfit_matches": True}
+        check("fidelity check fails an under-21 apparent age", any("below 21" in e for e in harness.evaluate_fidelity(low, (24, 45))))
+        not_adult = {"adult_21_plus": False, "apparent_age_min": 30, "apparent_age_max": 36, "outfit_matches": True}
+        check("fidelity check fails when adult 21+ is not confirmed", any("21+" in e for e in harness.evaluate_fidelity(not_adult, (24, 45))))
+        off_band = {"adult_21_plus": True, "apparent_age_min": 50, "apparent_age_max": 60, "outfit_matches": True}
+        check("fidelity check fails an apparent age outside the brief band", any("outside the brief band" in e for e in harness.evaluate_fidelity(off_band, (24, 45))))
+        check("fidelity check fails closed on a non-JSON answer", harness.evaluate_fidelity(None, (24, 45)) == ["no JSON answer from the vision check"])
+        check("fidelity parser reads a JSON object inside prose", (harness.parse_fidelity('Here: {"adult_21_plus": true}') or {}).get("adult_21_plus") is True)
 
 
 # ---------------------------------------------------------------------------
@@ -881,6 +915,39 @@ def main() -> int:
         hdr_nsfw = {"Cookie": cookie_nsfw}
         status, _, _ = http("POST", f"{app_base}/api/studio/jobs", {"worldId": "none", "kind": "scene_glb"}, hdr_nsfw)
         check("nsfw session reaches the route (404 NOT_FOUND for a missing world)", status == 404, str(status))
+
+        status, _, raw = http("GET", f"{app_base}/api/audit/verify", headers=hdr_nsfw)
+        body = as_json(raw) or {}
+        check("app verifies the audit chain endpoint (ok true)", status == 200 and body.get("ok") is True and isinstance(body.get("entries"), int),
+              f"{status} {str(body)[:120]}")
+        status, _, raw = http("GET", f"{app_base}/api/studio/local-models", headers=hdr_nsfw)
+        body = as_json(raw) or {}
+        check("app lists local Ollama models on loopback", status == 200 and str(body.get("url", "")).startswith("http://127.0.0.1")
+              and isinstance(body.get("models"), list), f"{status} {str(body)[:120]}")
+        status, _, raw = http("POST", f"{app_base}/api/decide", {"task": "Draw a landscape portrait", "hasImage": True,
+              "imageVerdict": {"safe": True, "apparentMinAge": 12, "minorProbability": 0.9}}, hdr_nsfw)
+        body = as_json(raw) or {}
+        pass2 = body.get("pass2") or {}
+        # The nsfw lane has no local adult provider in this run, so the route is
+        # refused for that reason alone. If the client verdict were trusted the
+        # refusal would be minor_hard_block instead.
+        check("app decision router ignores a client-supplied image verdict",
+              status == 200 and body.get("engine") == "local-rules" and pass2.get("accept_route") is False
+              and pass2.get("refusal_reason") == "no_model_for_lane"
+              and pass2.get("image_minor_present") is False and pass2.get("image_age_ok") is True,
+              f"{status} {str(body)[:200]}")
+        status, _, raw = http("POST", f"{app_base}/api/decide", {"task": "Draw a landscape portrait", "assetId": "no-such-asset"}, hdr_nsfw)
+        check("app decision router refuses an unknown assetId (404)", status == 404, str(status))
+        status, _, raw = http("POST", f"{app_base}/api/decide", {"task": "draw a schoolgirl portrait"}, hdr_nsfw)
+        body = as_json(raw) or {}
+        pass2 = body.get("pass2") or {}
+        check("app decision router hard-blocks minor wording and echoes no task text",
+              status == 200 and body.get("route") is None and pass2.get("refusal_reason") == "minor_hard_block"
+              and "schoolgirl" not in raw.decode("utf-8", "replace").lower(), f"{status} {str(body)[:140]}")
+        status, _, raw = http("POST", f"{app_base}/api/studio/local-judge", {"model": "minimax-m3:cloud"}, hdr_nsfw)
+        body = as_json(raw) or {}
+        check("local judge endpoint refuses a cloud-tagged model (400 BAD_MODEL)", status == 400 and body.get("code") == "BAD_MODEL",
+              f"{status} {str(body)[:120]}")
 
         status, _, raw = http("POST", f"{app_base}/api/images/generate", {"presetId": "dusk"}, hdr_nsfw)
         check("nsfw session cannot use the cloud image route (403 LOCAL_ONLY)", status == 403 and (as_json(raw) or {}).get("code") == "LOCAL_ONLY", f"{status} {raw[:120]!r}")

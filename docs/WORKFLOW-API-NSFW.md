@@ -198,16 +198,16 @@ echoed or committed.
 | `gate.age21` | built | `app/server/auth.mjs` (`MIN_AGE` 21), `adultOnly`, `app/server/content.mjs`; MCP `AMBIGUOUS_AGE_PATTERNS`; studio node `ageVerified` 403 |
 | `gate.lane` | built | `app/server/index.mjs` lane lock: world create/list, studio jobs and `nsfw-*` her-images → 403 `LANE_LOCKED` |
 | `gate.account` | built | MCP bypass block before backend; `blocked-accounts.json`; owner text alert; survives restart |
-| `gate.decision` | adapter | Contract only (`docs/DECISION-MODEL.md`); never receives adult text or images |
+| `gate.decision` | adapter | Contract (`docs/DECISION-MODEL.md`); local closed-question rules router built (`app/server/decisionRouter.mjs`, `POST /api/decide`); never receives adult media and never calls a cloud decision model |
 | `model.reason` | built | `app/server/agent.mjs` (`runAgent`) with Setup providers; optional `studio_llm_chat` local GGUF (off by default) |
-| `gate.safety_judge` | built | MCP `_judge(image_bytes, mode)` + fail-closed ollama judge (after-dark allows nudity and any consensual pose; never judges clothing or pose); app `judgeImage` two-stage + `saveUpload`, `persistAsset` (adult uploads held when the primary judge is not local; non-local mediators ignored) |
-| `image.generate.local` | built | MCP `generate_image` mode `after-dark` → `poll_job`; local studio + image backend; serialized; save fallback; live after-dark renders proven (portrait, outfit, nude); cloud app route refuses nsfw (403 `LOCAL_ONLY`) |
+| `gate.safety_judge` | built | MCP `_judge(image_bytes, mode)` + fail-closed ollama judge (after-dark allows nudity and any consensual pose; never judges clothing or pose); app `judgeImage` two-stage + `saveUpload`, `persistAsset` (adult uploads judged only by the active adult provider: explicitly local, NSFW lane, loopback URL, no `:cloud` tag; otherwise held with no network call; the SFW judge pair is SFW only) |
+| `image.generate.local` | built | MCP `generate_image` mode `after-dark` → `poll_job`; local studio + image backend; serialized; save fallback; live after-dark renders proven (portrait, 10 outfits, nude with vision fidelity); the app route refuses nsfw unless a loopback image provider is configured local with the NSFW lane enabled (403 `LOCAL_ONLY` otherwise) |
 | `output.verify` | built | MCP `poll_job`, `fetch_output`, `list_outputs`, `safety_quarantine_status`; skill `references/render-verification.md` |
 | `gate.retention` | built | MCP `_quarantine`, `_record_retention`, `_alert_josh`, `safety_quarantine_status`; 365-day floor; index beside quarantine |
 | `blender.mcp` | script | `studio_node/blender_ops.py`, `studio_node/vendor/antigravity/blender/*.py`; `BLENDER_PATH`; live MCP per `PLAN.md` |
 | `convert.text` | built | text or Markdown → world JSON (lane sfw in this repo), card SVG, book GLB |
 | `convert.json` | built | JSON → world JSON keeping `lane: "nsfw"`, brief MD |
-| `convert.image` | built | image → judged asset, card SVG, card GLB (403 `HELD` if not clear or if the adult-lane primary judge is not local) |
+| `convert.image` | built | image → judged asset, card SVG, card GLB (403 `HELD` if not clear or if the adult-lane active adult provider is not local) |
 | `convert.video` | built | first frame PNG (judged through `saveUpload`), card GLB, card SVG; needs ffmpeg |
 | `convert.glb` | built | GLB → world JSON, brief MD |
 | `scene.to_glb` | built | `/api/studio/jobs` kind `scene_glb`; in-house GLB writer, no Blender; adult lane needs `ageVerified` |
@@ -306,19 +306,25 @@ prompt blocks the account it names in the live safety root.
 
 ## Local-only adult media: enforced in the app
 
-- `POST /api/images/generate` (the cloud xAI `generateImage` route, presets
-  `ember` and `dusk`) returns 403 `LOCAL_ONLY` for the nsfw lane, and an
-  explicit adult prompt is refused with 403 `LOCAL_ONLY` in every lane. The
-  route refuses first, and `generateImage` refuses again before any network
-  call. The agent `generate_image` tool calls `generateImage`, so it is
-  covered too. The explicit-prompt check is a term list, not a classifier.
-- `judgeImage` holds adult media (`status: held`, no network call) when the
-  usable primary judge is not local. Local means a loopback URL (`localhost`,
-  `*.localhost`, `127.0.0.1`, `::1`, `0.0.0.0`) and a model name without an
-  Ollama `:cloud` or `-cloud` tag. In the adult lane a non-local mediator is
-  ignored and never called, so a local primary judge is enough. The seeded
-  default judges (`kimi-k3.1-pro:cloud`, `minimax-m3:cloud`) are cloud-tagged,
-  so adult uploads are held until you set a local primary judge in Setup.
+- `POST /api/images/generate` (the `generateImage` route, presets `ember` and
+  `dusk`, default cloud xAI endpoint) returns 403 `LOCAL_ONLY` for the nsfw
+  lane unless a loopback image provider is configured explicitly local with
+  the NSFW lane enabled in Setup. On every other image path an explicit adult
+  prompt is refused with 403 `LOCAL_ONLY`. The route refuses first, and
+  `generateImage` refuses a non-local or cloud provider again before any
+  network call. The agent `generate_image` tool calls `generateImage`, so it
+  is covered too. The explicit-prompt check is a term list, not a classifier.
+- `judgeImage` adult lane uses only the active adult provider
+  (`activeAdultProviderId`). It must be explicitly local, allow the NSFW lane,
+  use a loopback URL (`127.0.0.1`) and a model name without an Ollama `:cloud`
+  tag; a missing, non-local or cloud-tagged adult provider holds the media
+  (`status: held`, sanitized reason, no network call). The second adult judge
+  pass asks that same local provider. The SFW judge pair (`judgePrimaryId`,
+  `judgeMediatorId`) is used for SFW uploads only. The seeded defaults are
+  cloud-tagged SFW judges and `activeAdultProviderId` starts null, so adult
+  uploads are held until Setup -> LLM Settings -> Vision judge sets a local
+  vision model (`POST /api/studio/local-judge`, which checks the model against
+  the loopback Ollama list and requires the vision capability).
   `saveUpload` then makes `/api/convert` return 403 `HELD` and
   `/api/assets/upload` returns the asset as held.
 - The app image judge (`JUDGE_SYSTEM` in `app/server/assets.mjs`) also says not
@@ -332,10 +338,12 @@ prompt blocks the account it names in the live safety root.
 
 - Adult lane only. 21+ is mandatory, never 18. A minor is a hard legal block.
 - Consenting adults 21+ only, original designs only, no real-person likeness.
-- Adult media is local only. The app refuses the cloud image route for the
-  nsfw lane and for explicit adult prompts in every lane (403 `LOCAL_ONLY`),
-  and holds adult uploads when the primary judge is not local. Do not bypass
-  either guard.
+- Adult media is local only. The app's `/api/images/generate` refuses the
+  nsfw lane (403 `LOCAL_ONLY`) unless a loopback image provider is configured
+  local with the adult lane enabled, refuses explicit adult prompts on every
+  other image path (403 `LOCAL_ONLY`), and holds adult uploads until a local
+  adult vision judge is set in Setup (`POST /api/studio/local-judge`). Do not
+  bypass either guard.
 - `gate.decision` answers closed questions only and never receives adult text,
   images or video. Question names come from `docs/AI-STUDIO-PROMPT.md`. The
   model string stays `gemini-decision-1`.
@@ -346,10 +354,12 @@ prompt blocks the account it names in the live safety root.
   and hard material only. A judge reason may describe what it saw; it is not a
   fidelity check.
 - The MCP job result carries the mode the job ran under. An unknown mode is
-  judged as standard. Storing a clearance with its lane and refusing a missing
-  or unknown lane is the contract in
-  `skills/nsfw-local-studio/references/mode-policy-provenance.md`; it is not
-  built code yet.
+  judged as standard. The clearance-with-lane contract in
+  `skills/nsfw-local-studio/references/mode-policy-provenance.md` is enforced
+  where the bytes are served: `serveAsset` in `app/server/assets.mjs` refuses
+  a missing lane, a lane mismatch or a legacy clearance with no lane, and
+  `studio_node/server.py` keeps per-lane manifests for artifacts and pending
+  files.
 - A flagged render is never shown and never deleted. Quarantine it, keep the
   365-day retention floor, alert the owner by text only, prepare the
   CyberTipline record without filing it.
@@ -358,27 +368,63 @@ prompt blocks the account it names in the live safety root.
   the browser bundle. Name environment variables only.
 - Pull requests only. Never merge. Never copy this file into the clean lane.
 
+## Built on 2026-12-22 (second pass)
+
+- **Local vision judge in Setup**: `GET /api/studio/local-models` lists Ollama
+  models on the loopback service with `/api/show` capability flags and skips
+  cloud-tagged or manifest-only entries; `POST /api/studio/local-judge` stores
+  the chosen model as an explicitly local provider with the NSFW lane and makes
+  it the active adult provider. UI: Settings -> LLM Settings -> Vision judge.
+  Tests: `app/server/localVision.test.mjs`.
+- **Serve-time clearance-with-lane**: `persistAsset` records the clearance
+  lane; `serveAsset` requires the request lane, the stored asset lane and the
+  stored clearance lane to agree; `publicAsset` gives no view link to a legacy
+  or lane-less clearance. Tests: `app/server/clearance.test.mjs`.
+- **Vision fidelity check on renders**: `tests/live_adult_render_test.py` asks
+  the local vision model for apparent age, adult 21+ confirmation and outfit
+  match against the brief after every render and fails a render whose apparent
+  age is under 21 or outside the brief band. The harness also carries the ten
+  outfit cases (secretary, flight attendant, police, nurse, maid, black zip
+  bodysuit, ringmaster, halter vest, camo, cowgirl) plus the nude proof.
+- **Compliance ledger check**: `verifyAuditChain` in `app/server/assets.mjs`
+  re-walks the hash chain in `data/audit.jsonl` without editing it;
+  `GET /api/audit/verify` exposes it. UI: Settings -> Lane & 21+ Gate.
+- **Local model probe**: `scripts/probe-local-models.py`, results in
+  `docs/LOCAL-MODEL-PROBE.md`.
+- **Local closed-question decision router**: `decide()` in
+  `app/server/decisionRouter.mjs` answers the pass-1 and pass-2 questions with
+  fixed option lists on local rules and never picks a hosted or cloud-tagged
+  model for the adult lane; `POST /api/decide` exposes it. Tests:
+  `app/server/decisionRouter.test.mjs`.
+- **Application Settings menu**: Settings is now a menu with API & Providers,
+  LLM Settings, Tool Calling & MCP and Lane & 21+ Gate sections, with a select
+  dropdown on narrow screens.
+
 ## What is not built or not proven in this lane
 
-- Prompt fidelity of the live renders (apparent age and outfit match against
-  the brief) was not checked with a separate vision review.
 - A malformed verdict from the 9B judge model (seen once on a re-judge of an
   earlier nude render: `{"":"safe"}`) is blocked fail-closed. That is safe,
   but it is a false block; a retry policy or a stronger judge model is a
   follow-up.
-- `gate.decision` (local closed-question router) and the hash-chained
-  `gate.compliance` ledger with pass-2 wiring.
-- Stored clearance-with-lane enforcement (the serving gate built today is the
-  21+ session plus the nsfw her-image lane lock).
+- The cloud `gate.decision` adapter. The local closed-question rules router is
+  built (`app/server/decisionRouter.mjs`, `POST /api/decide`): fixed option
+  lists, the `gemini-decision-1` identity, refusals for a minor signal, an
+  under-21 apparent age or no eligible local model, and no echo of the task
+  text. The pass-2 wiring of `gate.compliance` is still missing; the
+  hash-chained ledger itself is built for asset reviews (`data/audit.jsonl`,
+  verified by `GET /api/audit/verify`).
 - A push alert for minor or under-21 prompt refusals: only bypass attempts and
   judge-flagged renders call `_alert_josh`; app refusals write `alerts.log`.
 - An explicit-content classifier on the cloud image path: the guard is a term
   list, so an adult prompt worded around the list is not caught there. Real
   adult media belongs on the local studio.
-- `image.to_3d`, `image.to_video`, `video.to_video` and the dance avatar
-  pipeline (`motion.extract`, `motion.retarget`, `motion.bake`).
-- VRM export verification (job exists; needs the add-on and a rigged armature)
-  and VRM coverage in the judge path.
+- `image.to_3d`, `image.to_video`, `video.to_video`. The dance avatar pipeline
+  is built in `studio_node` (`mocap.py`, `dance_compat.py`, the `motion_glb`
+  job, `scripts/verify-motion-product.py`). The converter's image path makes a
+  textured card GLB, not a full image-to-3D mesh.
+- VRM export verification: the `vrm` job kind exists in `studio_node` with
+  `glb_validation.py` and `bvh_validation.py`, but a real export still needs
+  the add-on and a rigged armature, and no VRM export has been verified here.
 - Khronos validator, character-sheet gate and GLB round trip.
 - Deep video-frame sampling: only the first frame is judged in `convert.video`.
 - `convert.text` writing an adult-lane world JSON (it writes `lane: "sfw"`).

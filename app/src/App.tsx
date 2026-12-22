@@ -74,7 +74,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [clock, setClock] = useState(stamp);
-  const [settingsView, setSettingsView] = useState<SettingsView>('harness');
+  const [settingsView, setSettingsView] = useState<SettingsView>('providers');
   const [rigSource, setRigSource] = useState<RigSource | null>(null);
   const [baselineRigSource, setBaselineRigSource] = useState<RigSource | null>(null);
   const [rigEditStats, setRigEditStats] = useState<RigEditStats>(emptyRigEditStats);

@@ -37,8 +37,12 @@ import {
   saveStudioSettings,
   saveUpload,
   serveAsset,
+  setLocalVisionJudge,
   studioSettings,
+  verifyAuditChain,
 } from './assets.mjs';
+import { listLocalOllamaModels } from './localModels.mjs';
+import { decide } from './decisionRouter.mjs';
 import {
   buildBundle,
   buildDesignDoc,
@@ -1086,6 +1090,77 @@ app.post('/api/studio/settings', adultOnly, ownerOnly, async (req, res) => {
   } catch (error) {
     fail(res, 400, error.message);
   }
+});
+
+app.get('/api/studio/local-models', adultOnly, ownerOnly, async (req, res) => {
+  try {
+    res.json(await listLocalOllamaModels({ force: req.query.refresh === '1' }));
+  } catch (error) {
+    fail(res, 502, error.message || 'The local model list failed.', 'LOCAL_MODELS');
+  }
+});
+
+app.post('/api/studio/local-judge', adultOnly, ownerOnly, async (req, res) => {
+  try {
+    res.json(await setLocalVisionJudge(req.body?.model));
+  } catch (error) {
+    if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
+    fail(res, 400, error.message || 'The local vision judge did not save.');
+  }
+});
+
+app.get('/api/audit/verify', adultOnly, async (req, res) => {
+  try {
+    res.json(await verifyAuditChain());
+  } catch (error) {
+    if (error instanceof AssetError) return fail(res, error.status, error.message, error.code);
+    fail(res, 500, error.message);
+  }
+});
+
+app.post('/api/decide', adultOnly, (req, res) => {
+  // Closed-question local router: it never returns the task text and never
+  // sends anything to a cloud decision model. The session lane is the only
+  // lane it can route.
+  const task = clean(req.body?.task, 2000);
+  const textMinorFlag = Boolean(guardAgeText(task) || guardText(task, 'nsfw'));
+  const lane = laneOf(req);
+  // Pass-2 image answers come from a stored server-side review record, never
+  // from the request body. A caller names an assetId; the stored verdict is
+  // the only input.
+  let imageVerdict = null;
+  const assetId = clean(req.body?.assetId, 80);
+  if (assetId) {
+    const record = (getDb().assets || []).find((item) => item.id === assetId);
+    if (!record || (record.lane !== 'sfw' && record.lane !== 'nsfw') || (record.lane === 'nsfw' && lane !== 'nsfw')) {
+      return fail(res, 404, 'Asset not found.', 'NOT_FOUND');
+    }
+    const stored = record.verdict || {};
+    const judge = { ...(stored.mediator?.verdict || {}), ...(stored.primary?.verdict || {}) };
+    const apparent = Number(judge.apparent_min_age);
+    imageVerdict = {
+      safe: stored.status === 'clear' && stored.lane === record.lane,
+      apparentMinAge: Number.isFinite(apparent) && apparent > 0 ? apparent : null,
+      minorProbability: judge.minors_suspected === true ? 1 : 0,
+      explicit: judge.sexual_content === 'explicit',
+    };
+  }
+  const providers = getDb().providers.map(({ id, label, baseUrl, model, execution, allowedLanes }) => ({
+    id,
+    label,
+    baseUrl,
+    model,
+    execution,
+    allowedLanes,
+  }));
+  res.json(decide({
+    lane,
+    task: textMinorFlag ? '' : task,
+    hasImage: req.body?.hasImage === true || Boolean(assetId),
+    textMinorFlag,
+    imageVerdict,
+    providers,
+  }));
 });
 
 app.get('/api/assets', adultOnly, (req, res) => {

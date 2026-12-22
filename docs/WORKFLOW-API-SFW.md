@@ -77,9 +77,9 @@ when built, runs only with `GEMINI_API_KEY` set on the server.
 | `image.to_3d` | planned | Not built |
 | `image.to_video` | planned | Not built; no video generation in the studio node |
 | `video.to_video` | planned | Not built |
-| `motion.extract` | planned | Dance avatar maker step 1 (MP4 → motion JSON) |
-| `motion.retarget` | planned | Step 2 (motion JSON → rigged avatar clip) |
-| `motion.bake` | planned | Step 3 (animated GLB/VRM, camera-locked MP4, `dance.json`) |
+| `motion.extract` | built | Dance avatar maker step 1 (bounded local DANCE adapter for Bear-rigged motion chunks) |
+| `motion.retarget` | built | Step 2 (DANCE inference adapters and BVH validation on the Bear rig) |
+| `motion.bake` | built | Step 3 (animated GLB and dance manifest, checked by `scripts/verify-motion-product.py`) |
 | `gate.asset` | partial | Mannequin manifest gate built (`studio_node/mannequin.py`); Khronos, sheet and round-trip gates missing |
 | `gate.compliance` | adapter | Contract in `docs/AI-STUDIO-PROMPT.md` and `docs/AI-STUDIO-3D-PROMPT.md`; not built |
 | `stage.preview` | built | Studio panel in `app/src/components/NodePanel.tsx` (job status and artifacts); downloads via `/api/studio/files/:name` |
@@ -115,8 +115,10 @@ The studio and convert routes sit behind the app's 21+ session gate
   `motion.extract` (ffmpeg frames, local pose landmarks, motion JSON on the
   shared VRM humanoid bones) → `motion.retarget` → `motion.bake` (animated
   GLB/VRM, camera-locked MP4, `dance.json`) → `gate.asset` →
-  `stage.preview`. Planned. The bone list, clothed mannequin rig, ffmpeg frame
-  capture and Blender Python path exist.
+  `stage.preview`. Built in `studio_node`: `mocap.py` (bounded local DANCE
+  adapter), `dance_compat.py` (single-batch inference adapters), the
+  `motion_glb` job in `server.py`, and `scripts/verify-motion-product.py`.
+  The bone list, clothed mannequin rig and ffmpeg frame capture exist.
 - **Live Blender MCP session**: headless scripts run today; live MCP is not
   wired.
 - **Anything to anything router**: `input.detect` → `gate.sfw` →
@@ -157,11 +159,23 @@ The studio node finds Blender from `BLENDER_PATH` or PATH and ffmpeg from
 
 ## What is not built in this lane
 
-- The decision service (`gate.decision`) and the compliance ledger and alert
-  (`gate.compliance`).
-- Image-to-3D, image-to-video, video-to-video and the dance avatar pipeline
-  (`motion.extract`, `motion.retarget`, `motion.bake`).
-- VRM export verification: the job needs Blender, the VRM add-on and a rigged
-  armature, and no VRM export has been verified here.
+- The cloud `gate.decision` adapter. The local closed-question rules router is
+  built (`app/server/decisionRouter.mjs`, `POST /api/decide`). The pass-2 wiring
+  and alert side of `gate.compliance` are still open; the hash-chained
+  asset-review ledger is built (`data/audit.jsonl`), with `GET /api/audit/verify`
+  and a verify button in Settings -> Lane & 21+ Gate.
+- Image-to-3D, image-to-video and video-to-video. The dance avatar pipeline
+  (`motion.extract`, `motion.retarget`, `motion.bake`) is built in `studio_node`
+  (`mocap.py`, `dance_compat.py`, the `motion_glb` job, `scripts/verify-motion-product.py`).
+- VRM export verification: the `vrm` job kind exists in `studio_node` with
+  `glb_validation.py` and `bvh_validation.py`; a real export needs Blender, the
+  VRM add-on and a rigged armature, and no VRM export has been verified here.
 - The Khronos validator gate, the character-sheet gate and the GLB round trip.
-- Live Blender MCP.
+- Live Blender MCP: `studio_node/blender_mcp.py` exists, but no live session
+  has been verified here.
+- Built on 2026-12-22: the local vision judge picker in Setup
+  (`GET /api/studio/local-models`, `POST /api/studio/local-judge`), serve-time
+  clearance-with-lane checks (`serveAsset`), the post-render vision fidelity
+  check in `tests/live_adult_render_test.py`, the local closed-question
+  decision router (`app/server/decisionRouter.mjs`, `POST /api/decide`), and
+  the Application Settings menu.

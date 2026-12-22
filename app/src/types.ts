@@ -268,6 +268,9 @@ export interface StudioAsset {
 export interface StudioSettings {
   judgePrimaryId: string;
   judgeMediatorId: string;
+  adultProviderId: string;
+  adultProvider: { id: string; label: string; model: string } | null;
+  localModelsUrl: string;
   image: {
     baseUrl: string;
     model: string;
@@ -275,8 +278,33 @@ export interface StudioSettings {
     execution: 'local' | 'hosted';
     allowedLanes: Lane[];
   };
-  candidates: Array<{ id: string; label: string; model: string }>;
+  candidates: Array<{ id: string; label: string; model: string; local?: boolean }>;
   retentionDays: number;
+}
+
+export interface LocalOllamaModel {
+  name: string;
+  size: number;
+  family: string;
+  parameterSize: string;
+  vision: boolean;
+  tools: boolean;
+}
+
+export interface LocalModelsResult {
+  reachable: boolean;
+  url: string;
+  error?: string;
+  models: LocalOllamaModel[];
+  skipped?: { cloud: number; unusable: number };
+}
+
+export interface AuditVerifyResult {
+  ok: boolean;
+  entries: number;
+  lastHash: string;
+  brokenAt: number | null;
+  reason?: string;
 }
 
 export interface StudioHealth {

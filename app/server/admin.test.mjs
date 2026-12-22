@@ -51,7 +51,7 @@ before(async () => {
     promptSha256: 'digest-only',
     createdAt: new Date().toISOString(),
     file: privateFile,
-    verdict: { status: 'clear', reason: sentinel, decidedAt: new Date().toISOString(), primary: null, mediator: null },
+    verdict: { status: 'clear', lane: 'nsfw', reason: sentinel, decidedAt: new Date().toISOString(), primary: null, mediator: null },
   }];
   await store.mutate(() => {});
   const port = await freePort();

@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-import { dataDir, getDb, mutate, providerSupportsLane } from './store.mjs';
+import { dataDir, getDb, mutate, newId, providerSupportsLane } from './store.mjs';
+import { isLocalModelName, listLocalOllamaModels, localOllamaBase } from './localModels.mjs';
 import { guardImagePrompt } from './content.mjs';
 import { AssetError } from './errors.mjs';
 import { assertLocalImageResult, assertLocalProvider, fetchWithLane, isLoopbackUrl, readNegativePrompts } from './localPolicy.mjs';
@@ -410,7 +411,12 @@ export async function judgeImage(args) {
   return sanitizeVerdict(await judgeImageRaw(args), args.lane);
 }
 
+const ASSET_LANES = new Set(['sfw', 'nsfw']);
+
 async function persistAsset({ buffer, mime, name, source, prompt, lane, verdict }) {
+  if (!ASSET_LANES.has(lane)) {
+    throw new AssetError('A lane is required to store an asset.', 400, 'LANE_REQUIRED');
+  }
   verdict = sanitizeVerdict(verdict, lane);
   const id = crypto.randomUUID();
   const ext = extensionFor(mime);
@@ -427,6 +433,7 @@ async function persistAsset({ buffer, mime, name, source, prompt, lane, verdict 
     createdAt: new Date().toISOString(),
     verdict: {
       status: verdict.status,
+      lane,
       reason: verdict.reason,
       primary: verdict.primary || null,
       mediator: verdict.mediator || null,
@@ -480,7 +487,11 @@ async function persistAsset({ buffer, mime, name, source, prompt, lane, verdict 
 
 export function publicAsset(record) {
   const verdict = sanitizeVerdict(record.verdict, record.lane) || {};
-  const clear = verdict.status === 'clear';
+  // A view link needs a stored clearance whose lane matches the asset lane.
+  // Missing or legacy (unclassified) lanes never get a link, even when the
+  // stored status says clear.
+  const laneKnown = ASSET_LANES.has(record.lane);
+  const clear = verdict.status === 'clear' && laneKnown && record.verdict?.lane === record.lane;
   const adult = record.lane === 'nsfw';
   return {
     id: record.id,
@@ -509,13 +520,38 @@ export function listAssets(lane = 'sfw') {
   return (db.assets || []).filter((asset) => lane === 'nsfw' || asset.lane !== 'nsfw').slice().reverse().map(publicAsset);
 }
 
-export async function serveAsset(id, download = false, lane = 'sfw') {
+/**
+ * Serve an asset only when the request lane, the stored asset lane and the
+ * stored clearance lane all agree. The lane is checked where the bytes are
+ * served, not only where a list is built. A missing or unknown lane and a
+ * legacy record with no clearance lane are refused, never rewritten.
+ */
+export async function serveAsset(id, download = false, lane) {
+  if (!ASSET_LANES.has(lane)) {
+    throw new AssetError('A session lane is required to serve an asset.', 400, 'LANE_REQUIRED');
+  }
   const record = (getDb().assets || []).find((item) => item.id === id);
-  if (!record || (record.lane === 'nsfw' && lane !== 'nsfw')) {
+  if (!record) throw new AssetError('Asset not found.', 404, 'NOT_FOUND');
+  const storedLane = record.lane;
+  if (!ASSET_LANES.has(storedLane)) {
+    throw new AssetError(
+      'This asset has no stored lane clearance (legacy unclassified), so it cannot be served.',
+      403,
+      'LANE_UNCLEARED',
+    );
+  }
+  if (storedLane === 'nsfw' && lane !== 'nsfw') {
     throw new AssetError('Asset not found.', 404, 'NOT_FOUND');
   }
   if (record.verdict?.status !== 'clear') {
     throw new AssetError('This asset is not clear for viewing. It is held for review.', 403, 'HELD');
+  }
+  if (record.verdict?.lane !== storedLane) {
+    throw new AssetError(
+      'The stored clearance does not name this asset lane, so it cannot be served.',
+      403,
+      'CLEARANCE_LANE_MISMATCH',
+    );
   }
   const buffer = await fsp.readFile(record.file);
   return { buffer, mime: record.mime, name: record.name, download };
@@ -698,9 +734,15 @@ export function studioSettings() {
   const db = getDb();
   const studio = db.studio || {};
   const image = imageSettings();
+  const adultProvider = providerById(db.providers, db.activeAdultProviderId);
   return {
     judgePrimaryId: studio.judgePrimaryId || '',
     judgeMediatorId: studio.judgeMediatorId || '',
+    adultProviderId: db.activeAdultProviderId || '',
+    adultProvider: adultProvider
+      ? { id: adultProvider.id, label: adultProvider.label || '', model: adultProvider.model || '' }
+      : null,
+    localModelsUrl: localOllamaBase(),
     image: {
       baseUrl: image.baseUrl,
       model: image.model,
@@ -710,7 +752,12 @@ export function studioSettings() {
     },
     candidates: db.providers
       .filter((provider) => provider.baseUrl && provider.model)
-      .map((provider) => ({ id: provider.id, label: provider.label, model: provider.model })),
+      .map((provider) => ({
+        id: provider.id,
+        label: provider.label,
+        model: provider.model,
+        local: isLocalProvider(provider),
+      })),
     retentionDays: RETENTION_DAYS,
   };
 }
@@ -747,6 +794,122 @@ export async function saveStudioSettings(body) {
   if (studio.image.execution === 'hosted') studio.image.allowedLanes = ['sfw'];
   await mutate(() => {});
   return studioSettings();
+}
+
+/**
+ * Point the adult-lane vision judge at a local Ollama model. The model name
+ * must carry no cloud tag and the endpoint must be literal loopback. The
+ * provider is created (or reused) as explicitly local with the NSFW lane
+ * enabled, then becomes the active adult provider. The SFW judge pair stays
+ * as configured; the adult lane never asks a non-local model.
+ */
+export async function setLocalVisionJudge(model, { baseUrl = localOllamaBase() } = {}) {
+  const name = typeof model === 'string' ? model.trim() : '';
+  if (!name || !isLocalModelName(name)) {
+    throw new AssetError('Choose a local model name with no cloud tag.', 400, 'BAD_MODEL');
+  }
+  const base = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!isLoopbackUrl(base)) {
+    throw new AssetError(
+      'The local vision judge must be a loopback Ollama service on this machine.',
+      400,
+      'adult_local_only',
+    );
+  }
+  const apiBase = base.endsWith('/v1') ? base : `${base}/v1`;
+  // The picker asks Ollama directly. A typo or a text-only model would silently
+  // hold every adult upload, so only a listed local model with vision passes.
+  const listed = await listLocalOllamaModels({ baseUrl: base.replace(/\/v1$/, ''), force: true });
+  if (!listed.reachable) {
+    throw new AssetError(
+      'The local Ollama service is not reachable, so the vision judge cannot be verified.',
+      400,
+      'LOCAL_MODELS',
+    );
+  }
+  const pick = listed.models.find((entry) => entry.name === name);
+  if (!pick || !pick.vision) {
+    throw new AssetError(
+      'That model is not a ready local vision model with vision capability on this machine.',
+      400,
+      'BAD_MODEL',
+    );
+  }
+  let saved = null;
+  await mutate((db) => {
+    let provider = db.providers.find(
+      (entry) => entry.baseUrl === apiBase && entry.model === name && entry.execution === 'local',
+    );
+    if (!provider) {
+      provider = {
+        id: newId(),
+        label: `Ollama local · ${name}`.slice(0, 60),
+        baseUrl: apiBase,
+        model: name,
+        kind: 'ollama',
+        apiKey: '',
+        execution: 'local',
+        allowedLanes: ['sfw', 'nsfw'],
+      };
+      db.providers.push(provider);
+    } else {
+      provider.kind = 'ollama';
+      provider.execution = 'local';
+      provider.allowedLanes = [...new Set([...(provider.allowedLanes || []), 'sfw', 'nsfw'])].filter(
+        (entry) => entry === 'sfw' || entry === 'nsfw',
+      );
+    }
+    db.activeAdultProviderId = provider.id;
+    saved = provider;
+  });
+  return {
+    ok: true,
+    provider: {
+      id: saved.id,
+      label: saved.label,
+      baseUrl: saved.baseUrl,
+      model: saved.model,
+      kind: saved.kind,
+      execution: saved.execution,
+      allowedLanes: [...saved.allowedLanes],
+    },
+    settings: studioSettings(),
+  };
+}
+
+/**
+ * Compliance ledger check: re-walk data/audit.jsonl and verify the hash chain
+ * without modifying the file. A missing ledger is valid and empty.
+ */
+export async function verifyAuditChain() {
+  await auditChain.catch(() => {});
+  const filename = path.join(dataDir(), 'audit.jsonl');
+  let raw;
+  try {
+    raw = await fsp.readFile(filename, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { ok: true, entries: 0, lastHash: '', brokenAt: null };
+    throw new AssetError('The compliance audit chain is unavailable.', 500, 'AUDIT');
+  }
+  const lines = raw.split('\n').map((line) => line.trim()).filter(Boolean);
+  let previousHash = '';
+  let sequence = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    let entry;
+    try {
+      entry = JSON.parse(lines[index]);
+    } catch {
+      return { ok: false, entries: lines.length, lastHash: previousHash, brokenAt: index + 1, reason: 'Entry is not valid JSON.' };
+    }
+    const { entryHash, ...rest } = entry;
+    const expected = sha256(JSON.stringify(rest));
+    if (entry.sequence !== sequence + 1 || entry.previousHash !== previousHash || entryHash !== expected) {
+      return { ok: false, entries: lines.length, lastHash: previousHash, brokenAt: index + 1, reason: 'Hash chain does not match the recorded entry.' };
+    }
+    previousHash = entryHash;
+    sequence += 1;
+  }
+  return { ok: true, entries: lines.length, lastHash: previousHash, brokenAt: null };
 }
 
 export function quarantineSummary(lane = 'sfw') {

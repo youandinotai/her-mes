@@ -2637,6 +2637,118 @@ label.btn.disabled {
   margin-top: 2px;
 }
 
+/* ---------- application settings menu ---------- */
+
+.settings-shell {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.settings-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: sticky;
+  top: 8px;
+}
+
+.settings-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.settings-menu-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.settings-menu-item.on {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, rgba(20, 20, 24, 0.9));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent), 0 0 26px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.settings-menu-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink-dim);
+}
+
+.settings-menu-item.on .settings-menu-icon {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink);
+}
+
+.settings-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-menu-text strong {
+  font-size: 1rem;
+  line-height: 1.2;
+}
+
+.settings-menu-text small {
+  color: var(--ink-mute);
+  font-size: 0.82rem;
+  line-height: 1.25;
+}
+
+.settings-mobile-menu {
+  display: none;
+  margin-bottom: 10px;
+}
+
+.settings-content {
+  min-width: 0;
+}
+
+.local-judge-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.local-judge-warn {
+  color: var(--danger);
+}
+
+@media (max-width: 900px) {
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-menu {
+    display: none;
+  }
+
+  .settings-mobile-menu {
+    display: block;
+  }
+}
+
 /* ---------- responsive ---------- */
 
 @media (max-width: 1180px) {

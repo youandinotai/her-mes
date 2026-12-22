@@ -180,7 +180,7 @@
       ],
       "binding": {
         "contract": "docs/DECISION-MODEL.md",
-        "notes": "The decision service is not built in this lane yet. This node is the contract for it."
+        "notes": "The cloud decision service is not built in this lane. A local closed-question rules router is built (app/server/decisionRouter.mjs, POST /api/decide)."
       }
     },
     {
@@ -447,7 +447,7 @@
       "id": "motion.extract",
       "title": "Dance avatar maker, step 1: motion extract",
       "op": "motion.extract",
-      "status": "planned",
+      "status": "built",
       "what": "Samples frames from the MP4 with ffmpeg and reads local pose landmarks into motion JSON on the shared VRM humanoid bone names.",
       "inputs": ["mp4", "webm", "mov"],
       "outputs": ["motion.json"],
@@ -457,27 +457,29 @@
         "Keep one clip per job under the job time budget."
       ],
       "binding": {
-        "gap": "No motion extractor exists in this lane yet. The bone list is in studio_node/vendor/antigravity/blender/vrm-humanoid-bones.json."
+        "logic": ["studio_node/mocap.py", "studio_node/server.py (motion_glb job)"],
+        "note": "Bounded local DANCE adapter for Bear-rigged motion chunks (128-frame chunks, DINO batch 1)."
       }
     },
     {
       "id": "motion.retarget",
       "title": "Dance avatar maker, step 2: retarget",
       "op": "motion.retarget",
-      "status": "planned",
+      "status": "built",
       "what": "Retargets the motion JSON to any dressed avatar that uses the 20 core VRM humanoid bones. Runs in Blender Python.",
       "inputs": ["motion.json", "rigged avatar GLB or VRM"],
       "outputs": ["action clip in the .blend"],
       "rules": ["Every avatar keeps its basic outfit.", "Bones must be VRM humanoid names. An unknown joint fails the gate."],
       "binding": {
-        "gap": "No retarget script exists in this lane yet."
+        "logic": ["studio_node/dance_compat.py", "studio_node/bvh_validation.py"],
+        "note": "DANCE inference adapters retarget motion onto the Bear rig in single batches."
       }
     },
     {
       "id": "motion.bake",
       "title": "Dance avatar maker, step 3: bake and export",
       "op": "motion.bake",
-      "status": "planned",
+      "status": "built",
       "what": "Bakes the clip and writes three files: an animated GLB (or VRM when the add-on is present) with the clip, a camera-locked MP4, and dance.json with the clip timing.",
       "inputs": ["action clip in the .blend"],
       "outputs": ["avatar-dance.glb", "avatar-dance.vrm (optional)", "dance.mp4", "dance.json"],
@@ -486,7 +488,8 @@
         "The clip is a file artifact, not a UI animation loop."
       ],
       "binding": {
-        "gap": "No bake or animation export script exists in this lane yet. The turntable render path is the closest built piece."
+        "logic": ["studio_node/mocap.py", "studio_node/glb_validation.py"],
+        "note": "Bakes the animated GLB and dance manifest; verified by scripts/verify-motion-product.py."
       }
     },
     {
@@ -527,7 +530,7 @@
       ],
       "binding": {
         "contract": ["docs/AI-STUDIO-PROMPT.md", "docs/AI-STUDIO-3D-PROMPT.md"],
-        "notes": "Not built in this lane yet."
+        "notes": "The hash-chained asset-review ledger is built (data/audit.jsonl, verified by GET /api/audit/verify); the pass-2 wiring and push alert side are not built in this lane yet."
       }
     },
     {

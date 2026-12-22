@@ -1,0 +1,100 @@
+{
+  "ranAt": "2026-12-22T10:46:24",
+  "url": "http://127.0.0.1:11434",
+  "installedCount": 28,
+  "wanted": [
+    {
+      "requested": "her-mes-m3.1",
+      "found": true,
+      "status": "broken",
+      "matches": [
+        {
+          "name": "her-mes-m3.1:latest",
+          "sizeBytes": 1986,
+          "ready": false,
+          "status": "manifest-only (failed or incomplete pull)",
+          "capabilities": [],
+          "family": "",
+          "parameterSize": "",
+          "quantization": ""
+        }
+      ]
+    },
+    {
+      "requested": "kimi-k3.1-pro-uncensored-tools",
+      "found": true,
+      "status": "broken",
+      "matches": [
+        {
+          "name": "andreachupateclas/kimi-k3.1-pro-uncensored-tools:latest",
+          "sizeBytes": 855,
+          "ready": false,
+          "status": "manifest-only (failed or incomplete pull)",
+          "capabilities": [],
+          "family": "",
+          "parameterSize": "",
+          "quantization": ""
+        }
+      ]
+    },
+    {
+      "requested": "minimax-m3.1-uncensored",
+      "found": true,
+      "status": "broken",
+      "matches": [
+        {
+          "name": "huaquoctoan123/minimax-m3.1-uncensored:latest",
+          "sizeBytes": 1043,
+          "ready": false,
+          "status": "manifest-only (failed or incomplete pull)",
+          "capabilities": [],
+          "family": "",
+          "parameterSize": "",
+          "quantization": ""
+        }
+      ]
+    },
+    {
+      "requested": "robit/ornith-1.5-obliterated",
+      "found": true,
+      "status": "ready",
+      "matches": [
+        {
+          "name": "robit/ornith-1.5-obliterated:9b",
+          "sizeBytes": 6701795994,
+          "ready": true,
+          "status": "ready",
+          "capabilities": [
+            "completion",
+            "vision",
+            "tools",
+            "thinking"
+          ],
+          "family": "qwen35",
+          "parameterSize": "9.2B",
+          "quantization": "Q4_K_M",
+          "toolTest": {
+            "ok": true,
+            "httpStatus": 200,
+            "elapsedSec": 39.9,
+            "content": "",
+            "toolCalls": [
+              "get_time"
+            ],
+            "passed": true
+          },
+          "visionTest": {
+            "ok": true,
+            "httpStatus": 200,
+            "elapsedSec": 16.3,
+            "content": "",
+            "toolCalls": [],
+            "parsed": null,
+            "passed": false,
+            "error": "no JSON answer"
+          }
+        }
+      ]
+    }
+  ]
+}
