@@ -294,6 +294,8 @@ function freshDb() {
       image: { baseUrl: '', model: '', apiKey: '' },
     },
     assets: [],
+    diary: { mode: 'always', skips: {}, skipLanes: {}, entries: [] },
+    memory: { facts: [] },
   };
 }
 
@@ -384,6 +386,44 @@ function normalizeCapabilities(db) {
   return changed;
 }
 
+function normalizeDiary(db) {
+  let changed = false;
+  if (!db.diary || typeof db.diary !== 'object' || Array.isArray(db.diary)) {
+    db.diary = { mode: 'always', skips: {}, entries: [] };
+    changed = true;
+  }
+  if (db.diary.mode !== 'always' && db.diary.mode !== 'meaningful') {
+    db.diary.mode = 'always';
+    changed = true;
+  }
+  if (!Array.isArray(db.diary.entries)) {
+    db.diary.entries = [];
+    changed = true;
+  }
+  if (!db.diary.skips || typeof db.diary.skips !== 'object' || Array.isArray(db.diary.skips)) {
+    db.diary.skips = {};
+    changed = true;
+  }
+  if (!db.diary.skipLanes || typeof db.diary.skipLanes !== 'object' || Array.isArray(db.diary.skipLanes)) {
+    db.diary.skipLanes = {};
+    changed = true;
+  }
+  return changed;
+}
+
+function normalizeMemory(db) {
+  let changed = false;
+  if (!db.memory || typeof db.memory !== 'object' || Array.isArray(db.memory)) {
+    db.memory = { facts: [] };
+    changed = true;
+  }
+  if (!Array.isArray(db.memory.facts)) {
+    db.memory.facts = [];
+    changed = true;
+  }
+  return changed;
+}
+
 function normalizeWorldRouting(db) {
   let changed = false;
   for (const world of db.worlds) {
@@ -467,6 +507,8 @@ function migrate(db) {
     db.activeProviderId = minimaxNow?.id || db.providers[0]?.id || null;
     changed = true;
   }
+  if (normalizeDiary(db)) changed = true;
+  if (normalizeMemory(db)) changed = true;
   if (normalizeImageCapabilities(db)) changed = true;
   if (normalizeCapabilities(db)) changed = true;
   if (normalizeWorldRouting(db)) changed = true;

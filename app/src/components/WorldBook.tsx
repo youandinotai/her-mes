@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import type { Bundle, Lane, LoreKind } from '../types';
+import { castGif, worldGif } from '../cardArt';
+import { CardArt } from './CardArt';
 import { DownloadIcon, PlusIcon, TrashIcon, XIcon } from './Icons';
 import { NarrationButton } from './NarrationButton';
 
@@ -38,6 +40,7 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
     tags: '',
   });
   const [showCast, setShowCast] = useState(false);
+  const [expandedLore, setExpandedLore] = useState<Record<string, boolean>>({});
   const [castDraft, setCastDraft] = useState({
     name: '',
     age: '29',
@@ -143,6 +146,18 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
           <h1>{world.title}</h1>
           <p className="world-logline">{world.logline || 'No logline yet. Ask Her-Me’s to write one.'}</p>
           <p className="world-genre">{world.genre || 'Genre unset'}</p>
+        </div>
+        <div className="world-hero-cover">
+          <CardArt
+            className="world-cover-art"
+            src={worldGif(world.title)}
+            tone="#1c2a30"
+            label={world.title}
+            eager
+          />
+          <span className="world-cover-tag">
+            {world.lane === 'nsfw' ? '21+ · live world art' : 'Live world art'}
+          </span>
         </div>
         <div className="world-hero-actions">
           <a className="btn ghost" href={`/api/worlds/${world.id}/export?format=md`}>
@@ -263,38 +278,64 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
 
           <div className="lore-list">
             {entries.length === 0 && <p className="empty-note">Nothing here yet.</p>}
-            {entries.map((entry) => (
-              <article className="lore-card" key={entry.id}>
-                <div className="lore-card-head">
-                  <span className="kind-tag">{entry.kind}</span>
-                  <h3>{entry.title}</h3>
-                  <NarrationButton
-                    worldId={world.id}
-                    lane={lane}
-                    entityKind="lore"
-                    entityId={entry.id}
-                    label={entry.title}
-                    onError={notify}
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={`Delete ${entry.title}`}
-                    onClick={() => remove('lore', entry.id, entry.title)}
-                  >
-                    <TrashIcon />
-                  </button>
-                </div>
-                <p>{entry.body}</p>
-                {entry.tags.length > 0 && (
-                  <div className="tag-row">
-                    {entry.tags.map((tag) => (
-                      <span className="tag" key={tag}>{tag}</span>
-                    ))}
+            {entries.map((entry) => {
+              const open = Boolean(expandedLore[entry.id]);
+              const long = entry.body.length > 120;
+              return (
+                <article className={`lore-card ${open ? 'expanded' : ''}`} key={entry.id}>
+                  <div className="lore-art">
+                    <CardArt
+                      className="lore-art-bg"
+                      src={worldGif(world.title)}
+                      tone="#1c2a30"
+                      label={entry.title}
+                    />
+                    <span className="kind-tag">{entry.kind}</span>
+                    <h3>{entry.title}</h3>
                   </div>
-                )}
-              </article>
-            ))}
+                  <div className="lore-body">
+                    <p>{entry.body}</p>
+                    {entry.tags.length > 0 && (
+                      <div className="tag-row">
+                        {entry.tags.map((tag) => (
+                          <span className="tag" key={tag}>{tag}</span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="lore-foot">
+                      {long && (
+                        <button
+                          type="button"
+                          className="lore-more"
+                          aria-expanded={open}
+                          onClick={() =>
+                            setExpandedLore((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                          }
+                        >
+                          {open ? 'Show less' : 'Read more'}
+                        </button>
+                      )}
+                      <NarrationButton
+                        worldId={world.id}
+                        lane={lane}
+                        entityKind="lore"
+                        entityId={entry.id}
+                        label={entry.title}
+                        onError={notify}
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Delete ${entry.title}`}
+                        onClick={() => remove('lore', entry.id, entry.title)}
+                      >
+                        <TrashIcon />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </section>
 
@@ -372,11 +413,29 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
             {bundle.characters.length === 0 && <p className="empty-note">No cast yet.</p>}
             {bundle.characters.map((character) => (
               <article className="cast-card" key={character.id}>
-                <span className="cast-swatch" style={{ background: character.color }} />
-                <div className="cast-body">
-                  <div className="cast-name-row">
+                <div className="cast-art">
+                  <CardArt
+                    className="cast-art-bg"
+                    src={castGif(character.name)}
+                    tone={character.color || '#7a6a3a'}
+                    label={character.name}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn cast-del"
+                    aria-label={`Delete ${character.name}`}
+                    onClick={() => remove('characters', character.id, character.name)}
+                  >
+                    <TrashIcon />
+                  </button>
+                  <div className="cast-art-foot">
                     <h3>{character.name}</h3>
                     <span className={`age-pill ${character.age < 21 ? 'warn' : ''}`}>{character.age}</span>
+                  </div>
+                </div>
+                <div className="cast-body">
+                  <div className="cast-name-row">
+                    <p className="cast-role">{character.role || 'Role open'}</p>
                     <NarrationButton
                       worldId={world.id}
                       lane={lane}
@@ -385,16 +444,7 @@ export function WorldBook({ bundle, lane, onBundle, notify }: Props) {
                       label={character.name}
                       onError={notify}
                     />
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={`Delete ${character.name}`}
-                      onClick={() => remove('characters', character.id, character.name)}
-                    >
-                      <TrashIcon />
-                    </button>
                   </div>
-                  <p className="cast-role">{character.role || 'Role open'}</p>
                   <p>{character.summary}</p>
                   {character.traits.length > 0 && (
                     <div className="tag-row">

@@ -778,32 +778,6 @@ button.chip {
   font-size: 13.5px;
 }
 
-.suggestions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 18px;
-}
-
-.suggestion {
-  text-align: left;
-  padding: 12px 13px;
-  border-radius: 11px;
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.025);
-  color: var(--ink-dim);
-  font-size: 13px;
-  line-height: 1.45;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
-}
-
-.suggestion:hover {
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, rgba(255, 255, 255, 0.03));
-  color: var(--ink);
-}
-
 .msg {
   max-width: 100%;
   font-size: 14px;
@@ -2733,6 +2707,82 @@ label.btn.disabled {
 
 .local-judge-warn {
   color: var(--danger);
+}
+
+.diary-mode-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diary-help {
+  display: block;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  padding: 9px 11px;
+  color: var(--ink-dim);
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.diary-help strong {
+  color: var(--ink);
+}
+
+.diary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.diary-entry {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.022);
+  padding: 11px 13px;
+}
+
+.diary-entry-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.diary-entry-head strong {
+  font-size: 0.95rem;
+}
+
+.diary-entry-head time {
+  margin-left: auto;
+  color: var(--ink-mute);
+  font-size: 0.78rem;
+}
+
+.diary-kind {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+  color: var(--ink-dim);
+  font-size: 0.75rem;
+  text-transform: capitalize;
+}
+
+.diary-entry-text {
+  margin: 0 0 7px;
+  color: var(--ink);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.diary-entry-foot {
+  color: var(--ink-mute);
+  font-size: 0.78rem;
 }
 
 @media (max-width: 900px) {

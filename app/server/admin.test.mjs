@@ -136,6 +136,68 @@ test('missing Her portraits return a controlled local 404 without disclosure', a
   assert.equal(result.text.includes('https://'), false);
 });
 
+test('local card art serves animated GIFs by prefix and keeps adult art gated', async () => {
+  const artDir = path.join(dataDir, 'empty-her-images');
+  await fs.mkdir(artDir, { recursive: true });
+  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+  const served = [
+    'story-test-card.gif',
+    'world-test-world.gif',
+    'cast-test-person.gif',
+    'look-test-preset.gif',
+    'card-test-wardrobe.gif',
+    'scene-her-sfw.gif',
+    'wear-test-outfit.gif',
+    'wear-test-outfit.jpg',
+  ];
+  const gated = [
+    'nsfw-test-private.gif',
+    'nsfw-test-preset.gif',
+    'nsfw-wear-test-outfit.gif',
+    'scene-her-adult.gif',
+  ];
+  for (const name of [...served, ...gated, 'hidden-test.gif']) {
+    await fs.writeFile(path.join(artDir, name), gif);
+  }
+
+  for (const name of served) {
+    const response = await fetch(`${base}/api/her-images/${name}`, { headers: { Cookie: cookie } });
+    assert.equal(response.status, 200, `${name} is served`);
+    assert.match(response.headers.get('content-type') || '', /image\/(gif|jpeg)/);
+  }
+
+  for (const name of gated) {
+    const adult = await fetch(`${base}/api/her-images/${name}`, { headers: { Cookie: cookie } });
+    assert.equal(adult.status, 403, `${name} is locked in the safe lane`);
+    assert.equal((await adult.json()).code, 'LANE_LOCKED');
+  }
+
+  const noSession = await fetch(`${base}/api/her-images/story-test-card.gif`);
+  assert.equal(noSession.status, 401);
+
+  for (const name of ['hidden-test.gif', 'card-Bad.gif', 'scene-her-sfw.exe']) {
+    const blocked = await fetch(`${base}/api/her-images/${name}`, { headers: { Cookie: cookie } });
+    assert.equal(blocked.status, 404, `${name} is refused`);
+  }
+
+  // Adult art is served only after the session switches to the 21+ lane.
+  const switched = await request('/api/lane', { method: 'POST', body: JSON.stringify({ lane: 'nsfw' }) });
+  assert.equal(switched.response.status, 200);
+  const adultCookie = switched.response.headers.get('set-cookie').split(';', 1)[0];
+  for (const name of gated) {
+    const response = await fetch(`${base}/api/her-images/${name}`, { headers: { Cookie: adultCookie } });
+    assert.equal(response.status, 200, `${name} is served in the 21+ lane`);
+    assert.match(response.headers.get('content-type') || '', /image\/gif/);
+  }
+  const back = await fetch(`${base}/api/lane`, {
+    method: 'POST',
+    headers: { Cookie: adultCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lane: 'sfw' }),
+  });
+  assert.equal(back.status, 200);
+  cookie = back.headers.get('set-cookie').split(';', 1)[0];
+});
+
 test('mannequin route serves only checked-in LOD assets', async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(APP_ROOT, '..', 'studio_node', 'vendor', 'antigravity', 'mannequin', 'manifest.json'), 'utf8'));
   assert.deepEqual(manifest.assets.map((asset) => asset.lod), [0, 1, 2]);

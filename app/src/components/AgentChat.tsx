@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, Lane } from '../types';
+import type { ChatHerLook } from '../herStyle';
+import { chatSceneFallback, chatSceneGif } from '../cardArt';
+import { CardArt } from './CardArt';
 import { Markdown } from './Markdown';
 import { CheckIcon, SendIcon, SlidersIcon, SparkIcon, StopIcon, XIcon } from './Icons';
 
@@ -9,12 +12,88 @@ type Props = {
   messages: ChatMessage[];
   busy: boolean;
   provider: { label: string; model: string } | null;
+  her: ChatHerLook;
+  onDressHer: () => void;
   onSend: (text: string) => void;
   onStop: () => void;
   onSettings: () => void;
 };
 
-export function AgentChat({ worldTitle, lane, messages, busy, provider, onSend, onStop, onSettings }: Props) {
+/**
+ * Her animated chat portrait. Plays her outfit GIF when she is dressed; if that
+ * file is not installed, it steps back to her preset GIF, then the still, then
+ * the animated tone tile. The chain always keeps a portrait of her on screen.
+ */
+function HerPortrait({ her }: { her: ChatHerLook }) {
+  const chain = (her.dressed
+    ? [her.outfitGif, her.outfitStill, her.presetGif, her.presetStill]
+    : [her.presetGif, her.presetStill]
+  ).filter((src): src is string => Boolean(src));
+  const chainKey = chain.join('|');
+  // Keep the failed step tied to its own chain, so a new outfit or preset starts at the GIF at once.
+  const [state, setState] = useState({ key: chainKey, step: 0 });
+  const step = state.key === chainKey ? state.step : 0;
+  const advance = () =>
+    setState({ key: chainKey, step: Math.min(step + 1, chain.length) });
+
+  const src = chain[step] ?? null;
+  if (!src) {
+    return <CardArt src={null} tone={her.tone} label={her.name} className="chat-her-art" alt="" />;
+  }
+  return (
+    <img
+      key={src}
+      className="card-art-img chat-her-img"
+      src={src}
+      alt={`Live portrait of ${her.name}${her.dressed ? ` wearing ${her.outfit}` : `, ${her.presetName} preset`}`}
+      loading="eager"
+      decoding="async"
+      draggable={false}
+      onError={advance}
+    />
+  );
+}
+
+function ChatScene({ lane, worldTitle }: { lane: Lane; worldTitle: string }) {
+  const primary = chatSceneGif(lane, worldTitle);
+  const fallback = chatSceneFallback(lane);
+  const [src, setSrc] = useState(primary);
+  const [broken, setBroken] = useState(false);
+
+  useEffect(() => {
+    setSrc(primary);
+    setBroken(false);
+  }, [primary]);
+
+  if (broken) return null;
+  return (
+    <div className="chat-scene" aria-hidden="true">
+      <img
+        key={src}
+        src={src}
+        alt=""
+        draggable={false}
+        onError={() => {
+          if (src !== fallback) setSrc(fallback);
+          else setBroken(true);
+        }}
+      />
+    </div>
+  );
+}
+
+export function AgentChat({
+  worldTitle,
+  lane,
+  messages,
+  busy,
+  provider,
+  her,
+  onDressHer,
+  onSend,
+  onStop,
+  onSettings,
+}: Props) {
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -34,7 +113,7 @@ export function AgentChat({ worldTitle, lane, messages, busy, provider, onSend, 
 
   useEffect(() => {
     const node = listRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
+    if (node) node.scrollTop = messages.length > 0 || busy ? node.scrollHeight : 0;
   }, [messages, busy]);
 
   useEffect(() => {
@@ -52,7 +131,8 @@ export function AgentChat({ worldTitle, lane, messages, busy, provider, onSend, 
   };
 
   return (
-    <section className="panel chat-panel">
+    <section className="panel chat-panel has-scene has-her">
+      <ChatScene lane={lane} worldTitle={worldTitle} />
       <header className="panel-head">
         <div className="chat-title">
           <span className={`agent-live-status ${busy ? 'busy' : 'ready'}`} role="status">
@@ -76,104 +156,132 @@ export function AgentChat({ worldTitle, lane, messages, busy, provider, onSend, 
         </button>
       </header>
 
-      <div className="chat-list" ref={listRef}>
-        {messages.length === 0 && (
-          <div className="chat-empty">
-            <p className="eyebrow">
-              <SparkIcon size={13} /> Open world — {worldTitle}
+      <div className="chat-body">
+        <aside className="chat-her" aria-label={`${her.name}, live portrait`}>
+          <div className="chat-her-frame">
+            <HerPortrait her={her} />
+            <span className="chat-her-live">
+              <i aria-hidden="true" /> LIVE
+            </span>
+          </div>
+          <div className="chat-her-meta">
+            <p className="chat-her-name">{her.name}</p>
+            <p className="chat-her-status" title="Online">
+              <i aria-hidden="true" /> {her.presetName}
             </p>
-            <h3>Build the world. She is already in it.</h3>
-            <p className="chat-empty-copy">
-              Ask for a faction, a character, a quest step or a 3D scene in {worldTitle}. The studio agent
-              updates the world, reports each tool action, and leaves the finished work available for review.
+            <p className="chat-her-outfit" title={her.items.join(', ')}>
+              {her.dressed ? `Wearing: ${her.outfit}` : 'Preset look'}
             </p>
-            <div className="suggestions">
+            <button type="button" className="chat-her-dress" onClick={onDressHer}>
+              {her.dressed ? 'Change outfit' : 'Dress her'}
+            </button>
+          </div>
+        </aside>
+
+        <div className="chat-main">
+          <div className="chat-list" ref={listRef}>
+            {messages.length === 0 && (
+              <div className="chat-empty">
+                <p className="eyebrow">
+                  <SparkIcon size={13} /> Open world — {worldTitle}
+                </p>
+                <h3>Build the world. She is already in it.</h3>
+                <p className="chat-empty-copy">
+                  Ask for a faction, a character, a quest step or a 3D scene in {worldTitle}. The studio agent
+                  updates the world, reports each tool action, and leaves the finished work available for review.
+                </p>
+              </div>
+            )}
+
+            {messages.map((message) => (
+              <article
+                key={message.id}
+                className={`msg ${message.role}${message.error ? ' error' : ''}`}
+              >
+                {message.role === 'assistant' && <p className="msg-who">Her-Me&rsquo;s</p>}
+                {message.trace && message.trace.length > 0 && (
+                  <ol className="trace" aria-label="Tool calls">
+                    {message.trace.map((step, index) => (
+                      <li key={`${message.id}-${index}`} className={step.ok ? 'ok' : 'bad'}>
+                        <span className="trace-state">
+                          {step.ok ? <CheckIcon size={12} /> : <XIcon size={12} />}
+                        </span>
+                        <span className="trace-tool">{step.tool.replace(/_/g, ' ')}</span>
+                        <span className="trace-summary">{step.summary}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {message.role === 'assistant' ? <Markdown text={message.content} /> : <p>{message.content}</p>}
+              </article>
+            ))}
+
+            {busy && (
+              <div className="msg assistant working" aria-live="polite">
+                <p className="msg-who">Her-Me&rsquo;s</p>
+                <span className="working-line">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="working-label">
+                  {provider ? `Running ${provider.model} against the studio tools` : 'Waiting for a model'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {!busy && (
+            <div className="chat-quick" role="group" aria-label="Quick replies">
               {suggestions.map((suggestion) => (
                 <button
                   key={suggestion}
                   type="button"
-                  className="suggestion"
+                  className="quick-reply"
                   onClick={() => send(suggestion)}
-                  disabled={busy}
+                  title={suggestion}
                 >
                   {suggestion}
                 </button>
               ))}
             </div>
-          </div>
-        )}
+          )}
 
-        {messages.map((message) => (
-          <article
-            key={message.id}
-            className={`msg ${message.role}${message.error ? ' error' : ''}`}
-          >
-            {message.role === 'assistant' && <p className="msg-who">Her-Me&rsquo;s</p>}
-            {message.trace && message.trace.length > 0 && (
-              <ol className="trace" aria-label="Tool calls">
-                {message.trace.map((step, index) => (
-                  <li key={`${message.id}-${index}`} className={step.ok ? 'ok' : 'bad'}>
-                    <span className="trace-state">
-                      {step.ok ? <CheckIcon size={12} /> : <XIcon size={12} />}
-                    </span>
-                    <span className="trace-tool">{step.tool.replace(/_/g, ' ')}</span>
-                    <span className="trace-summary">{step.summary}</span>
-                  </li>
-                ))}
-              </ol>
+          <div className="composer">
+            <textarea
+              ref={inputRef}
+              value={draft}
+              rows={1}
+              placeholder="Tell Her-Me’s what to build…"
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  send(draft);
+                }
+              }}
+            />
+            {busy ? (
+              <button type="button" className="btn stop" onClick={onStop} aria-label="Stop the run">
+                <StopIcon />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn primary send"
+                onClick={() => send(draft)}
+                disabled={!draft.trim()}
+                aria-label="Send"
+              >
+                <SendIcon />
+              </button>
             )}
-            {message.role === 'assistant' ? <Markdown text={message.content} /> : <p>{message.content}</p>}
-          </article>
-        ))}
-
-        {busy && (
-          <div className="msg assistant working" aria-live="polite">
-            <p className="msg-who">Her-Me&rsquo;s</p>
-            <span className="working-line">
-              <i />
-              <i />
-              <i />
-            </span>
-            <span className="working-label">
-              {provider ? `Running ${provider.model} against the studio tools` : 'Waiting for a model'}
-            </span>
           </div>
-        )}
+          <p className="composer-hint">
+            Enter sends · Shift + Enter adds a line · her GIF follows the outfit you pick
+          </p>
+        </div>
       </div>
-
-      <div className="composer">
-        <textarea
-          ref={inputRef}
-          value={draft}
-          rows={1}
-          placeholder="Tell Her-Me’s what to build…"
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
-              event.preventDefault();
-              send(draft);
-            }
-          }}
-        />
-        {busy ? (
-          <button type="button" className="btn stop" onClick={onStop} aria-label="Stop the run">
-            <StopIcon />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn primary send"
-            onClick={() => send(draft)}
-            disabled={!draft.trim()}
-            aria-label="Send"
-          >
-            <SendIcon />
-          </button>
-        )}
-      </div>
-      <p className="composer-hint">
-        Enter sends · Shift + Enter adds a line · every tool step is listed above the reply
-      </p>
     </section>
   );
 }

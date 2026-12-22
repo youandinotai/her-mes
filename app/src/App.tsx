@@ -6,6 +6,9 @@ import { AgeGate } from './components/AgeGate';
 import { AgentChat } from './components/AgentChat';
 import { GameLab } from './components/GameLab';
 import { HerPanel } from './components/HerPanel';
+import { chatHerLook } from './herStyle';
+import type { HerView } from './herWardrobe';
+import { useHerStyle } from './useHerStyle';
 import { NodePanel } from './components/NodePanel';
 import { RigStudio } from './components/RigStudio';
 import { Scene3D } from './components/Scene3D';
@@ -84,6 +87,8 @@ export default function App() {
   const [rigTime, setRigTime] = useState(0);
   const [seekRequest, setSeekRequest] = useState({ time: 0, revision: 0 });
   const abortRef = useRef<AbortController | null>(null);
+  const herStyle = useHerStyle();
+  const [herView, setHerView] = useState<HerView>('look');
 
   const notify = useCallback((message: string) => setNotice(message), []);
 
@@ -356,6 +361,7 @@ export default function App() {
     : providers.find((provider) => me.lane === 'nsfw' ? provider.activeAdult : provider.active) || null;
   const accent = '#FFD21E';
   const activeRigPreset = MOTION_PRESETS.find((preset) => preset.id === rigPlayback.presetId) ?? null;
+  const herLook = chatHerLook(herStyle, me.lane);
 
   return (
     <div className="shell" data-lane={me.lane}>
@@ -467,6 +473,9 @@ export default function App() {
               notify={notify}
               onLane={switchLane}
               onStartStory={(story) => void startStory(story)}
+              onOpenChat={() => setTab('studio')}
+              view={herView}
+              onView={setHerView}
             />
           )}
 
@@ -479,6 +488,11 @@ export default function App() {
                 messages={messages}
                 busy={busy}
                 provider={activeProvider ? { label: activeProvider.label, model: activeProvider.model } : null}
+                her={herLook}
+                onDressHer={() => {
+                  setHerView('wardrobe');
+                  setTab('her');
+                }}
                 onSend={(text) => void handleSend(text)}
                 onStop={() => abortRef.current?.abort()}
                 onSettings={() => setTab('settings')}

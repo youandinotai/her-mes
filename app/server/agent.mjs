@@ -564,7 +564,7 @@ function providerEndpoint(provider) {
   return `${base}/chat/completions`;
 }
 
-async function callProvider(provider, body, timeoutMs = 120000, lane = 'sfw') {
+export async function callProvider(provider, body, timeoutMs = 120000, lane = 'sfw') {
   const endpoint = providerEndpoint(provider);
   if (!endpoint) throw new ProviderError('This provider has no base URL yet.', 409);
   const headers = { 'Content-Type': 'application/json' };

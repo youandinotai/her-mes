@@ -313,3 +313,84 @@ export interface StudioHealth {
   settings: StudioSettings;
   summary: { total: number; clear: number; held: number; quarantined: number };
 }
+
+export type DiaryMode = 'always' | 'meaningful';
+
+export interface DiaryEntry {
+  id: string;
+  worldId: string;
+  worldTitle: string;
+  lane: Lane;
+  createdAt: string;
+  text: string;
+  trigger: 'always' | 'important' | 'third-skip';
+  important: boolean | null;
+  kind: string;
+  mode: DiaryMode;
+  model: string;
+  providerLabel: string;
+}
+
+export interface DiarySkip {
+  worldId: string;
+  worldTitle: string;
+  lane: Lane;
+  skips: number;
+}
+
+export interface DiaryState {
+  mode: DiaryMode;
+  skipLimit: number;
+  skips: DiarySkip[];
+  entries: DiaryEntry[];
+  provider: { id: string; label: string; model: string } | null;
+}
+
+export type FactKind = 'preference' | 'boundary' | 'promise' | 'memory' | 'other';
+
+export interface MemoryFact {
+  id: string;
+  text: string;
+  kind: FactKind;
+  lane: Lane;
+  worldId: string;
+  worldTitle: string;
+  createdAt: string;
+}
+
+export interface StoryMilestone {
+  id: string;
+  kind: 'first-day' | 'first-photo' | 'important' | 'today';
+  date: string;
+  label: string;
+  detail: string;
+  current: boolean;
+}
+
+export interface StoryState {
+  facts: MemoryFact[];
+  milestones: StoryMilestone[];
+  togetherSince: string | null;
+  daysTogether: number;
+  stock: { pexels: boolean; unsplash: boolean };
+}
+
+export interface BackdropPhoto {
+  id: string;
+  provider: 'pexels' | 'unsplash';
+  alt: string;
+  width: number;
+  height: number;
+  thumbUrl: string;
+  imageUrl: string;
+  photographer: string;
+  photographerUrl: string;
+  pageUrl: string;
+  accent: string;
+}
+
+export interface BackdropResult {
+  provider: 'pexels' | 'unsplash';
+  query: string;
+  photos: BackdropPhoto[];
+}

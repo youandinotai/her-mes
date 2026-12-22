@@ -43,6 +43,9 @@ import {
 } from './assets.mjs';
 import { listLocalOllamaModels } from './localModels.mjs';
 import { decide } from './decisionRouter.mjs';
+import { DiaryError, diaryState, reflectOnRun, setDiaryMode } from './diary.mjs';
+import { MemoryError, forgetFact, learnFromRun, storyState } from './memory.mjs';
+import { StockImagesError, searchBackdrops, stockStatus } from './stockImages.mjs';
 import {
   buildBundle,
   buildDesignDoc,
@@ -291,12 +294,13 @@ app.post('/api/logout', (req, res) => {
 
 /* ---------- Her preset images ---------- */
 
-const HER_IMAGE_NAME = /^(look|nsfw|story)-[a-z0-9-]+\.(jpg|jpeg|png|webp)$/;
+const HER_IMAGE_NAME = /^(look|nsfw|story|world|cast|scene|card|wear)-[a-z0-9-]+\.(jpg|jpeg|png|webp|gif)$/;
 
 app.get('/api/her-images/:file', adultOnly, (req, res) => {
   const file = path.basename(req.params.file || '');
   if (!HER_IMAGE_NAME.test(file)) return fail(res, 404, 'Image not found.', 'NOT_FOUND');
-  if (file.startsWith('nsfw-') && laneOf(req) !== 'nsfw') {
+  const adultOnlyArt = file.startsWith('nsfw-') || file === 'scene-her-adult.gif';
+  if (adultOnlyArt && laneOf(req) !== 'nsfw') {
     return fail(res, 403, 'This image is in the adult lane. Switch lane to open it.', 'LANE_LOCKED');
   }
   const root = path.resolve(HER_IMAGE_DIR);
@@ -910,9 +914,78 @@ app.post('/api/chat', adultOnly, async (req, res) => {
       owner: adminOf(req),
     });
     res.json({ ...result, provider: { label: provider.label, model: provider.model } });
+    // Soul Memory diary: reflect with the same model after the run. The entry is
+    // written in the background, so the chat reply never waits for it. After the
+    // reflection, learn lasting facts about the user with the same model.
+    void reflectOnRun({
+      provider,
+      world,
+      lane,
+      messages,
+      reply: result.reply,
+      trace: result.trace,
+    })
+      .then(() => learnFromRun({ provider, world, lane, messages, reply: result.reply }))
+      .catch(() => {});
   } catch (error) {
     if (error instanceof ProviderError) return fail(res, error.status, error.message, 'PROVIDER');
     return fail(res, 500, `Agent run failed: ${error.message}`, 'AGENT');
+  }
+});
+
+/* ---------- agent diary (Soul Memory) ---------- */
+
+app.get('/api/agent/diary', adultOnly, (req, res) => {
+  res.json(diaryState(laneOf(req)));
+});
+
+app.post('/api/agent/diary/mode', adultOnly, ownerOnly, async (req, res) => {
+  try {
+    res.json(await setDiaryMode(req.body?.mode, laneOf(req)));
+  } catch (error) {
+    if (error instanceof DiaryError) return fail(res, error.status, error.message, error.code);
+    fail(res, 400, error.message || 'The diary mode did not save.', 'DIARY');
+  }
+});
+
+/* ---------- soul memory: what she remembers and the Our story page ---------- */
+
+app.get('/api/agent/story', adultOnly, (req, res) => {
+  res.json({ ...storyState(laneOf(req)), stock: stockStatus() });
+});
+
+app.delete('/api/agent/story/facts/:id', adultOnly, ownerOnly, async (req, res) => {
+  try {
+    res.json({ ...(await forgetFact(req.params.id, laneOf(req))), stock: stockStatus() });
+  } catch (error) {
+    if (error instanceof MemoryError) return fail(res, error.status, error.message, error.code);
+    fail(res, 400, error.message || 'The fact was not forgotten.', 'MEMORY');
+  }
+});
+
+/* ---------- stock photo backdrops (safe lane only; hosted stock API) ---------- */
+
+app.get('/api/backdrops', adultOnly, async (req, res) => {
+  // Pexels and Unsplash are hosted services. The adult lane never calls them.
+  if (laneOf(req) !== 'sfw') {
+    return fail(
+      res,
+      403,
+      'Stock photo backdrops are safe-lane only. The adult lane never calls a hosted image service.',
+      'LOCAL_ONLY',
+    );
+  }
+  try {
+    const result = await searchBackdrops(String(req.query.q || ''), {
+      perPage: req.query.perPage,
+      orientation: req.query.orientation === 'portrait' || req.query.orientation === 'squarish'
+        ? req.query.orientation
+        : 'landscape',
+    });
+    res.json(result);
+  } catch (error) {
+    if (error instanceof StockImagesError) return fail(res, error.status, error.message, error.code);
+    fail(res, 502, 'The stock photo service could not be reached.', 'UPSTREAM');
   }
 });
 

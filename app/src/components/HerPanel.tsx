@@ -1,38 +1,14 @@
 import { useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { Lane, Me } from '../types';
+import { herImage, lookGif, storyGif, wardrobeGif } from '../cardArt';
+import { getHerStyle, setHerStyle } from '../herStyle';
+import { CATEGORIES, LOOKS, WARDROBE, lookTone, wornItems } from '../herWardrobe';
+import type { HerView, LookDraft, WardrobeItem } from '../herWardrobe';
+import { useHerStyle } from '../useHerStyle';
+import { CardArt } from './CardArt';
 import { CheckIcon, LockIcon, SparkIcon } from './Icons';
-
-type LookView = 'look' | 'wardrobe' | 'stories';
-
-type LookPreset = {
-  id: string;
-  name: string;
-  tag: string;
-  image: string;
-  lane: Lane;
-};
-
-type LookDraft = {
-  name: string;
-  age: string;
-  body: string;
-  bust: string;
-  hips: string;
-  height: string;
-  description: string;
-  portrait: string;
-};
-
-type WardrobeItem = {
-  id: string;
-  name: string;
-  category: string;
-  lane: Lane;
-  paid: boolean;
-  tone: string;
-  blurb: string;
-};
+import { OurStory } from './OurStory';
 
 type Story = {
   id: string;
@@ -44,6 +20,7 @@ type Story = {
   paid: boolean;
   tone: string;
   image?: string;
+  fresh?: boolean;
 };
 
 type Props = {
@@ -51,217 +28,16 @@ type Props = {
   notify: (message: string) => void;
   onLane: (lane: Lane) => Promise<void>;
   onStartStory: (story: { title: string; logline: string; genre: string; lane: Lane; look?: string }) => void;
+  onOpenChat: () => void;
+  view: HerView;
+  onView: (view: HerView) => void;
 };
-
-const LOOKS: LookPreset[] = [
-  {
-    id: 'solar',
-    name: 'Solar blonde',
-    tag: 'long gold ponytail · black satin',
-    image: 'look-solar.jpg',
-    lane: 'sfw',
-  },
-  {
-    id: 'ink',
-    name: 'Ink bob',
-    tag: 'short black bob · studio light',
-    image: 'look-ink.jpg',
-    lane: 'sfw',
-  },
-  {
-    id: 'cocoa',
-    name: 'Cocoa wave',
-    tag: 'long brunette · pink pencil skirt',
-    image: 'look-cocoa.jpg',
-    lane: 'sfw',
-  },
-  {
-    id: 'copper',
-    name: 'Copper cut',
-    tag: 'redhead · green velvet',
-    image: 'look-copper.jpg',
-    lane: 'sfw',
-  },
-  {
-    id: 'noir',
-    name: 'Noir studio',
-    tag: 'black turtleneck · low key',
-    image: 'look-noir.jpg',
-    lane: 'sfw',
-  },
-  {
-    id: 'gala',
-    name: 'Gala night',
-    tag: 'white top · black skirt · heels',
-    image: 'look-gala.jpg',
-    lane: 'sfw',
-  },
-  {
-    id: 'daylight',
-    name: 'Daylight',
-    tag: 'green cardigan · mirror selfie',
-    image: 'look-day.jpg',
-    lane: 'sfw',
-  },
-  {
-    id: 'ember',
-    name: 'Ember',
-    tag: 'nude back study · 21+',
-    image: 'nsfw-ember.jpg',
-    lane: 'nsfw',
-  },
-  {
-    id: 'dusk',
-    name: 'Dusk',
-    tag: 'window light · 21+',
-    image: 'nsfw-dusk.jpg',
-    lane: 'nsfw',
-  },
-];
 
 const AGES = ['21–25', '26–30', '31–35', '36–45', '45+'];
 const BODIES = ['Slim', 'Athletic', 'Average', 'Curvy', 'Full-figured'];
 const BUSTS = ['Small', 'Medium', 'Large', 'Very large'];
 const HIPS = ['Narrow', 'Round', 'Wide'];
 const HEIGHTS = ['Short', 'Average', 'Tall'];
-
-const CATEGORIES = [
-  'All',
-  'Jewellery',
-  'Lingerie',
-  'Role-play costumes',
-  'Play accessories',
-  'Evening gowns',
-  'Loungewear',
-  'Shoes',
-  'Stockings',
-];
-
-type WardrobeSeed = [name: string, lane: Lane, blurb: string];
-
-const CATEGORY_TONES: Record<string, string[]> = {
-  Jewellery: ['#d9c48d', '#f0cf7a', '#b9b6c6'],
-  Lingerie: ['#8e7b9a', '#7d3347', '#c9a9a0'],
-  'Role-play costumes': ['#c9d7d4', '#8f9b86', '#7d3347'],
-  'Play accessories': ['#7d3347', '#601c2b', '#2a2a33'],
-  'Evening gowns': ['#2a2a33', '#c9a44f', '#523a68'],
-  Loungewear: ['#d4d2c9', '#9f7f72', '#c9a9a0'],
-  Shoes: ['#1e1e24', '#8f3d26', '#c9a44f'],
-  Stockings: ['#2c2c34', '#4a3d42', '#601c2b'],
-};
-
-function wardrobeSet(category: string, seeds: WardrobeSeed[]): WardrobeItem[] {
-  const tones = CATEGORY_TONES[category] ?? ['#8e7b9a'];
-  return seeds.map(([name, lane, blurb], index) => ({
-    id: `${category.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${index + 1}`,
-    name,
-    category,
-    lane,
-    paid: true,
-    tone: tones[index % tones.length],
-    blurb,
-  }));
-}
-
-/** The 80 items from the wardrobe reference sheets. Every one is a paid preset. */
-const WARDROBE: WardrobeItem[] = [
-  ...wardrobeSet('Jewellery', [
-    ['Black velvet choker with a ring', 'nsfw', 'Velvet band, gold ring. 21+.'],
-    ['Long Y necklace', 'sfw', 'A single gold line to the sternum.'],
-    ['Body chain for bust and waist', 'nsfw', 'Fine gold chain over bare skin. 21+.'],
-    ['Cascading back necklace', 'nsfw', 'Layered chain down the back. 21+.'],
-    ['Hip chain', 'nsfw', 'A low gold line across the hips. 21+.'],
-    ['Thigh jewel', 'nsfw', 'A small chain and drop on the thigh. 21+.'],
-    ['Gold cuff bracelet', 'sfw', 'Wide polished cuff.'],
-    ['Ring with a black stone', 'sfw', 'Gold band, black oval stone.'],
-    ['Crystal anklet', 'sfw', 'Small drops on a fine chain.'],
-    ['Long crystal earrings', 'sfw', 'Shoulder-length drops.'],
-  ]),
-  ...wardrobeSet('Lingerie', [
-    ['Black lace set, open cups', 'nsfw', 'Two pieces, floral lace. 21+.'],
-    ['Red tulle bodysuit', 'nsfw', 'Sheer red tulle, high leg. 21+.'],
-    ['Burgundy corset and thong', 'nsfw', 'Boned corset, matching thong. 21+.'],
-    ['Strappy set with rings', 'nsfw', 'Thin straps and gold rings. 21+.'],
-    ['Bodysuit with side cutouts', 'nsfw', 'High-cut blue bodysuit. 21+.'],
-    ['Glossy black set', 'nsfw', 'Patent finish, two pieces. 21+.'],
-    ['Mesh bodysuit, open back', 'nsfw', 'Sheer mesh, open back. 21+.'],
-    ['Short chiffon babydoll', 'nsfw', 'Soft pink chiffon. 21+.'],
-    ['Violet set with garter belt', 'nsfw', 'Lace set and suspenders. 21+.'],
-    ['Lace-up side bodysuit', 'nsfw', 'Deep green, lace-up sides. 21+.'],
-  ]),
-  ...wardrobeSet('Role-play costumes', [
-    ['Nurse costume', 'nsfw', 'White zip-front dress, red trim. 21+.'],
-    ['Police costume', 'nsfw', 'Cropped uniform and badge. 21+.'],
-    ['Flight attendant costume', 'nsfw', 'Red fitted dress and scarf. 21+.'],
-    ['Secretary costume', 'nsfw', 'Sheer white shirt, black skirt. 21+.'],
-    ['French maid costume', 'nsfw', 'Black dress, white apron. 21+.'],
-    ['Military costume', 'nsfw', 'Camo crop top and shorts. 21+.'],
-    ['Casino dealer costume', 'nsfw', 'Black vest and bow tie. 21+.'],
-    ['Cabaret costume', 'nsfw', 'Corset, tailcoat and hat. 21+.'],
-    ['Secret agent costume', 'sfw', 'Full black catsuit, covered.'],
-    ['Cowgirl costume', 'nsfw', 'Check shirt, fringe shorts. 21+.'],
-  ]),
-  ...wardrobeSet('Play accessories', [
-    ['Satin blindfold', 'nsfw', 'Wide black satin. 21+.'],
-    ['Padded red cuffs', 'nsfw', 'Padded cuffs with a chain. 21+.'],
-    ['Thigh cuffs', 'nsfw', 'Black cuffs with buckles. 21+.'],
-    ['Collar with a detachable leash', 'nsfw', 'Leather collar and leash. 21+.'],
-    ['Strap harness', 'nsfw', 'Black body harness. 21+.'],
-    ['Leather paddle', 'nsfw', 'Black leather paddle. 21+.'],
-    ['Short riding crop', 'nsfw', 'Black crop with a loop. 21+.'],
-    ['Feather tickler', 'nsfw', 'Red feather tickler. 21+.'],
-    ['Long satin ribbons', 'nsfw', 'Two long red ribbons. 21+.'],
-    ['Venetian mask', 'nsfw', 'Black lace half-mask. 21+.'],
-  ]),
-  ...wardrobeSet('Evening gowns', [
-    ['Ivory gown, neckline to the waist', 'sfw', 'Soft ivory drape, floor length.'],
-    ['Red gown, deep neckline and high slit', 'nsfw', 'Red satin, high slit. 21+.'],
-    ['Black gown with two slits to the hip', 'nsfw', 'Black crepe, double slit. 21+.'],
-    ['Asymmetric blue cutout dress', 'nsfw', 'Blue cutout column. 21+.'],
-    ['Green gown with an open waist', 'nsfw', 'Emerald silk, open waist. 21+.'],
-    ['Burgundy corset gown with a high slit', 'nsfw', 'Burgundy corset and skirt. 21+.'],
-    ['Sheer black tulle gown', 'nsfw', 'Sheer tulle overlay. 21+.'],
-    ['Silver metallic mesh mini dress', 'nsfw', 'Silver mesh, short. 21+.'],
-    ['Ruby mermaid gown with cutouts and slit', 'nsfw', 'Ruby mermaid silhouette. 21+.'],
-    ['Violet gown with a very low back', 'nsfw', 'Violet drape, low back. 21+.'],
-  ]),
-  ...wardrobeSet('Loungewear', [
-    ['Loose tank and coral shorts', 'sfw', 'Soft tank and coral shorts.'],
-    ['Very short white shirt', 'nsfw', 'Oversized white shirt. 21+.'],
-    ['Satin crop top and shorts', 'nsfw', 'Pink satin two-piece. 21+.'],
-    ['Satin mini slip dress', 'nsfw', 'Teal satin slip. 21+.'],
-    ['Short chiffon robe', 'nsfw', 'Black chiffon, short. 21+.'],
-    ['Ribbed top and shorts', 'sfw', 'Orange ribbed set.'],
-    ['Red satin kimono', 'nsfw', 'Red satin, short. 21+.'],
-    ['Off-shoulder sweater and micro shorts', 'nsfw', 'Cream sweater, short shorts. 21+.'],
-    ['Open-back tank and lace shorts', 'nsfw', 'Lilac tank, lace shorts. 21+.'],
-    ['Tulle set with thin straps', 'nsfw', 'Purple tulle set. 21+.'],
-  ]),
-  ...wardrobeSet('Shoes', [
-    ['Black stiletto pumps', 'sfw', 'Classic pointed pump.'],
-    ['Strappy red sandals', 'sfw', 'Red straps, high heel.'],
-    ['Gold lace-up sandals', 'sfw', 'Gold straps, lace-up.'],
-    ['Black heels with crossed straps', 'sfw', 'Black straps, open toe.'],
-    ['Black over-the-knee boots', 'sfw', 'Black suede, over the knee.'],
-    ['Glossy red boots', 'sfw', 'Red patent, knee high.'],
-    ['Lace-up open-toe ankle boots', 'sfw', 'Black lace-up boot.'],
-    ['Red satin heeled mules', 'sfw', 'Red satin mule.'],
-    ['Black platform sandals', 'sfw', 'Black platform, high heel.'],
-    ['Fluffy heeled slippers', 'sfw', 'Pink fluffy heel.'],
-  ]),
-  ...wardrobeSet('Stockings', [
-    ['Black stockings with a lace band', 'nsfw', 'Black with a lace top. 21+.'],
-    ['Red hold-up stockings', 'nsfw', 'Red hold-ups. 21+.'],
-    ['White stockings with bows', 'nsfw', 'White with small bows. 21+.'],
-    ['Back-seam stockings', 'nsfw', 'Nude with a black seam. 21+.'],
-    ['Fine fishnet stockings', 'nsfw', 'Fine black fishnet. 21+.'],
-    ['Wide fishnet stockings', 'nsfw', 'Wide black fishnet. 21+.'],
-    ['Floral lace stockings', 'nsfw', 'Red floral lace. 21+.'],
-    ['Glossy black stockings', 'nsfw', 'Glossy black. 21+.'],
-    ['Tights with hip cutouts', 'nsfw', 'Black tights, cutouts. 21+.'],
-    ['Satin and lace garter belt', 'nsfw', 'Black satin and lace. 21+.'],
-  ]),
-];
 
 const STORIES: Story[] = [
   {
@@ -285,6 +61,7 @@ const STORIES: Story[] = [
     paid: false,
     tone: '#3f6b70',
     image: 'story-004.jpg',
+    fresh: true,
   },
   {
     id: 'paper-moon',
@@ -305,6 +82,7 @@ const STORIES: Story[] = [
     blurb: 'The bar is closed. The elevator is not. Every guest is 21+.',
     paid: true,
     tone: '#6a2a3d',
+    fresh: true,
   },
   {
     id: 'guest-list',
@@ -327,77 +105,6 @@ const STORIES: Story[] = [
     tone: '#343a54',
   },
 ];
-
-const DEFAULT_LOOK: LookDraft = {
-  name: 'Aaleya',
-  age: '26–30',
-  body: 'Curvy',
-  bust: 'Medium',
-  hips: 'Round',
-  height: 'Average',
-  description: 'Green eyes, sharp bob, warm voice. Dresses like she owns the room and is not in a hurry.',
-  portrait: 'solar',
-};
-
-function loadLook(): LookDraft {
-  try {
-    const raw = localStorage.getItem('hm_her_look');
-    if (!raw) return DEFAULT_LOOK;
-    const parsed = JSON.parse(raw) as Partial<LookDraft>;
-    const portrait = LOOKS.some((look) => look.id === parsed.portrait) ? parsed.portrait! : DEFAULT_LOOK.portrait;
-    return { ...DEFAULT_LOOK, ...parsed, portrait };
-  } catch {
-    return DEFAULT_LOOK;
-  }
-}
-
-function LookPhoto({ look, variant = 'full' }: { look: LookPreset; variant?: 'full' | 'thumb' }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <div className={`look-fallback ${variant}`} role="img" aria-label={`${look.name} portrait is not installed`}>
-        <span className="look-fallback-mark" aria-hidden="true">{look.name.slice(0, 1)}</span>
-        <span>Portrait not installed</span>
-        <small>Local image unavailable</small>
-      </div>
-    );
-  }
-  return (
-    <img
-      className={`look-photo ${variant}`}
-      src={`/api/her-images/${look.image}`}
-      alt={`${look.name} preset portrait`}
-      loading="lazy"
-      onError={() => setFailed(true)}
-    />
-  );
-}
-
-function StoryArtwork({ story, locked = false }: { story: Story; locked?: boolean }) {
-  const [failed, setFailed] = useState(false);
-  const showImage = Boolean(story.image) && !failed;
-  return (
-    <div className={`story-art ${showImage ? 'has-image' : ''}`} style={{ '--tone': story.tone } as CSSProperties}>
-      {showImage ? (
-        <img
-          className="story-art-img"
-          src={`/api/her-images/${story.image}`}
-          alt=""
-          loading="lazy"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <>
-          <span className="story-art-line" />
-          {story.image && <span className="story-art-missing">Artwork not installed</span>}
-        </>
-      )}
-      <span className="story-art-title">{story.title}</span>
-      <span className={`wardrobe-lane ${story.lane}`}>{story.lane === 'nsfw' ? '21+ NSFW' : 'SFW'}</span>
-      {locked && <span className="wardrobe-lock"><LockIcon size={13} /></span>}
-    </div>
-  );
-}
 
 function GarmentIcon({ category, tone }: { category: string; tone: string }) {
   const common = { fill: 'none', stroke: tone, strokeWidth: 2.4, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
@@ -467,12 +174,27 @@ function GarmentIcon({ category, tone }: { category: string; tone: string }) {
   }
 }
 
-export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
-  const [view, setView] = useState<LookView>('look');
-  const [look, setLook] = useState<LookDraft>(loadLook);
+function draftLook(style: LookDraft): LookDraft {
+  return {
+    name: style.name,
+    age: style.age,
+    body: style.body,
+    bust: style.bust,
+    hips: style.hips,
+    height: style.height,
+    description: style.description,
+    portrait: style.portrait,
+  };
+}
+
+export function HerPanel({ me, notify, onLane, onStartStory, onOpenChat, view, onView }: Props) {
+  const style = useHerStyle();
+  const wearing = style.wearing;
+  // Look fields stay a draft until the gated "Save this look" button; try-on changes persist at once.
+  const [look, setLook] = useState<LookDraft>(() => draftLook(getHerStyle()));
   const [category, setCategory] = useState('All');
   const [laneFilter, setLaneFilter] = useState<'all' | Lane>('all');
-  const [wearing, setWearing] = useState<string[]>([]);
+  const [storyFilter, setStoryFilter] = useState<'all' | Lane>('all');
 
   const paidAccess = me.admin;
   const showAdult = me.lane === 'nsfw';
@@ -494,7 +216,14 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
     });
   }, [category, laneFilter, laneWardrobe]);
 
-  const wearingItems = WARDROBE.filter((item) => wearing.includes(item.id));
+  const visibleStories = useMemo(
+    () => STORIES.filter((story) => storyFilter === 'all' || story.lane === storyFilter),
+    [storyFilter],
+  );
+
+  // Only items of the active lane count as worn here: a safe session never shows a 21+ pick.
+  const wearingItems = useMemo(() => wornItems(wearing, me.lane), [wearing, me.lane]);
+  const hiddenWorn = wearing.length - wearingItems.length;
   const total = wearingItems.reduce((sum, item) => sum + (item.paid && !paidAccess ? 10 : 0), 0);
 
   const updateLook = (patch: Partial<LookDraft>) => setLook((prev) => ({ ...prev, ...patch }));
@@ -504,12 +233,9 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
       notify('Her Look is a paid preview. Admin access unlocks save.');
       return;
     }
-    try {
-      localStorage.setItem('hm_her_look', JSON.stringify({ ...look, portrait: selectedPreset.id }));
-      notify(`${look.name || 'Her look'} saved with the ${selectedPreset.name} portrait.`);
-    } catch {
-      notify('The look could not be saved in this browser.');
-    }
+    const saved = setHerStyle({ ...look, portrait: selectedPreset.id });
+    setLook(draftLook(saved));
+    notify(`${saved.name || 'Her look'} saved with the ${selectedPreset.name} portrait. The chat shows her now.`);
   };
 
   const tryOn = (item: WardrobeItem) => {
@@ -521,11 +247,15 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
       notify('Switch to the 21+ lane to use this item.');
       return;
     }
-    setWearing((prev) => (prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id]));
+    const next = wearing.includes(item.id) ? wearing.filter((id) => id !== item.id) : [...wearing, item.id];
+    const updated = setHerStyle({ wearing: next });
+    if (updated.wearing.includes(item.id)) {
+      notify(`${item.name} is on. The chat GIF shows her in it.`);
+    }
   };
 
   return (
-    <div className="page-scroll her-page">
+    <div className={`page-scroll her-page view-${view}`}>
       <section className="panel her-head">
         <div>
           <p className="eyebrow">
@@ -557,28 +287,42 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
       </section>
 
       <div className="her-tabs" role="tablist" aria-label="Her sections">
-        <button type="button" role="tab" aria-selected={view === 'look'} className={view === 'look' ? 'on' : ''} onClick={() => setView('look')}>
+        <button type="button" role="tab" aria-selected={view === 'look'} className={view === 'look' ? 'on' : ''} onClick={() => onView('look')}>
           Her Look
         </button>
-        <button type="button" role="tab" aria-selected={view === 'wardrobe'} className={view === 'wardrobe' ? 'on' : ''} onClick={() => setView('wardrobe')}>
+        <button type="button" role="tab" aria-selected={view === 'wardrobe'} className={view === 'wardrobe' ? 'on' : ''} onClick={() => onView('wardrobe')}>
           Wardrobe <span>{WARDROBE.length}</span>
         </button>
-        <button type="button" role="tab" aria-selected={view === 'stories'} className={view === 'stories' ? 'on' : ''} onClick={() => setView('stories')}>
+        <button type="button" role="tab" aria-selected={view === 'stories'} className={view === 'stories' ? 'on' : ''} onClick={() => onView('stories')}>
           All stories <span>{STORIES.length}</span>
         </button>
+        <button type="button" role="tab" aria-selected={view === 'story'} className={view === 'story' ? 'on' : ''} onClick={() => onView('story')}>
+          Our story
+        </button>
       </div>
+
+      {view === 'story' && <OurStory me={me} notify={notify} />}
 
       {view === 'look' && (
         <div className="look-grid">
           <aside className="panel look-preview">
             <div className="look-preview-art">
-              <LookPhoto look={selectedPreset} />
+              <CardArt
+                src={lookGif(selectedPreset.id)}
+                fallbackSrc={herImage(selectedPreset.image)}
+                alt={`${selectedPreset.name} preset portrait`}
+                tone={lookTone(selectedPreset.id)}
+                label={selectedPreset.name}
+              />
               <span className={`look-hot ${selectedPreset.lane}`}>
                 {selectedPreset.lane === 'nsfw' ? '21+ · NSFW' : 'SFW · PRESET'}
               </span>
             </div>
             <h2>{look.name || 'Unnamed'}</h2>
-            <p className="look-tagline">{selectedPreset.tag}. This is the woman the chat will use.</p>
+            <p className="look-tagline">
+              {selectedPreset.tag}. This is the woman the chat will use. Try on an outfit and her chat GIF
+              shows her in it.
+            </p>
             <div className="look-facts">
               <span>{look.age}</span>
               <span>{look.body}</span>
@@ -598,6 +342,9 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
                 </div>
               )}
             </div>
+            <button className="btn ghost small wide" type="button" onClick={onOpenChat}>
+              See her in the chat
+            </button>
             <button className="btn primary wide" type="button" onClick={saveLook}>
               {paidAccess ? 'Save this look' : <><LockIcon size={14} /> Save · Studio Plus</>}
             </button>
@@ -716,7 +463,12 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
                       onClick={() => updateLook({ portrait: preset.id })}
                       aria-pressed={selectedPreset.id === preset.id}
                     >
-                      <LookPhoto look={preset} variant="thumb" />
+                      <CardArt
+                        src={lookGif(preset.id)}
+                        fallbackSrc={herImage(preset.image)}
+                        tone={lookTone(preset.id)}
+                        label={preset.name}
+                      />
                       <span>{preset.name}</span>
                       {preset.lane === 'nsfw' && <em className="look-option-lane">21+</em>}
                       {selectedPreset.id === preset.id && <CheckIcon size={13} />}
@@ -790,8 +542,14 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
               return (
                 <article className={`wardrobe-card ${isWorn ? 'on' : ''} ${isLocked ? 'locked' : ''}`} key={item.id}>
                   <div className="wardrobe-swatch" style={{ '--tone': item.tone } as CSSProperties}>
+                    <CardArt
+                      className="wardrobe-art"
+                      src={wardrobeGif(item.category)}
+                      tone={item.tone}
+                      label={item.name}
+                    />
                     <span className="wardrobe-garment">
-                      <svg viewBox="0 0 50 50" width="66" height="66" aria-hidden="true">
+                      <svg viewBox="0 0 50 50" width="58" height="58" aria-hidden="true">
                         <GarmentIcon category={item.category} tone={item.tone} />
                       </svg>
                     </span>
@@ -822,13 +580,20 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
             <div>
               <p className="eyebrow">On her now</p>
               <p className="wardrobe-tray-copy">
-                {wearingItems.length === 0 ? 'No items yet.' : `${wearingItems.length} item${wearingItems.length === 1 ? '' : 's'} · ${wearingItems.map((item) => item.name).join(' · ')}`}
+                {wearingItems.length === 0
+                  ? hiddenWorn > 0
+                    ? `${hiddenWorn} 21+ item${hiddenWorn === 1 ? '' : 's'} hidden in the safe lane. Pick a safe item to change the chat GIF.`
+                    : 'No items yet. Pick an outfit and the chat GIF changes to show her in it.'
+                  : `${wearingItems.length} item${wearingItems.length === 1 ? '' : 's'} · ${wearingItems.map((item) => item.name).join(' · ')}${hiddenWorn > 0 ? ` · ${hiddenWorn} 21+ hidden` : ''}`}
               </p>
             </div>
             <div className="wardrobe-tray-actions">
               <span className="chip">{paidAccess ? 'Admin · free' : total === 0 ? 'Free' : `Give · ${total}`}</span>
-              <button className="btn ghost small" type="button" onClick={() => setWearing([])} disabled={wearing.length === 0}>
+              <button className="btn ghost small" type="button" onClick={() => setHerStyle({ wearing: [] })} disabled={wearing.length === 0}>
                 Clear
+              </button>
+              <button className="btn ghost small" type="button" onClick={onOpenChat}>
+                See her in chat
               </button>
             </div>
           </div>
@@ -849,25 +614,56 @@ export function HerPanel({ me, notify, onLane, onStartStory }: Props) {
             <span className="chip on">{STORIES.filter((story) => story.lane === 'sfw').length} SFW · {STORIES.filter((story) => story.lane === 'nsfw').length} adult</span>
           </section>
 
+          <div className="story-filters" role="group" aria-label="Story filter">
+            {([
+              ['all', `All ${STORIES.length}`],
+              ['sfw', `SFW ${STORIES.filter((story) => story.lane === 'sfw').length}`],
+              ['nsfw', `21+ ${STORIES.filter((story) => story.lane === 'nsfw').length}`],
+            ] as Array<['all' | Lane, string]>).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={`chip ${storyFilter === value ? 'on' : ''}`}
+                onClick={() => setStoryFilter(value)}
+                aria-pressed={storyFilter === value}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           <div className="story-grid">
-            {STORIES.map((story) => {
+            {visibleStories.map((story) => {
               const laneOpen = story.lane === 'sfw' || me.lane === 'nsfw';
               const isLocked = story.paid && !paidAccess;
               const canStart = laneOpen && !isLocked;
               return (
-                <article className={`story-card ${story.lane}`} key={story.id}>
-                  <StoryArtwork story={story} locked={isLocked} />
-                  <div className="story-body">
-                    <p className="wardrobe-cat-label">{story.genre}</p>
+                <article className={`story-card ${story.lane} ${isLocked ? 'locked' : ''}`} key={story.id}>
+                  <CardArt
+                    className="story-art"
+                    src={storyGif(story.id)}
+                    fallbackSrc={story.image ? `/api/her-images/${story.image}` : null}
+                    tone={story.tone}
+                    label={story.title}
+                  />
+                  <span className={`wardrobe-lane ${story.lane}`}>{story.lane === 'nsfw' ? '21+ NSFW' : 'SFW'}</span>
+                  {story.fresh && <span className="card-new">NEW</span>}
+                  {isLocked && (
+                    <span className="wardrobe-lock">
+                      <LockIcon size={13} />
+                    </span>
+                  )}
+                  <div className="story-overlay">
+                    <p className="story-genre">{story.genre}</p>
                     <h3>{story.title}</h3>
-                    <p>{story.blurb}</p>
+                    <p className="story-blurb">{story.blurb}</p>
                     <div className="story-meta">
                       <span className={`story-heat ${story.heat}`}>{story.heat}</span>
                       <span>{story.paid ? (paidAccess ? 'Admin · free' : 'Give · 20') : 'Free'}</span>
                     </div>
                     <button
                       type="button"
-                      className={`btn ${canStart ? 'primary' : 'ghost'} small wide`}
+                      className={`btn ${canStart ? 'primary' : 'ghost'} small wide story-start`}
                       disabled={isLocked}
                       onClick={() => {
                         if (!laneOpen) {

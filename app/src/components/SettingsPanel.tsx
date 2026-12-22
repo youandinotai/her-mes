@@ -3,6 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import { api, ApiError } from '../api';
 import type { AuditVerifyResult, Lane, Me, Provider } from '../types';
 import {
+  BrainIcon,
   CheckIcon,
   LockIcon,
   PlusIcon,
@@ -13,10 +14,11 @@ import {
   TrashIcon,
   XIcon,
 } from './Icons';
+import { MemorySettings } from './MemorySettings';
 import { SafetySettings } from './SafetySettings';
 import { providerRouteLabel } from '../worldCreation';
 
-export type SettingsView = 'providers' | 'llm' | 'tools' | 'gate';
+export type SettingsView = 'providers' | 'llm' | 'tools' | 'memory' | 'gate';
 
 type Props = {
   me: Me;
@@ -44,6 +46,7 @@ const SECTIONS: Array<{ id: SettingsView; title: string; sub: string; icon: Reac
   { id: 'providers', title: 'API & Providers', sub: 'Model endpoints and keys', icon: <ServerIcon size={20} /> },
   { id: 'llm', title: 'LLM Settings', sub: 'Vision judge and image endpoint', icon: <SlidersIcon size={20} /> },
   { id: 'tools', title: 'Tool Calling & MCP', sub: 'Agent tools and enforced rules', icon: <SparkIcon size={20} /> },
+  { id: 'memory', title: 'Soul Memory', sub: 'Diary mode and main-agent diary', icon: <BrainIcon size={20} /> },
   { id: 'gate', title: 'Lane & 21+ Gate', sub: 'Lane switch, age check, audit', icon: <LockIcon size={20} /> },
 ];
 
@@ -555,8 +558,8 @@ export function SettingsPanel({ me, providers, view, onView, onRefresh, onLane, 
           <p className="eyebrow">Settings</p>
           <h1>Application Settings</h1>
           <p className="world-logline">
-            A place where the app adapts to you. Configure providers, the local vision judge, agent tools
-            and the 21+ lane gate. Keys stay on this server and never reach the browser.
+            A place where the app adapts to you. Configure providers, the local vision judge, agent tools,
+            the soul memory diary and the 21+ lane gate. Keys stay on this server and never reach the browser.
           </p>
         </div>
         {view === 'providers' && (
@@ -620,6 +623,12 @@ export function SettingsPanel({ me, providers, view, onView, onRefresh, onLane, 
           {view === 'tools' && (
             <div className="settings-grid">
               {toolsCard}
+              <div className="settings-side">{hardRulesCard}</div>
+            </div>
+          )}
+          {view === 'memory' && (
+            <div className="settings-grid">
+              <MemorySettings notify={notify} />
               <div className="settings-side">{hardRulesCard}</div>
             </div>
           )}

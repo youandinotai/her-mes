@@ -1,10 +1,14 @@
 import type {
   AuditVerifyResult,
+  BackdropResult,
   Bundle,
   ChatResult,
   ConvertResult,
   Character,
+  DiaryMode,
+  DiaryState,
   Lane,
+  StoryState,
   LocalModelsResult,
   LoreEntry,
   Me,
@@ -136,6 +140,13 @@ export const api = {
   setLocalVisionJudge: (model: string) =>
     request<{ ok: boolean; settings: StudioSettings }>('/api/studio/local-judge', post({ model })),
   verifyAudit: () => request<AuditVerifyResult>('/api/audit/verify'),
+  diary: () => request<DiaryState>('/api/agent/diary'),
+  setDiaryMode: (mode: DiaryMode) => request<DiaryState>('/api/agent/diary/mode', post({ mode })),
+  story: () => request<StoryState>('/api/agent/story'),
+  forgetFact: (id: string) =>
+    request<StoryState>(`/api/agent/story/facts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  backdrops: (query: string, orientation = 'landscape') =>
+    request<BackdropResult>(`/api/backdrops?q=${encodeURIComponent(query)}&orientation=${encodeURIComponent(orientation)}`),
   generateImage: (worldId: string, prompt: string, aspectRatio: string) =>
     request<{ asset: StudioAsset }>('/api/images/generate', post({ worldId, prompt, aspectRatio })),
   assets: () =>

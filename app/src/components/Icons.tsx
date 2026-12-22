@@ -151,6 +151,16 @@ export function SparkIcon({ size = 16, className }: IconProps) {
   );
 }
 
+export function BrainIcon({ size = 24, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M9.5 4.5A3 3 0 0 0 6.7 8.4 3 3 0 0 0 5 11.2a3 3 0 0 0 1.5 2.6 3 3 0 0 0 2.6 4.2c.8 0 1.4-.3 1.9-.8V5.5a1.9 1.9 0 0 0-1.5-1Z" />
+      <path d="M14.5 4.5a3 3 0 0 1 2.8 3.9 3 3 0 0 1 1.7 2.8 3 3 0 0 1-1.5 2.6 3 3 0 0 1-2.6 4.2c-.8 0-1.4-.3-1.9-.8V5.5a1.9 1.9 0 0 1 1.5-1Z" />
+      <path d="M9.5 4.5c.9 0 1.6.4 2 .9.5-.5 1.2-.9 2-.9M8 10h2M14 10h2M9.5 15H11M13 15h1.5" />
+    </svg>
+  );
+}
+
 export function RefreshIcon({ size = 16, className }: IconProps) {
   return (
     <svg {...base(size)} className={className}>

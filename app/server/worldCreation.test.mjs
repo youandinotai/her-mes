@@ -80,6 +80,15 @@ async function freePort() {
   return port;
 }
 
+/** Each successful chat also runs the diary and memory calls on the same provider (chained). */
+async function waitForChatBackground(provider, before) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    if (provider.calls.length >= before + 3) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`the chat background calls did not reach ${before + 3} calls (saw ${provider.calls.length})`);
+}
+
 before(async () => {
   localA = await startFakeProvider({ reply: 'LOCAL-A' });
   localB = await startFakeProvider({ reply: 'LOCAL-B' });
@@ -196,6 +205,7 @@ test('guided creation persists chips and an exact per-world local provider/model
   assert.deepEqual(created.body.world.vibes, ['Atmospheric', 'High tension']);
 
   const localACalls = localA.calls.length;
+  const localBCalls = localB.calls.length;
   const chat = await call('/api/chat', 'POST', {
     worldId: created.body.world.id,
     messages: [{ role: 'user', content: 'Describe the mirrored council chamber.' }],
@@ -203,6 +213,7 @@ test('guided creation persists chips and an exact per-world local provider/model
   assert.equal(chat.status, 200, JSON.stringify(chat.body));
   assert.equal(chat.body.reply, 'LOCAL-B');
   assert.equal(chat.body.provider.model, 'world-local-b');
+  await waitForChatBackground(localB, localBCalls);
   assert.equal(localA.calls.length, localACalls);
   assert.equal(localB.calls.at(-1).model, 'world-local-b');
   assert.equal(getDb().providers.find((provider) => provider.id === 'local-b').model, 'configured-local-b');
@@ -221,12 +232,14 @@ test('SFW worlds can explicitly select a hosted provider without substituting th
   }, sfwCookie);
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const localCalls = localA.calls.length;
+  const hostedCalls = hosted.calls.length;
   const chat = await call('/api/chat', 'POST', {
     worldId: created.body.world.id,
     messages: [{ role: 'user', content: 'Show me the star charts.' }],
   }, sfwCookie);
   assert.equal(chat.status, 200, JSON.stringify(chat.body));
   assert.equal(chat.body.reply, 'HOSTED');
+  await waitForChatBackground(hosted, hostedCalls);
   assert.equal(hosted.calls.at(-1).model, 'world-hosted-clean');
   assert.equal(localA.calls.length, localCalls);
 });
@@ -333,11 +346,13 @@ test('legacy worlds without provider selection retain active-provider behavior',
   assert.equal(created.status, 201, JSON.stringify(created.body));
   assert.equal(created.body.world.providerId, null);
   assert.equal(created.body.world.model, '');
+  const localACalls = localA.calls.length;
   const chat = await call('/api/chat', 'POST', {
     worldId: created.body.world.id,
     messages: [{ role: 'user', content: 'Continue the legacy scene.' }],
   }, nsfwCookie);
   assert.equal(chat.status, 200, JSON.stringify(chat.body));
   assert.equal(chat.body.reply, 'LOCAL-A');
+  await waitForChatBackground(localA, localACalls);
   assert.equal(localA.calls.at(-1).model, 'active-local-a');
 });

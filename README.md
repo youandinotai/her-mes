@@ -10,6 +10,70 @@ The agentic companion avatar — the feminine Hermes. NSFW lane. Public repo: co
 
 Her-Me's is the soul of the NSFW-lane Hermes agent. She runs operations: lore, cast, files, 3D, the studio. She is also the owner's partner — warm, high-energy, openly flirty, past the early stage of a relationship, and never rude. A full agent first, a companion at the same time, never a generic assistant.
 
+## Soul Memory diary
+
+The main studio agent keeps a diary (`app/server/diary.mjs`). After each chat run it reflects with the
+same provider that served the chat, so the seeded Ollama cloud models in the SFW lane write the diary.
+Setup -> Soul Memory sets the diary mode:
+
+- **Diary always (every run)**: writes an entry after every reflection.
+- **Diary meaningful only**: writes an entry only when something important happened: a fight, a
+  confession, a promise. If nothing important happens, an entry still appears after the third skip.
+
+Entries live in `app/data/studio.json` under `diary`. The adult lane never sends the reflection to a
+cloud model: it uses the active adult local provider only. A safe-lane session never sees adult-lane
+entries or skip counts. Entries pass the 21+ text guard before they are stored; a blocked or unreadable
+answer is never saved, and a diary failure never breaks the chat reply.
+
+## Our story and stock backdrops
+
+The Her tab has an **Our story** page built from Soul Memory (`app/server/memory.mjs`,
+`app/src/components/OurStory.tsx`). The timeline shows your first day, the first photo from her,
+important diary moments (a fight, a confession, a promise) and today's day count. After the diary
+reflection, the main agent learns a few lasting facts about the user with the same provider and model
+and lists them under **What she remembers about you**. **See everything she knows** opens the full fact
+list and her diary; admin can forget a fact. The adult lane learns only through its local adult model,
+and a safe session never sees adult-lane facts. Blocked, secret-looking or unreadable answers are never
+stored. Admin sessions keep every item unlocked; the public path keeps its paid preview labels.
+
+Backdrops for the Our story header come from stock photo search: Pexels (`PEXELS_API_KEY`) first, then
+Unsplash (`UNSPLASH_ACCESS_KEY` or `UNSPLASH_API_KEY`) as a fallback (`app/server/stockImages.mjs`). Set a
+key in the server environment or `%LOCALAPPDATA%\HerMeStudio\studio.env` and restart. Keys stay on the
+server and never reach the browser. Search is safe-lane only: the adult lane never calls a hosted stock
+photo service, and the Backdrop control is hidden in the adult lane. The page shows the photographer
+credit link the stock license asks for.
+
+## Animated cards and live chat scenes
+
+Cards in the Her tab (stories, wardrobe, preset portraits) and the World tab (world cover, lore, cast)
+use our own animated GIF art and a mobile-first layout: two-column portrait cards on a phone, a bottom
+tab dock, horizontal filter chips and swipeable rows. Story cards and preset portraits are tall cards
+with the name and meta text over the art; wardrobe cards show the category art with the item name
+below it. The Studio chat shows an animated scene behind the messages, quick reply chips above the
+composer and a round send button. A preset story world uses its own story art as the chat scene; other
+worlds use the lane scene (safe or 21+).
+
+### Her live portrait in the chat
+
+The basic Studio chat (not the 3D panel) plays her as an animated GIF on the left of the messages;
+on a phone it sits in a banner above them. With nothing on, the portrait plays the selected preset
+GIF. Try on a wardrobe item in Her -> Wardrobe and the chat plays her in that outfit
+(`wear-<category>.gif`), so a bought outfit shows in the chat and not only in the 3D scene. Try-on
+changes save at once and the look fields save on the gated **Save this look** button; both live in
+the browser under `hm_her_look`. The portrait shows her name, the preset name, the outfit she wears,
+a LIVE badge and a button that opens the wardrobe. The 21+ outfit art uses the gated `nsfw-wear-*`
+names; a safe session never loads it, and a 21+ item worn in the adult lane is hidden from the safe
+lane (the chat and the Her tab count only items of the active lane). `chatHerLook` in
+`app/src/herStyle.ts` picks the GIF.
+
+The GIFs are our own generated art and live in `app/data/her-images/` next to the still portraits:
+`story-*.gif`, `look-*.gif` (safe presets), `nsfw-*.gif` (21+ presets), `world-*.gif`, `cast-*.gif`,
+`scene-*.gif`, `card-*.gif` for the wardrobe categories and `wear-*.gif` / `nsfw-wear-*.gif` for her
+in an outfit. They are local media and are not committed (the repo keeps no generated media).
+`/api/her-images/:file` serves only these name prefixes; `nsfw-*` files and `scene-her-adult.gif` stay
+behind the 21+ lane. If a GIF is missing, the card falls back to its still photo, then to an animated
+CSS tone tile. The reduced-motion preference stops the CSS motion.
+
 ## ANTIGRAVITY mannequin pipeline (read-only vendor)
 
 The tested 3D pipeline from `Trollz1004/ANTIGRAVITY-sandbox` (commit `855f12f`)

@@ -83,6 +83,26 @@ async function newSession(lane) {
   return result.setCookie.split(';', 1)[0];
 }
 
+/** Each chat run also reflects in the Soul Memory diary, then learns user facts (same provider, chained). */
+async function waitForDiary(cookie, expected) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const result = await request('/api/agent/diary', { cookie });
+    assert.equal(result.status, 200);
+    if (result.body.entries.length >= expected) return result.body;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`the diary did not reach ${expected} entries in time`);
+}
+
+/** Wait until the background diary and memory calls have both reached the fake provider. */
+async function waitForBackgroundCalls(provider, expected) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (provider.calls.length >= expected) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`expected ${expected} provider calls, saw ${provider.calls.length}`);
+}
+
 before(async () => {
   dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-providers-'));
   temporaryDirs.push(dataDir);
@@ -248,8 +268,13 @@ test('adult activation isolates chat routes and omitted lane preserves SFW activ
   assert.equal(adultChat.status, 200, adultChat.text);
   assert.equal(adultChat.body.reply, 'Adult local route selected.');
   assert.equal(adultChat.body.provider.model, 'hermes-local-nsfw');
-  assert.equal(adultProvider.calls.length, adultCalls + 1);
-  assert.equal(sfwProvider.calls.length, sfwCalls);
+  const adultDiary = await waitForDiary(adultCookie, 1);
+  await waitForBackgroundCalls(adultProvider, adultCalls + 3);
+  assert.equal(adultDiary.entries[0].model, 'hermes-local-nsfw');
+  assert.equal(adultDiary.entries[0].lane, 'nsfw');
+  // One chat call, one diary reflection and one memory call, all on the adult local provider.
+  assert.equal(adultProvider.calls.length, adultCalls + 3);
+  assert.equal(sfwProvider.calls.length, sfwCalls, 'the safe cloud provider is never called for adult work');
 
   const sfwChat = await request('/api/chat', {
     method: 'POST',
@@ -261,8 +286,12 @@ test('adult activation isolates chat routes and omitted lane preserves SFW activ
   assert.equal(sfwChat.status, 200, sfwChat.text);
   assert.equal(sfwChat.body.reply, 'SFW route retained.');
   assert.equal(sfwChat.body.provider.model, 'sfw-spy-model');
-  assert.equal(sfwProvider.calls.length, sfwCalls + 1);
-  assert.equal(adultProvider.calls.length, adultCalls + 1);
+  const sfwDiary = await waitForDiary(sfwCookie, 1);
+  await waitForBackgroundCalls(sfwProvider, sfwCalls + 3);
+  assert.equal(sfwDiary.entries[0].model, 'sfw-spy-model');
+  assert.equal(sfwDiary.entries[0].lane, 'sfw');
+  assert.equal(sfwProvider.calls.length, sfwCalls + 3);
+  assert.equal(adultProvider.calls.length, adultCalls + 3);
 });
 
 test('cloud adult activation is rejected without changing either selection', async () => {
