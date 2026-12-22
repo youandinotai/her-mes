@@ -584,23 +584,22 @@ function imageSettings() {
 const ADULT_EXPLICIT_TERMS = /\b(nude|nudity|naked|topless|explicit|erotic|porn|pornographic|sex|intercourse|genitalia|boudoir|lingerie)\b/i;
 
 export async function generateImage({ prompt, lane, aspectRatio }) {
-  if (lane === 'nsfw') {
-    throw new AssetError(
-      'Adult image generation is local only. Use the local Uncensored Local Studio, not the cloud image endpoint.',
-      403,
-      'LOCAL_ONLY',
-    );
-  }
   const blocked = guardImagePrompt(prompt);
   if (blocked) throw new AssetError(blocked, 422, 'CONTENT_GUARD');
-  if (ADULT_EXPLICIT_TERMS.test(String(prompt || ''))) {
+  const settings = imageSettings();
+  // Only a loopback image provider that is explicitly local with the adult
+  // lane enabled may take an adult prompt. Every other path (cloud in any
+  // lane, or a local provider without the adult lane) is SFW-only.
+  const localAdultImage = lane === 'nsfw'
+    && providerSupportsLane(settings, 'nsfw')
+    && isLoopbackUrl(settings.baseUrl);
+  if (ADULT_EXPLICIT_TERMS.test(String(prompt || '')) && !localAdultImage) {
     throw new AssetError(
       'Adult media is local only. Use the local Uncensored Local Studio for adult prompts, not the cloud image endpoint.',
       403,
       'LOCAL_ONLY',
     );
   }
-  const settings = imageSettings();
   if (lane === 'nsfw' && !providerSupportsLane(settings, 'nsfw')) {
     throw new AssetError(
       'Adult image generation requires an explicitly local image provider with NSFW enabled.',

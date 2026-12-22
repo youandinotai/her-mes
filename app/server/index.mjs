@@ -14,7 +14,7 @@ import {
   serializeCookie,
 } from './auth.mjs';
 import { ProviderError, runAgent } from './agent.mjs';
-import { assertLocalProvider, fetchWithLane } from './localPolicy.mjs';
+import { assertLocalProvider, fetchWithLane, isLoopbackUrl } from './localPolicy.mjs';
 import { guardAgeText, guardText } from './content.mjs';
 import {
   convertFile,
@@ -1208,12 +1208,21 @@ const IMAGE_PRESETS = new Map([
 
 app.post('/api/images/generate', adultOnly, async (req, res) => {
   if (laneOf(req) === 'nsfw') {
-    return fail(
-      res,
-      403,
-      'Adult image generation is local only. Use the local Uncensored Local Studio, not the cloud image route.',
-      'LOCAL_ONLY',
-    );
+    // Adult generation stays local: only a loopback image provider that is
+    // explicitly local with the NSFW lane enabled can take the request. Any
+    // other configuration is refused before preset or owner checks run.
+    const image = studioSettings();
+    const localAdultImage = image.imageExecution === 'local'
+      && Array.isArray(image.imageAllowedLanes) && image.imageAllowedLanes.includes('nsfw')
+      && isLoopbackUrl(image.imageBaseUrl);
+    if (!localAdultImage) {
+      return fail(
+        res,
+        403,
+        'Adult image generation is local only. Set a local image provider with NSFW enabled in Setup, or use the local Uncensored Local Studio.',
+        'LOCAL_ONLY',
+      );
+    }
   }
   const world = worldById(req.body?.worldId);
   if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');

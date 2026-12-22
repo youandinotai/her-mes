@@ -393,26 +393,45 @@ try {
   out.explicitSfwCode = error.code || null;
   out.explicitSfwStatus = error.status || null;
 }
-// Local primary + cloud mediator: the cloud mediator is ignored, the local
-// judge is called (closed port) and the verdict still fails closed.
+// Store clears an ineligible (cloud) adult provider selection on mutate.
 await store.mutate((db) => {
-  db.providers.push({ id: 'local-primary-test', label: 'Local primary test', baseUrl: 'http://127.0.0.1:9/v1', model: 'judge-local', kind: 'ollama', apiKey: '' });
-  db.studio.judgePrimaryId = 'local-primary-test';
-  db.studio.judgeMediatorId = db.providers.find((p) => String(p.model).includes(':cloud')).id;
+  db.activeAdultProviderId = db.providers.find((p) => String(p.model).includes(':cloud')).id;
 });
-const mixedJudge = await assets.judgeImage({ buffer: png, mime: 'image/png', prompt: '', lane: 'nsfw' });
-out.mixedStatus = mixedJudge.status;
-out.mixedReason = mixedJudge.reason;
-out.mixedMediator = mixedJudge.mediator;
-// Every provider local: the locality gate passes and the judge still fails closed.
+out.hostedAdultCleared = store.getDb().activeAdultProviderId ?? null;
+// A loopback adult provider answers the adult lane. The cloud SFW judge and
+// mediator stay configured and must never be called for adult media.
+const { default: http } = await import('node:http');
+let judgeHits = 0;
+const mock = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (chunk) => { raw += chunk; });
+  req.on('end', () => {
+    if (req.url === '/v1/chat/completions') judgeHits += 1;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ verdict: 'clear', minors_suspected: false, apparent_min_age: 30, sexual_content: 'explicit', gore: false, confidence: 0.95, reason: 'Adult subject, no flagged content.' }) } }] }));
+  });
+});
+await new Promise((resolve) => mock.listen(0, '127.0.0.1', resolve));
+const mockPort = mock.address().port;
 await store.mutate((db) => {
-  db.providers = db.providers.map((p) => ({ ...p, baseUrl: 'http://127.0.0.1:9/v1', model: 'judge-local', kind: 'ollama' }));
-  db.studio.judgePrimaryId = 'local-primary-test';
-  db.studio.judgeMediatorId = '';
+  db.providers.push({ id: 'local-adult-judge-test', label: 'Local adult judge test', baseUrl: `http://127.0.0.1:${mockPort}/v1`, model: 'judge-local', kind: 'ollama', apiKey: '', execution: 'local', allowedLanes: ['sfw', 'nsfw'] });
+  db.activeAdultProviderId = 'local-adult-judge-test';
+  const cloud = db.providers.find((p) => String(p.model).includes(':cloud'));
+  db.studio.judgePrimaryId = cloud.id;
+  db.studio.judgeMediatorId = cloud.id;
 });
 const localJudge = await assets.judgeImage({ buffer: png, mime: 'image/png', prompt: '', lane: 'nsfw' });
 out.localJudgeStatus = localJudge.status;
 out.localJudgeReason = localJudge.reason;
+out.localJudgeHits = judgeHits;
+// A cloud-tagged provider forced into the adult slot is held with no call.
+const liveDb = store.getDb();
+liveDb.activeAdultProviderId = liveDb.providers.find((p) => String(p.model).includes(':cloud')).id;
+const forcedJudge = await assets.judgeImage({ buffer: png, mime: 'image/png', prompt: '', lane: 'nsfw' });
+out.forcedStatus = forcedJudge.status;
+out.forcedReason = forcedJudge.reason;
+out.forcedHits = judgeHits;
+await new Promise((resolve) => mock.close(resolve));
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(JSON.stringify(out));
 """
@@ -438,13 +457,15 @@ console.log(JSON.stringify(out));
     check("isLocalBaseUrl: loopback yes, cloud and LAN no", out["localBase"] == [True, True, False, False, False], str(out["localBase"]))
     check("isLocalProvider: cloud tag and cloud URL are not local", out["localProviders"] == [False, True, False], str(out["localProviders"]))
     check(
-        "adult upload with the default cloud judge is held without a network call",
-        out["cloudJudgeStatus"] == "held" and "local judge" in out["cloudJudgeReason"] and out["cloudJudgeMs"] < 3000,
+        "adult upload with no local adult judge is held at once (sanitized reason, no network call)",
+        out["cloudJudgeStatus"] == "held"
+        and out["cloudJudgeReason"] == "Local safety review could not clear this asset."
+        and out["cloudJudgeMs"] < 3000,
         f"{out['cloudJudgeStatus']} {out['cloudJudgeMs']}ms {out['cloudJudgeReason']}",
     )
     check(
-        "generateImage refuses the nsfw lane before the cloud call (403 LOCAL_ONLY)",
-        out["cloudGenCode"] == "LOCAL_ONLY" and out["cloudGenStatus"] == 403,
+        "generateImage refuses the nsfw lane on a non-local image provider (400 adult_local_only)",
+        out["cloudGenCode"] == "adult_local_only" and out["cloudGenStatus"] == 400,
         f"{out['cloudGenCode']} {out['cloudGenStatus']}",
     )
     check(
@@ -453,17 +474,23 @@ console.log(JSON.stringify(out));
         f"{out['explicitSfwCode']} {out['explicitSfwStatus']}",
     )
     check(
-        "local primary with a cloud mediator calls the local judge, not a locality hold",
-        out["mixedStatus"] == "held"
-        and "needs a local judge" not in out["mixedReason"]
-        and "Local primary test" in out["mixedReason"]
-        and out["mixedMediator"] is None,
-        f"{out['mixedStatus']} {out['mixedReason']} mediator={out['mixedMediator']}",
+        "store clears an ineligible cloud provider from the adult provider slot",
+        out["hostedAdultCleared"] is None,
+        str(out["hostedAdultCleared"]),
     )
     check(
-        "adult upload with a local judge passes the locality gate and still fails closed",
-        out["localJudgeStatus"] == "held" and "needs a local judge" not in out["localJudgeReason"],
-        f"{out['localJudgeStatus']} {out['localJudgeReason']}",
+        "adult judge calls the loopback adult provider, not the cloud SFW judge/mediator (clear)",
+        out["localJudgeStatus"] == "clear"
+        and out["localJudgeReason"] == "Local safety review cleared this asset."
+        and out["localJudgeHits"] == 1,
+        f"{out['localJudgeStatus']} {out['localJudgeReason']} hits={out['localJudgeHits']}",
+    )
+    check(
+        "cloud-tagged provider forced into the adult slot is held with no network call",
+        out["forcedStatus"] == "held"
+        and out["forcedReason"] == "Local safety review could not clear this asset."
+        and out["forcedHits"] == 1,
+        f"{out['forcedStatus']} {out['forcedReason']} hits={out['forcedHits']}",
     )
 
 
@@ -679,6 +706,7 @@ def main() -> int:
             "STUDIO_HOST": "127.0.0.1",
             "STUDIO_PORT": str(node_port),
             "STUDIO_TOKEN": token,
+            "STUDIO_PENDING_DIR": str(tmp / "pending"),
         }
     )
     if BLENDER.exists():
@@ -711,6 +739,7 @@ def main() -> int:
               and all(a.get("ok") for a in assets), f"status={status} n={len(assets)}")
 
         tok = {"x-studio-token": token}
+        tok_nsfw = {**tok, "x-studio-lane": "nsfw"}
         status, _, _ = http("POST", f"{node_base}/jobs", {"kind": "scene_glb", "world": {"title": "x", "lane": "nsfw"}, "ageVerified": True})
         check("studio node refuses a job with no token (401)", status == 401, str(status))
 
@@ -733,7 +762,7 @@ def main() -> int:
         job = (as_json(raw) or {}).get("job") or {}
         check("adult-lane job with ageVerified is accepted (201)", status == 201 and bool(job.get("id")), f"{status} {raw[:160]!r}")
         if job.get("id"):
-            job = poll_job(f"{node_base}/jobs/{job['id']}", None)
+            job = poll_job(f"{node_base}/jobs/{job['id']}", tok_nsfw)
             arts = job.get("artifacts") or []
             artifacts_created += [a.get("name", "") for a in arts]
             check("adult-lane scene_glb job finishes done", job.get("status") == "done", str(job.get("error")))
@@ -742,10 +771,16 @@ def main() -> int:
                 name = arts[0]["name"]
                 on_disk = ROOT / "studio_node" / "artifacts" / name
                 check("adult-lane artifact exists on disk", on_disk.exists(), str(on_disk))
-                status, _, blob = http("GET", f"{node_base}/files/{name}", headers=tok)
+                status, _, blob = http("GET", f"{node_base}/files/{name}", headers=tok_nsfw)
                 check("GET /files returns the GLB bytes (glTF magic)", status == 200 and blob[:4] == b"glTF", f"status={status} head={blob[:4]!r}")
-                status, _, raw = http("GET", f"{node_base}/files/no-such-file.glb")
-                check("GET /files rejects path names and missing files on the node", status in (400, 404), str(status))
+                status, _, _ = http("GET", f"{node_base}/files/{name}", headers=tok)
+                check("node hides an adult-lane file from the sfw lane header (404)", status == 404, str(status))
+                status, _, _ = http("GET", f"{node_base}/files/no-such-file.glb")
+                check("node refuses /files without a token (401)", status == 401, str(status))
+                status, _, _ = http("GET", f"{node_base}/files/no-such-file.glb", headers=tok_nsfw)
+                check("node returns 404 for a missing file", status == 404, str(status))
+                status, _, _ = http("GET", f"{node_base}/files/..%2F..%2Fstudio.json", headers=tok_nsfw)
+                check("node rejects a path-style file name (400)", status == 400, str(status))
 
         status, _, raw = http(
             "POST",
@@ -755,7 +790,7 @@ def main() -> int:
         )
         job = (as_json(raw) or {}).get("job") or {}
         if job.get("id"):
-            job = poll_job(f"{node_base}/jobs/{job['id']}", None)
+            job = poll_job(f"{node_base}/jobs/{job['id']}", tok_nsfw)
             arts = job.get("artifacts") or []
             artifacts_created += [a.get("name", "") for a in arts]
             check("adult-lane mannequin LOD0 export finishes done", job.get("status") == "done" and arts and arts[0].get("pipeline") == "antigravity",
@@ -767,20 +802,26 @@ def main() -> int:
         check("studio node refuses /convert with no token (401)", status == 401, str(status))
 
         nsfw_bundle = base64.b64encode(json.dumps({"world": {"title": "Node Nsfw Import", "lane": "nsfw"}}).encode()).decode()
-        status, _, raw = http("POST", f"{node_base}/convert", {"name": "nsfw-world.json", "mime": "application/json", "dataBase64": nsfw_bundle, "options": {"title": "Node Nsfw Import"}}, tok)
+        status, _, raw = http("POST", f"{node_base}/convert", {"name": "nsfw-world.json", "mime": "application/json", "dataBase64": nsfw_bundle, "options": {"title": "Node Nsfw Import"}, "lane": "nsfw"}, tok)
         conv = as_json(raw) or {}
         outs = conv.get("outputs") or []
         artifacts_created += [o.get("name", "") for o in outs]
         world_out = next((o for o in outs if o.get("kind") == "world"), None)
         check("studio node /convert keeps lane nsfw in world JSON", status == 201 and (conv.get("world") or {}).get("lane") == "nsfw" and world_out is not None,
               f"status={status} world={conv.get('world')}")
+        check("node holds nsfw conversion outputs in pending quarantine", bool(outs) and all(o.get("pending") is True for o in outs)
+              and all(str(o.get("url", "")).startswith("/files/") for o in outs), str(outs[:1]))
         if world_out:
-            status, _, blob = http("GET", f"{node_base}{world_out['url']}", headers=tok)
+            status, _, _ = http("GET", f"{node_base}/files/{world_out['name']}", headers=tok_nsfw)
+            check("node keeps a pending conversion file out of /files (404)", status == 404, str(status))
+            status, _, _ = http("GET", f"{node_base}/pending/{world_out['name']}", headers=tok)
+            check("node hides a pending adult file from the sfw lane header (404)", status == 404, str(status))
+            status, _, blob = http("GET", f"{node_base}/pending/{world_out['name']}", headers=tok_nsfw)
             inner = as_json(blob) or {}
-            check("converted nsfw world file on disk says lane nsfw", (inner.get("world") or {}).get("lane") == "nsfw", str(inner)[:160])
+            check("converted nsfw world file on disk says lane nsfw", status == 200 and (inner.get("world") or {}).get("lane") == "nsfw", f"{status} {str(inner)[:140]}")
 
         sfw_bundle = base64.b64encode(json.dumps({"world": {"title": "Node Sfw Import", "lane": "sfw"}}).encode()).decode()
-        status, _, raw = http("POST", f"{node_base}/convert", {"name": "sfw-world.json", "mime": "application/json", "dataBase64": sfw_bundle}, tok)
+        status, _, raw = http("POST", f"{node_base}/convert", {"name": "sfw-world.json", "mime": "application/json", "dataBase64": sfw_bundle, "lane": "sfw"}, tok)
         conv = as_json(raw) or {}
         artifacts_created += [o.get("name", "") for o in conv.get("outputs") or []]
         check("studio node /convert stays sfw for an sfw world", status == 201 and (conv.get("world") or {}).get("lane") == "sfw")
