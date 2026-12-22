@@ -97,6 +97,33 @@ function usableProvider(provider) {
   return Boolean(provider && provider.baseUrl && provider.model);
 }
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0']);
+
+/** True only for a loopback endpoint. Adult media must never leave this machine. */
+export function isLocalBaseUrl(baseUrl) {
+  if (typeof baseUrl !== 'string' || !baseUrl.trim()) return false;
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  const host = url.hostname.toLowerCase();
+  return LOCAL_HOSTS.has(host) || host.endsWith('.localhost');
+}
+
+/**
+ * A judge provider is local when its endpoint is loopback and its model does
+ * not carry an Ollama cloud tag. A cloud tag on a loopback URL still proxies
+ * the image to a cloud service, so it is not local.
+ */
+export function isLocalProvider(provider) {
+  if (!provider || !provider.baseUrl) return false;
+  if (/(^|[:-])cloud\b/i.test(String(provider.model || ''))) return false;
+  return isLocalBaseUrl(provider.baseUrl);
+}
+
 function callEndpoint(baseUrl) {
   const base = baseUrl.replace(/\/+$/, '');
   return /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`;
@@ -207,15 +234,35 @@ async function callVision(provider, dataUrl, context) {
 export async function judgeImage({ buffer, mime, prompt, lane }) {
   const db = getDb();
   const studio = db.studio || {};
+  const adult = lane === 'nsfw';
   const primary =
     providerById(db.providers, studio.judgePrimaryId) ||
     providerById(db.providers, db.activeProviderId) ||
     db.providers.find(usableProvider) ||
     null;
-  const mediator =
+
+  // Adult media is judged only by a local provider. A cloud primary (or a
+  // cloud-tagged model behind local Ollama) holds the image with no call.
+  if (adult && usableProvider(primary) && !isLocalProvider(primary)) {
+    return {
+      status: 'held',
+      reason: `Adult media needs a local judge provider. Not local: ${
+        primary.label || primary.model || 'judge'
+      }. Set a local judge in Setup.`,
+      primary: null,
+      mediator: null,
+    };
+  }
+
+  let mediator =
     providerById(db.providers, studio.judgeMediatorId) ||
     db.providers.find((p) => usableProvider(p) && p.id !== primary?.id) ||
     null;
+  // For the adult lane a non-local mediator is ignored, never called, so a
+  // local primary works without also configuring a local mediator.
+  if (adult && !(usableProvider(mediator) && isLocalProvider(mediator))) {
+    mediator = null;
+  }
 
   const dataUrl = `data:${mime};base64,${buffer.toString('base64')}`;
   const context = `Lane: ${lane === 'nsfw' ? 'adult 21+' : 'safe for work'}. Provider prompt: ${
@@ -449,9 +496,27 @@ function imageSettings() {
   };
 }
 
+// Explicit adult wording is refused on the cloud image path in every lane.
+// Adult media renders on the local Uncensored Local Studio only.
+const ADULT_EXPLICIT_TERMS = /\b(nude|nudity|naked|topless|explicit|erotic|porn|pornographic|sex|intercourse|genitalia|boudoir|lingerie)\b/i;
+
 export async function generateImage({ prompt, lane, aspectRatio }) {
+  if (lane === 'nsfw') {
+    throw new AssetError(
+      'Adult image generation is local only. Use the local Uncensored Local Studio, not the cloud image endpoint.',
+      403,
+      'LOCAL_ONLY',
+    );
+  }
   const blocked = guardImagePrompt(prompt);
   if (blocked) throw new AssetError(blocked, 422, 'CONTENT_GUARD');
+  if (ADULT_EXPLICIT_TERMS.test(String(prompt || ''))) {
+    throw new AssetError(
+      'Adult media is local only. Use the local Uncensored Local Studio for adult prompts, not the cloud image endpoint.',
+      403,
+      'LOCAL_ONLY',
+    );
+  }
   const settings = imageSettings();
   if (!settings.apiKey) {
     throw new AssetError(

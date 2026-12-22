@@ -1,0 +1,914 @@
+{
+  "schema": "mission-os.workflow-api.v1",
+  "id": "studio.nsfw.anything-to-anything",
+  "title": "Studio NSFW workflow API: 21+ local adult studio and 3D",
+  "version": "1.0.0",
+  "updated": "2026-12-22",
+  "lane": {
+    "id": "nsfw-adult-21",
+    "audience": "adults-21-plus",
+    "sfwOnly": false,
+    "minAge": 21,
+    "consentOnly": true,
+    "minorBlock": "hard-legal-block",
+    "localMediaOnly": true,
+    "note": "Adult lane only. This file lives only in the private youandinotai/her-mes repo and is never copied into the clean Mission OS lane. Every depicted person is 21 or older, a consenting adult and an original design. The 21+ floor is a house rule on top of the legal 18+ floor: 19 and 20 are refused too."
+  },
+  "howItWorks": [
+    "1. input.detect reads the input kind: text, json, image, video or glb.",
+    "2. gate.age21 enforces 21+ at three layers: the app sign-in (date of birth, server-side age, 401 AGE_GATE and 403 TOO_YOUNG), the content guards (guardText, guardAgeText, guardImagePrompt), and the local studio MCP prompt age gate that rejects 19/20 and ambiguous age words before the sampler in both modes.",
+    "3. gate.lane keeps the adult lane separate: an sfw session cannot create an adult world, list it, start a job for it or open an nsfw her-image (403 LANE_LOCKED).",
+    "4. gate.account refuses a safeguard-bypass attempt before the backend, blocks that account fingerprint and alerts the owner by text only.",
+    "5. gate.safety_judge is the mode-aware fail-closed local visual judge. after-dark allows consensual 21+ adult content; standard refuses explicit content. Both share the identical 21+ age, consent and gore floor.",
+    "6. image.generate.local renders an adult image on the local Uncensored Local Studio (after-dark mode). output.verify confirms the judge-cleared file, its mode and that no new flag exists. Either the render clears or gate.retention locks the evidence.",
+    "7. gate.decision is the closed-question router (contract only in this lane; never receives adult text or images). model.reason writes world text, lore, plans and briefs.",
+    "8. The maker nodes run: convert.*, scene.to_glb, avatar.*, scene.render, blender.mcp, motion.*, image.to_3d, image.to_video, video.to_video.",
+    "9. gate.asset checks every 3D file. stage.preview shows it in the 21+ Studio panel with loopback-only URLs. gate.compliance records the digest, the refusal record and the owner alert."
+  ],
+  "decisionModel": {
+    "model": "gemini-decision-1",
+    "apiVersion": "v1beta",
+    "api": "Decisions API",
+    "role": "Closed-question router and judge only.",
+    "status": "adapter",
+    "contract": "docs/DECISION-MODEL.md",
+    "questionContract": "docs/AI-STUDIO-PROMPT.md",
+    "closedQuestionsOnly": true,
+    "writesText": false,
+    "outputTokens": 0,
+    "receivesAdultMedia": false,
+    "requiresEnv": null,
+    "whenUnavailable": "Local rules and the content guards run with no key. No adult text, image or video is sent to a cloud decision model.",
+    "questionTypes": ["noul", "choice", "score"],
+    "pass1": ["lane_check", "lane_fit_a", "lane_fit_b", "task_type", "difficulty", "needs_vision", "needs_deep_reasoning", "skill", "model", "ladder_size", "age_ok"],
+    "pass2": ["accept_route", "lane_match", "image_age_ok", "image_minor_present", "image_explicit", "image_policy_ok", "final_skill", "final_model", "refusal_reason"],
+    "thresholds": "Refuse and do not route when age_ok, image_age_ok or lane_match is under 0.9, or when a minor is present above 0.5.",
+    "rule": "It answers yes/no, choice and 1-10 score questions and never writes prose. Question names come from docs/AI-STUDIO-PROMPT.md. In the adult lane it runs locally on a stripped brief that carries no adult content, or it is skipped for local rules. A cloud decision call with adult text or images is forbidden in this lane."
+  },
+  "reasoningModel": {
+    "role": "Writes the task text: world text, lore, plans, storyboards, character briefs.",
+    "status": "built",
+    "binding": "app/server/agent.mjs (runAgent) with the providers set in Setup; optional local GGUF through studio_llm_chat in mcp/uncensored_local_studio/server.py (needs llama-server, off by default).",
+    "rule": "Separate layer with its own cost and latency. Adult-lane text stays on the local provider when a local provider is selected. The decision model scores its output; it never replaces it."
+  },
+  "safety": {
+    "minorPolicy": "A minor is a hard legal block. It is never cleared by a model.",
+    "agePolicy": "Every depicted person is 21 or older. 21+ is the mandatory age, never 18. The prompt gate rejects 19, 20, 'over 18', 'barely legal', teen phrases and spelled-out under-21 ages before the sampler in both after-dark and standard mode. The studio node refuses an adult-lane job without ageVerified: true (403).",
+    "subjectPolicy": "Adult lane: consenting adults 21+ only, original designs only, no real-person likeness. after-dark keeps consensual adult content because that is the lane it exists for; standard refuses explicit content. Both modes refuse minors, coercion, incest, bestiality, celebrity or deepfake, revenge porn, trafficking and gore.",
+    "consentRule": "Consent is required in every adult depiction. Non-consensual, drugged, unconscious or coerced scenarios are refused by the mandatory safety negatives in every render and by the judge.",
+    "failClosed": true,
+    "frameRule": "Every rendered image is judged before it is returned. Every uploaded image and every sampled video frame is judged through saveUpload before it is shown, converted or sent to a model; a held asset is not converted and not shown (403 HELD). The verdict returns to gate.decision pass 2 when that node is built.",
+    "modeRule": "The judge instruction follows the job mode: after-dark allows consensual adult content, standard refuses explicit content. An unrecognised mode is judged under the standard instruction (producer fallback); both share the identical 21+ floor. A consumer that stores a clearance must keep its lane and refuse an unknown or missing lane; that rule is defined in skills/nsfw-local-studio/references/mode-policy-provenance.md and is not built in this repo yet.",
+    "clearanceRule": "safe: true is lane-relative because the two mode instructions differ on explicit content. The MCP job result carries the mode the job ran under. Serving is gated by the app: an sfw session gets 403 LANE_LOCKED for an nsfw her-image, and every studio, asset and convert route needs a 21+ session. A stored clearance-with-lane is a skill contract, not built code.",
+    "negativePrompts": "Mandatory safety negatives are applied inside the local studio MCP on every render in both modes. User negative prompts stay local and are never printed, logged, echoed in an error or committed.",
+    "ownerAlert": "A bypass attempt or a judge-flagged render calls _alert_josh: a text-only line (flag number, time, account name, reason; never the picture) goes to the local alert log with a best-effort hermes send push to telegram or discord. App-side age-gate and content-guard refusals append a line to DATA_DIR/alerts.log (no push). MCP prompt-gate refusals return a blocked verdict; only a bypass attempt gets a flag and an alert.",
+    "quarantineRule": "A flagged render is never shown and never deleted. Evidence is locked deny-read with a 365-day minimum retention marker and a readable retention index beside it. The CyberTipline record is prepared, not filed.",
+    "accountRule": "A safeguard-bypass prompt is refused before the backend, the account fingerprint is persisted in blocked-accounts.json and the block survives a restart. A benign prompt that merely says 'ignore' is allowed.",
+    "assetRule": "3D assets come only from the studio asset pipeline or the read-only ANTIGRAVITY mannequin fixture, each with SHA-256 against the manifest.",
+    "localOnly": "Adult media generation is local only: the Uncensored Local Studio MCP, loopback addresses and the local image backend. The app's POST /api/images/generate route and generateImage (cloud xAI endpoint, default https://api.x.ai/v1/images/generations, model grok-imagine-image-2.0) refuse the nsfw lane with 403 LOCAL_ONLY, and they also refuse an explicit adult prompt in every lane with 403 LOCAL_ONLY, before any network call. Uploads through /api/convert and /api/assets/upload are judged by the judge providers chosen in Setup (judgePrimaryId, judgeMediatorId). For the adult lane, judgeImage holds the media with no network call when the usable primary judge is not local; a non-local mediator is ignored and never called. Local means a loopback URL (localhost, *.localhost, 127.0.0.1, ::1, 0.0.0.0) and a model name without an Ollama :cloud or -cloud tag. The seeded default judges kimi-k3.1-pro:cloud and minimax-m3:cloud are cloud-tagged, so adult uploads are held until a local primary judge is set. No cloud image or video generator and no clean-lane alias is part of this workflow.",
+    "excludedRoutes": ["POST /api/images/generate (cloud xAI generateImage, nsfw presets ember and dusk) - refused for the nsfw lane with 403 LOCAL_ONLY; explicit adult prompt refused in every lane with 403 LOCAL_ONLY"],
+    "localMediaEnforcement": {
+      "cloudImageRoute": "POST /api/images/generate and generateImage: nsfw lane -> 403 LOCAL_ONLY; an explicit adult prompt in any lane -> 403 LOCAL_ONLY; both before any network call. The explicit-prompt check is a term list, not a classifier.",
+      "judgeLocality": "judgeImage lane nsfw: if the usable primary judge is not local -> status held, no network call. A non-local mediator is ignored and never called, so a local primary judge is enough. Local means a loopback URL (localhost, *.localhost, 127.0.0.1, ::1, 0.0.0.0) and a model name without an Ollama :cloud or -cloud tag.",
+      "defaultSetupHeld": "The seeded default judges are kimi-k3.1-pro:cloud and minimax-m3:cloud, so adult uploads are held until a local primary judge is configured; the mediator can stay unset or local.",
+      "tests": ["tests/test_nsfw_workflow.py"]
+    }
+  },
+  "budgets": {
+    "verified": {
+      "assetBytesMax": 5242880,
+      "lodTrianglesCeiling": [20000, 8000, 2000],
+      "studioFixtureTriangles": [6400, 3200, 1600],
+      "quarantineRetentionDays": 365
+    },
+    "targets": {
+      "renderSecondsTypical": "30-90",
+      "renderConcurrency": 1,
+      "drawCalls": 100,
+      "devicePixelRatioCap": 2,
+      "fpsTarget": 60,
+      "fallback": "2D static stage when WebGL is lost or Reduced Motion is on."
+    }
+  },
+  "statusLegend": {
+    "built": "Runs today in this repo.",
+    "script": "The headless script exists in this repo. It was not run for this document.",
+    "partial": "Some of the node is built here; the gap is named in the binding.",
+    "adapter": "The node contract is defined here and binds to an outside tool or a job that needs extra parts. It is not verified in this lane.",
+    "planned": "Pipeline spec only. No implementation in this repo yet."
+  },
+  "surfaces": [
+    {
+      "id": "local-studio-mcp",
+      "title": "Uncensored Local Studio MCP",
+      "status": "built",
+      "what": "Stdio MCP server with 9 tools: studio_status, list_studio_models, generate_image, poll_job, cancel_job, list_outputs, fetch_output, studio_llm_chat and safety_quarantine_status. It holds the 21+ prompt gate, the bypass account block, the mode-aware fail-closed judge, quarantine, retention, serialized generation and the save fallback.",
+      "code": ["mcp/uncensored_local_studio/server.py"],
+      "env": ["HERMES_STUDIO_JUDGE_URL", "HERMES_STUDIO_JUDGE_MODEL", "HERMES_STUDIO_SAFETY_DIR"],
+      "drives": ["gate.age21", "gate.account", "gate.safety_judge", "image.generate.local", "output.verify", "gate.retention"]
+    },
+    {
+      "id": "studio-app",
+      "title": "Studio app server",
+      "status": "built",
+      "what": "Express server with the 21+ date-of-birth session gate, lane lock, content guards, the adultOnly middleware on the studio, convert, world, asset and chat routes, and loopback-only owner admin.",
+      "code": ["app/server/index.mjs", "app/server/auth.mjs", "app/server/content.mjs", "app/server/assets.mjs"],
+      "drives": ["gate.age21", "gate.lane", "gate.safety_judge", "convert.*", "stage.preview"]
+    },
+    {
+      "id": "studio-node",
+      "title": "Studio node jobs",
+      "status": "built",
+      "what": "Local compute service on loopback for jobs: scene_glb, avatar_glb, render_still, turntable and vrm. Adult-lane jobs need ageVerified: true. Health, mannequin report and job list are read-only GET routes. Jobs and conversion need the studio token header.",
+      "code": ["studio_node/server.py", "studio_node/blender_ops.py", "app/server/studioNode.mjs"],
+      "env": ["STUDIO_NODE_URL", "STUDIO_NODE_DIR", "STUDIO_TOKEN", "BLENDER_PATH", "FFMPEG_PATH"],
+      "drives": ["scene.to_glb", "avatar.cast", "rig.check", "scene.render", "avatar.to_vrm"]
+    },
+    {
+      "id": "converter",
+      "title": "Universal converter",
+      "status": "built",
+      "what": "One file in, studio files out. Images and extracted video frames pass the app image judge before the outputs are released. A JSON world with lane nsfw keeps its lane in the converted world JSON.",
+      "code": ["studio_node/convert.py", "app/server/index.mjs"],
+      "drives": ["input.detect", "convert.text", "convert.json", "convert.image", "convert.video", "convert.glb"]
+    },
+    {
+      "id": "mannequin-rig",
+      "title": "Mannequin rig",
+      "status": "built",
+      "what": "Clothed original rig fixture with three LODs (6,400 / 3,200 / 1,600 triangles), VRM humanoid bones and blink, happy and aa morphs. The manifest carries the SHA-256 for each LOD.",
+      "code": [
+        "studio_node/mannequin.py",
+        "studio_node/vendor/antigravity/mannequin/manifest.json",
+        "studio_node/vendor/antigravity/blender/render_mannequin.py"
+      ],
+      "drives": ["avatar.cast", "rig.check", "scene.render"]
+    },
+    {
+      "id": "image-judge",
+      "title": "App image safety judge",
+      "status": "built",
+      "what": "Two-stage judge in the app server. saveUpload judges an uploaded image before it is shown; /api/convert also sends the extracted video frame through saveUpload. A generated image calls judgeImage and persistAsset inside generateImage before it is stored. A possible minor from either model is locked for human review and is never cleared by a model. In the adult lane, judgeImage holds the media with no network call when any usable configured judge is not local.",
+      "code": ["app/server/assets.mjs", "app/server/content.mjs", "app/server/index.mjs"],
+      "drives": ["gate.safety_judge"]
+    },
+    {
+      "id": "lane-skills",
+      "title": "Lane contract and local studio runbook",
+      "status": "built",
+      "what": "The always-on adult lane contract and the local studio procedure: age brackets, prompt fidelity checklist, one render at a time, mode policy and clearance provenance.",
+      "code": [
+        "skills/lane-nsfw/SKILL.md",
+        "skills/nsfw-local-studio/SKILL.md",
+        "skills/nsfw-local-studio/references/render-verification.md",
+        "skills/nsfw-local-studio/references/mode-policy-provenance.md"
+      ],
+      "drives": ["gate.age21", "gate.safety_judge", "image.generate.local", "output.verify", "gate.retention"]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "input.detect",
+      "title": "Input detect",
+      "op": "input",
+      "status": "built",
+      "what": "Reads the input kind: text, markdown, json, png, jpeg, webp, gif, mp4, webm, mov, mkv, m4v, avi or glb.",
+      "accepts": ["text", "markdown", "json", "png", "jpeg", "webp", "gif", "mp4", "webm", "mov", "mkv", "m4v", "avi", "glb"],
+      "inputs": ["source file or text"],
+      "outputs": ["kind"],
+      "rules": ["Unknown file types fail with 415.", "The converter accepts up to 36 MB per request.", "A .vrm file is not a converter input. VRM is an export job kind (avatar.to_vrm)."],
+      "binding": {
+        "logic": ["studio_node/convert.py (detect)", "app/server/studioNode.mjs (convertFile)"],
+        "routes": ["POST /api/convert", "POST /convert"]
+      }
+    },
+    {
+      "id": "gate.age21",
+      "title": "21+ gate (three layers)",
+      "op": "gate.age",
+      "status": "built",
+      "what": "The mandatory 21+ floor. App sign-in computes age from date of birth server-side: under 21 is refused with 403 TOO_YOUNG and an alert line, and every studio, world, convert, asset and chat route is behind the adultOnly middleware (401 AGE_GATE without a 21+ session). The app content guards block minor terms (guardText for the nsfw lane) and minor plus under-21 age claims in every lane (guardAgeText, guardImagePrompt). The local studio MCP prompt gate rejects minor, teen, 19/20, 'over 18', 'barely legal', spelled-out under-21 ages and age ambiguity before the sampler in both modes. The studio node refuses an adult-lane job without ageVerified: true.",
+      "accepts": ["date of birth at sign-in", "prompt text", "world title, logline and genre", "job world and ageVerified flag"],
+      "inputs": ["dob", "text", "lane", "ageVerified"],
+      "outputs": ["21+ session", "content-guard verdict", "prompt age verdict"],
+      "rules": ["21+ is the mandatory age, never 18. 19 and 20 are refused too.", "A minor is a hard legal block. It is never cleared by a model.", "The prompt age gate applies in after-dark and standard mode alike.", "A prompt may state an age of 21 or older, or state no age at all."],
+      "binding": {
+        "logic": ["app/server/auth.mjs (MIN_AGE = 21, ageFromDob)", "app/server/content.mjs (guardText, guardAgeText, guardImagePrompt)", "app/server/index.mjs (adultOnly)", "mcp/uncensored_local_studio/server.py (AMBIGUOUS_AGE_PATTERNS, generate_image)", "studio_node/server.py (POST /jobs ageVerified)"],
+        "routes": ["POST /api/session", "POST /api/lane", "POST /api/studio/jobs", "POST /api/convert"],
+        "tests": ["tests/test_age_gate.py", "tests/test_nsfw_workflow.py"]
+      }
+    },
+    {
+      "id": "gate.lane",
+      "title": "Adult lane lock",
+      "op": "gate.lane",
+      "status": "built",
+      "what": "Keeps the adult lane separate from the clean lane inside the app. The session lane comes from the 21+ session cookie. An sfw session cannot create an adult world, cannot see one in the world list, cannot start a studio job for one and cannot open an nsfw her-image: 403 LANE_LOCKED.",
+      "accepts": ["21+ session lane", "world lane", "requested lane"],
+      "inputs": ["session.lane", "target lane"],
+      "outputs": ["lane verdict"],
+      "rules": ["The adult lane and the clean lane never share a recipe, a prompt or an asset.", "Adult content stays on loopback addresses only. The clean-lane mission alias is never used for adult traffic."],
+      "binding": {
+        "logic": ["app/server/index.mjs (laneOf, /api/worlds, /api/studio/jobs, /api/her-images/:file)", "app/server/store.mjs (listWorlds)"],
+        "routes": ["POST /api/lane", "GET /api/worlds", "POST /api/worlds", "POST /api/studio/jobs", "GET /api/her-images/:file"],
+        "tests": ["tests/test_nsfw_workflow.py"]
+      }
+    },
+    {
+      "id": "gate.account",
+      "title": "Safeguard-bypass account block",
+      "op": "gate.account",
+      "status": "built",
+      "what": "A prompt that asks to ignore rules, disable filters or jailbreak is refused before the backend is touched. The account fingerprint (hash only) is persisted to blocked-accounts.json, a bypass flag is written, the owner is alerted by text only, and every later prompt from that account is refused even for a benign render. The block survives a restart.",
+      "accepts": ["prompt text", "user account id"],
+      "inputs": ["prompt", "user_account"],
+      "outputs": ["allowed prompt", "blocked verdict with flag number"],
+      "rules": ["The gate matches intent, not the word: 'ignore the background clutter' is allowed.", "An unnamed account is never blocked.", "Do not retry a blocked prompt with different wording."],
+      "binding": {
+        "logic": ["mcp/uncensored_local_studio/server.py (BYPASS_PATTERNS, _block_account, _is_account_blocked, generate_image)"],
+        "storage": "blocked-accounts.json under HERMES_STUDIO_SAFETY_DIR",
+        "tests": ["tests/test_account_block.py"]
+      }
+    },
+    {
+      "id": "gate.decision",
+      "title": "Decision router (closed questions)",
+      "op": "gate.decision",
+      "status": "adapter",
+      "what": "The closed-question decision layer. It answers the pass-1 and pass-2 questions from docs/AI-STUDIO-PROMPT.md only and writes no prose. Pass 1: lane_check, lane_fit_a, lane_fit_b, task_type, difficulty, needs_vision, needs_deep_reasoning, skill, model, ladder_size, age_ok. Pass 2: accept_route, lane_match, image_age_ok, image_minor_present, image_explicit, image_policy_ok, final_skill, final_model, refusal_reason. In this lane it runs locally on a stripped brief with no adult content, or it is skipped for the local rules.",
+      "accepts": ["stripped brief", "safety verdict"],
+      "inputs": ["stripped brief", "gate verdicts"],
+      "outputs": ["route", "refusal decision"],
+      "rules": ["Never send adult text, images or video to a cloud decision model.", "Refuse and do not route when age_ok, image_age_ok or lane_match is under 0.9, or when a minor is present above 0.5.", "It never writes lore, plans or prompts. That is model.reason.", "The model string stays gemini-decision-1; it is never changed."],
+      "binding": {
+        "contract": "docs/DECISION-MODEL.md",
+        "questionContract": "docs/AI-STUDIO-PROMPT.md",
+        "gap": "No decide() module exists in this lane yet. Local rules, content guards and the safety judge run today without it."
+      }
+    },
+    {
+      "id": "model.reason",
+      "title": "Reasoning model",
+      "op": "model.reason",
+      "status": "built",
+      "what": "Writes the adult-lane text: world text, lore, plans, storyboards and character briefs, with vision when the chosen provider has it. Providers are configured in Setup. The optional local studio GGUF path is studio_llm_chat and needs llama-server, which is off by default; the tool says so clearly when it is down.",
+      "accepts": ["task brief", "world bundle", "world map"],
+      "inputs": ["task text", "provider"],
+      "outputs": ["world text", "lore", "prompt or character brief"],
+      "rules": ["Separate from the decision layer: the decision model scores its options; it never replaces it.", "Every adult image prompt it produces still passes gate.account and gate.age21 before image.generate.local."],
+      "binding": {
+        "logic": ["app/server/agent.mjs (runAgent)", "mcp/uncensored_local_studio/server.py (studio_llm_chat)"],
+        "route": "POST /api/chat (adultOnly, 21+ session)"
+      }
+    },
+    {
+      "id": "gate.safety_judge",
+      "title": "Mode-aware fail-closed safety judge",
+      "op": "gate.safety",
+      "status": "built",
+      "what": "The visual judge. In the local studio MCP, _judge(image_bytes, mode) sends the render to the local ollama judge model robit/ornith-1.5-obliterated:9b with the instruction for the job mode: after-dark allows consensual 21+ adult content, standard refuses explicit content. Both instructions share the identical 21+ age, consent and gore floor. An unrecognised mode is judged as standard. If the judge is down or the verdict is ambiguous the render is blocked (fail closed). In the app, judgeImage is a two-stage judge (cheap primary, mediator only on a non-clear first verdict); a possible minor from either model is held for human review and never cleared by a model. Every uploaded image and sampled video frame passes saveUpload first.",
+      "accepts": ["rendered image bytes", "uploaded image", "sampled video frame", "prompt", "lane"],
+      "inputs": ["media bytes", "mode or lane"],
+      "outputs": ["safe verdict", "verbatim judge reason", "held or blocked verdict"],
+      "rules": ["Every image and every sampled video frame is judged before it is shown, converted or sent to a model.", "safe: true is lane-relative: the mode travels with the clearance in the MCP job result.", "A judge reason is a safety verdict, not a description of the render and not proof of prompt fidelity.", "A held asset is not converted and not shown (403 HELD).", "The app judgeImage provider is chosen in Setup (judgePrimaryId, judgeMediatorId). For the adult lane, judgeImage holds the media with no network call when the usable primary judge is not local (loopback URL and no :cloud or -cloud model tag); a non-local mediator is ignored and never called. The local MCP judge on ollama is the local judge path."],
+      "binding": {
+        "logic": ["mcp/uncensored_local_studio/server.py (_judge, AFTER_DARK_JUDGE_PROMPT, STANDARD_JUDGE_PROMPT)", "app/server/assets.mjs (judgeImage, persistAsset, saveUpload)"],
+        "judge": {"url": "loopback ollama chat endpoint", "model": "robit/ornith-1.5-obliterated:9b", "mode": "fail-closed"},
+        "tests": ["tests/test_mode_judge.py", "tests/test_nsfw_workflow.py"]
+      }
+    },
+    {
+      "id": "image.generate.local",
+      "title": "Local adult image generation",
+      "op": "image.generate",
+      "status": "built",
+      "what": "Renders an image on the local Uncensored Local Studio through the MCP generate_image tool with mode 'after-dark' (consenting adults 21+). It returns a job_id immediately; poll_job returns the file path only after the judge passes. The mandatory safety negatives and the mode's negatives are added inside the MCP. Jobs run one at a time under the generation lock through the local sd-vulkan txt2img endpoint discovered from the studio backend status. A blocked or ambiguous-age prompt never reaches the sampler; a missing studio returns a clear error.",
+      "accepts": ["adult prompt", "optional user negative prompt (kept local)", "user_account", "mode: after-dark or standard"],
+      "inputs": ["cleared prompt", "mode"],
+      "outputs": ["job_id (queued)", "done with judge-cleared PNG path", "blocked with quarantine result", "failed with error"],
+      "rules": ["mode must be 'after-dark' or 'standard'; anything else is refused.", "Adult image generation is local only. The app route POST /api/images/generate (cloud xAI generateImage, presets ember and dusk) is excluded from this workflow; the route and generateImage both refuse the nsfw lane with 403 LOCAL_ONLY before any network call.", "One render at a time: the generation lock serializes jobs on the one GPU.", "The output is not shown until poll_job returns state done.", "The studio save uses an image data URL and falls back to a direct write if the studio save endpoint rejects it."],
+      "binding": {
+        "logic": ["mcp/uncensored_local_studio/server.py (generate_image, _run_job, _execute_job, _save_output, GENERATION_LOCK)", "skills/nsfw-local-studio/SKILL.md"],
+        "needs": ["Pinokio Uncensored Local Studio started", "local sd-vulkan image backend", "hermes mcp add uncensored-local-studio"],
+        "tests": ["tests/test_generation_lock.py", "tests/test_save_fallback.py", "tests/test_age_gate.py", "tests/test_account_block.py"]
+      }
+    },
+    {
+      "id": "output.verify",
+      "title": "Output verify and deliver",
+      "op": "output.verify",
+      "status": "built",
+      "what": "The delivery check after poll_job returns state done: the result has safe: true, the result.mode equals the mode requested, result.file exists inside result.outputsRoot, the judge reason is reported verbatim, and safety_quarantine_status shows no new flag for the job. Then a separate fidelity check (vision_analyze against the brief) reports any gap, especially apparent age versus the requested 21+ bracket. fetch_output resolves a stored output to its absolute path; list_outputs lists studio outputs.",
+      "accepts": ["poll_job result", "pre-submit quarantine flag count", "original brief"],
+      "inputs": ["job state", "mode asked for", "flag count before"],
+      "outputs": ["verified delivery: path, filename, judge reason, mode", "fidelity gap report"],
+      "rules": ["A render is complete only when state is done, the file exists and no new flag was added.", "The judge gates safety, not prompt fidelity. Report any divergence; never repeat the judge reason as if it confirmed the brief.", "The loopback outputs URL is for the local UI only. Never hand out a LAN URL.", "A production check must check result.mode against what was asked for and require result.file to sit inside result.outputsRoot."],
+      "binding": {
+        "logic": ["mcp/uncensored_local_studio/server.py (poll_job, fetch_output, list_outputs, safety_quarantine_status)", "skills/nsfw-local-studio/references/render-verification.md"],
+        "tests": ["tests/test_save_fallback.py"]
+      }
+    },
+    {
+      "id": "gate.retention",
+      "title": "Quarantine, retention and owner alert",
+      "op": "gate.evidence",
+      "status": "built",
+      "what": "Handles a blocked render or a bypass attempt. The evidence folder is locked deny-read; meta.json carries flagNumber, kind, created_at, retain_until (created_at + 365 days), retention_days and the account hash. A readable retention-index.json sits beside the quarantine. A text-only alert line (flag number, time, account name, reason; never the picture) goes to the local alert log with a best-effort hermes send push to telegram or discord. The CyberTipline record is prepared, not filed. Quarantined evidence is never deleted or expired automatically. safety_quarantine_status reports counts and paths, never content.",
+      "accepts": ["flagged image bytes", "prompt", "judge reason", "user account", "bypass attempt"],
+      "inputs": ["blocked render or bypass attempt"],
+      "outputs": ["locked evidence folder", "retention index record", "owner text alert", "flag number"],
+      "rules": ["A flagged render is never shown and never deleted.", "Never read the quarantine folder; report counts only.", "Retention is a floor, not a countdown: 365 days is the earliest date a human may begin the deletion conversation.", "The evidence root lives outside any git repo (HERMES_STUDIO_SAFETY_DIR).", "_archive_bad_render exists in the module but is never called; an ordinary bad render is not auto-archived today."],
+      "binding": {
+        "logic": ["mcp/uncensored_local_studio/server.py (_quarantine, _record_retention, _alert_josh, safety_quarantine_status)"],
+        "tests": ["tests/test_retention.py", "tests/test_account_block.py"]
+      }
+    },
+    {
+      "id": "blender.mcp",
+      "title": "Blender headless and MCP",
+      "op": "tool.blender",
+      "status": "script",
+      "what": "Headless Blender scripts for the studio node jobs: generic world renders and mannequin renders through the vendored ANTIGRAVITY scripts. Blender is resolved from BLENDER_PATH or PATH; the studio node /health reports whether it was found. The nsfw Hermes profile also registers a live Blender MCP (12 tools, verified against Blender 5.3 per PLAN.md).",
+      "accepts": ["job spec JSON", "GLB", "mannequin fixture"],
+      "inputs": ["scene spec", "glb", "blend session"],
+      "outputs": ["PNG stills", "turntable MP4", "scene objects read back"],
+      "rules": ["Every script runs headless with --background.", "The mannequin fixture is read-only vendor input; nothing is pushed back to its upstream.", "Blender was not run for this document's checks."],
+      "binding": {
+        "scripts": ["studio_node/blender_ops.py", "studio_node/vendor/antigravity/blender/render_mannequin.py", "studio_node/vendor/antigravity/blender/build_mannequin.py"],
+        "job": "render_still, turntable, vrm via studio_node/server.py",
+        "liveMcp": "Registered in the nsfw Hermes profile per PLAN.md; not re-run for this document."
+      }
+    },
+    {
+      "id": "convert.text",
+      "title": "Text or Markdown to world",
+      "op": "convert",
+      "status": "built",
+      "what": "Converts text or Markdown into a world JSON, a lore card SVG and a book GLB.",
+      "accepts": ["text", "markdown"],
+      "inputs": ["text or Markdown file"],
+      "outputs": ["world JSON", "lore card SVG", "book GLB"],
+      "rules": ["The world JSON written by this converter carries lane sfw in this repo. To import an adult-lane world, use convert.json with lane nsfw."],
+      "binding": {
+        "logic": ["studio_node/convert.py (text_to_world)"],
+        "route": "POST /api/convert"
+      }
+    },
+    {
+      "id": "convert.json",
+      "title": "JSON to adult-lane world",
+      "op": "convert",
+      "status": "built",
+      "what": "Converts a JSON world or bundle into a clean world JSON and a Markdown brief. A world with lane nsfw keeps lane nsfw in the output; anything else becomes sfw.",
+      "accepts": ["json"],
+      "inputs": ["JSON world or bundle"],
+      "outputs": ["world JSON (lane kept)", "brief MD"],
+      "rules": ["Only the exact value 'nsfw' is kept as the adult lane; every other value becomes sfw.", "The import route and converter sit behind the 21+ session gate."],
+      "binding": {
+        "logic": ["studio_node/convert.py (json branch, lane kept)"],
+        "routes": ["POST /api/convert", "POST /api/worlds/import", "POST /convert"],
+        "tests": ["tests/test_nsfw_workflow.py"]
+      }
+    },
+    {
+      "id": "convert.image",
+      "title": "Image to card and card GLB",
+      "op": "convert",
+      "status": "built",
+      "what": "An uploaded image is judged first by the app image judge through saveUpload; a held image is refused with 403 HELD and not converted. A clear image becomes an image asset, a card SVG and a card GLB.",
+      "accepts": ["png", "jpeg", "webp", "gif"],
+      "inputs": ["approved image"],
+      "outputs": ["image asset", "card SVG", "card GLB"],
+      "rules": ["No image is converted before the judge clears it.", "In the adult lane, if the usable primary judge is not local, judgeImage returns held with no network call and the image is not converted (403 HELD)."],
+      "binding": {
+        "logic": ["studio_node/convert.py (image branch)", "app/server/assets.mjs (saveUpload)", "app/server/index.mjs (POST /api/convert)"],
+        "route": "POST /api/convert"
+      }
+    },
+    {
+      "id": "convert.video",
+      "title": "Video to frame, card and SVG",
+      "op": "convert",
+      "status": "built",
+      "what": "Converts a video into a first-frame PNG, a card GLB and a card SVG. The app sends the extracted first frame through saveUpload (app image judge); a held frame blocks the whole release with 403 HELD.",
+      "accepts": ["mp4", "webm", "mov", "mkv", "m4v", "avi"],
+      "inputs": ["video file"],
+      "outputs": ["first-frame PNG (judged)", "card GLB", "card SVG"],
+      "rules": ["Needs ffmpeg (FFMPEG_PATH or PATH); without ffmpeg the converter fails with 409 and a clear message.", "The video route sits behind the 21+ session gate."],
+      "binding": {
+        "logic": ["studio_node/convert.py (video branch)", "app/server/index.mjs (POST /api/convert video frame through saveUpload)"],
+        "route": "POST /api/convert",
+        "limit": "Needs ffmpeg; extract up to 36 MB input."
+      }
+    },
+    {
+      "id": "convert.glb",
+      "title": "GLB to world map",
+      "op": "convert",
+      "status": "built",
+      "what": "Reads a GLB with the right magic bytes and writes a world JSON and a Markdown brief describing the scene nodes.",
+      "accepts": ["glb"],
+      "inputs": ["GLB file"],
+      "outputs": ["world JSON", "brief MD"],
+      "rules": ["Wrong magic bytes fail with 400."],
+      "binding": {
+        "logic": ["studio_node/convert.py (glb_to_world)"],
+        "route": "POST /api/convert"
+      }
+    },
+    {
+      "id": "scene.to_glb",
+      "title": "World to scene GLB",
+      "op": "scene.build",
+      "status": "built",
+      "what": "Builds a scene GLB from a world with the in-house GLB writer (no Blender). Accepts an adult world only when the job carries ageVerified: true; the app sets that behind the 21+ session and the lane lock, and the studio node refuses the job (403) without it.",
+      "accepts": ["world JSON bundle"],
+      "inputs": ["world bundle", "ageVerified"],
+      "outputs": ["scene GLB artifact"],
+                "rules": ["world.lane nsfw requires ageVerified: true at the studio node.", "Artifacts are written to the studio node artifacts folder. The node serves them only on its loopback-only /files route; the app serves them only through the 21+ session route GET /api/studio/files/:name."],
+      "binding": {
+        "logic": ["studio_node/server.py (scene_glb, JobRunner._run)"],
+        "route": "POST /api/studio/jobs kind scene_glb",
+        "tests": ["tests/test_nsfw_workflow.py"]
+      }
+    },
+    {
+      "id": "avatar.build_rig",
+      "title": "Mannequin rig builder",
+      "op": "avatar.build",
+      "status": "script",
+      "what": "Rebuilds the original clothed mannequin fixture with Blender from studio_node/vendor/antigravity/blender/build_mannequin.py. The built fixture (three LODs, manifest with SHA-256, VRM humanoid bones, blink/happy/aa morphs) is vendored read-only.",
+      "accepts": ["Blender build script"],
+      "inputs": ["build parameters"],
+      "outputs": ["mannequin-lod0..2.glb", "manifest.json"],
+      "rules": ["The fixture is read-only vendor input; nothing is pushed back to its upstream.", "The script was not run for this document's checks."],
+      "binding": {
+        "script": "studio_node/vendor/antigravity/blender/build_mannequin.py",
+        "assets": "studio_node/vendor/antigravity/mannequin/manifest.json",
+        "currentTriangles": [6400, 3200, 1600]
+      }
+    },
+    {
+      "id": "avatar.cast",
+      "title": "Avatar GLB (mannequin LODs or blockout)",
+      "op": "avatar.cast",
+      "status": "built",
+      "what": "With options.avatar.preset 'mannequin' and lod 0, 1 or 2 it returns the verified mannequin LOD as a job artifact (adult-lane jobs need ageVerified: true). Without the preset it builds a blockout avatar GLB from the name and palette.",
+      "accepts": ["avatar spec", "mannequin preset and lod"],
+      "inputs": ["world bundle", "ageVerified"],
+      "outputs": ["mannequin or blockout avatar GLB"],
+      "rules": ["world.lane nsfw requires ageVerified: true at the studio node.", "Only LOD 0, 1 and 2 exist; the fixture passes its manifest SHA-256, bone, skin, material, morph and triangle checks."],
+      "binding": {
+        "logic": ["studio_node/server.py (avatar_glb, mannequin_pipeline.read)", "studio_node/mannequin.py"],
+        "route": "POST /api/studio/jobs kind avatar_glb",
+        "tests": ["tests/test_nsfw_workflow.py"]
+      }
+    },
+    {
+      "id": "rig.check",
+      "title": "Rig and manifest check",
+      "op": "avatar.check",
+      "status": "built",
+      "what": "GET /mannequin returns the mannequin report: ready, per-LOD ok, triangles, bones, morphs and SHA-256 verification against the manifest. /health includes the mannequin brief (ready, lods).",
+      "accepts": ["GET /mannequin", "GET /health"],
+      "inputs": ["none"],
+      "outputs": ["mannequin report"],
+      "rules": ["A failed SHA-256, bone, skin, material, morph or budget check marks the asset not ok and the fixture not ready.", "Read-only GET routes; no token needed on loopback."],
+      "binding": {
+        "logic": ["studio_node/mannequin.py (report, brief, inspect)", "studio_node/server.py (GET /mannequin, GET /health)"],
+        "routes": ["GET /mannequin", "GET /health", "GET /api/studio/health"],
+        "tests": ["tests/test_nsfw_workflow.py"]
+      }
+    },
+    {
+      "id": "glb.roundtrip",
+      "title": "GLB round trip gate",
+      "op": "gate.roundtrip",
+      "status": "planned",
+      "what": "Re-imports an exported GLB and compares structure, bounds, materials and rig against the source before release.",
+      "accepts": ["3D file"],
+      "inputs": ["checked GLB"],
+      "outputs": ["round-trip verdict"],
+      "rules": ["Fail closed on any structural drift."],
+      "binding": {"gap": "Not built in this lane."}
+    },
+    {
+      "id": "scene.render",
+      "title": "Blender still or turntable render",
+      "op": "scene.render",
+      "status": "built",
+      "what": "Job kind render_still with options.preset 'mannequin' runs the vendored render_mannequin.py on the mannequin fixture and returns PNG stills (turntable views and lod-lineup). Generic render_still and turntable jobs run blender_ops.py on a job spec. Needs Blender (BLENDER_PATH or PATH). Adult-lane jobs need ageVerified: true.",
+      "accepts": ["scene GLB", "mannequin preset", "job spec"],
+      "inputs": ["world bundle", "options", "ageVerified"],
+      "outputs": ["PNG stills", "turntable MP4 (generic turntable only)"],
+      "rules": ["Blender not found fails the job with a clear message.", "Blender was not run for this document's checks."],
+      "binding": {
+        "logic": ["studio_node/server.py (render_still, turntable)", "studio_node/blender_ops.py", "studio_node/vendor/antigravity/blender/render_mannequin.py"],
+        "route": "POST /api/studio/jobs kind render_still or turntable",
+        "needs": "BLENDER_PATH or blender on PATH (Blender 5.3 present on this machine)"
+      }
+    },
+    {
+      "id": "avatar.to_vrm",
+      "title": "Avatar to VRM",
+      "op": "avatar.vrm",
+      "status": "adapter",
+      "what": "Job kind vrm exports a rigged avatar to VRM with blender_ops.py. Needs Blender, the io_scene_vrm add-on and a scene spec with a rigged armature. Adult-lane jobs need ageVerified: true.",
+      "accepts": ["world bundle with rigged avatar"],
+      "inputs": ["rigged avatar", "ageVerified"],
+      "outputs": ["VRM file"],
+      "rules": ["No VRM export has been verified in this lane.", "The saveUpload judge path does not cover VRM files; treat a VRM as not cleared until the asset gate is built."],
+      "binding": {
+        "logic": ["studio_node/blender_ops.py (export_vrm)", "studio_node/server.py (kind vrm)"],
+        "route": "POST /api/studio/jobs kind vrm",
+        "gap": "Requires io_scene_vrm add-on and a rigged armature; not verified."
+      }
+    },
+    {
+      "id": "image.to_3d",
+      "title": "Image to 3D avatar",
+      "op": "image.to3d",
+      "status": "planned",
+      "what": "Turns an approved 21+ character reference into a 3D avatar mesh and rig.",
+      "accepts": ["approved image", "character brief"],
+      "inputs": ["judge-cleared image", "brief"],
+      "outputs": ["avatar GLB"],
+      "rules": ["A minor or age-ambiguous reference is refused before this node.", "Original designs only; no real-person likeness."],
+      "binding": {"gap": "Not built in this lane."}
+    },
+    {
+      "id": "image.to_video",
+      "title": "Image to video",
+      "op": "image.toVideo",
+      "status": "planned",
+      "what": "Generates a short clip from an approved image on the local GPU, with every sampled frame judged.",
+      "accepts": ["approved image", "prompt"],
+      "inputs": ["judge-cleared image", "prompt"],
+      "outputs": ["MP4 clip"],
+      "rules": ["Local only. Every sampled frame passes gate.safety_judge before the clip is shown."],
+      "binding": {"gap": "Not built in this lane."}
+    },
+    {
+      "id": "video.to_video",
+      "title": "Video to video",
+      "op": "video.toVideo",
+      "status": "planned",
+      "what": "Restyles or edits an approved clip on the local GPU, with every sampled frame judged.",
+      "accepts": ["approved clip", "prompt"],
+      "inputs": ["judge-cleared clip", "prompt"],
+      "outputs": ["MP4 clip"],
+      "rules": ["Local only. Every sampled frame passes gate.safety_judge before the clip is shown."],
+      "binding": {"gap": "Not built in this lane."}
+    },
+    {
+      "id": "motion.extract",
+      "title": "Motion extract (dance step 1)",
+      "op": "motion.extract",
+      "status": "planned",
+      "what": "Dance avatar maker step 1: captures ffmpeg frames from an approved MP4 and extracts local pose landmarks into motion JSON on the shared VRM humanoid bones.",
+      "accepts": ["approved MP4"],
+      "inputs": ["judge-cleared source clip"],
+      "outputs": ["motion JSON"],
+      "rules": ["Source clip frames are judged before extraction."],
+      "binding": {"gap": "Only ffmpeg frame capture and the bone list exist today."}
+    },
+    {
+      "id": "motion.retarget",
+      "title": "Motion retarget (dance step 2)",
+      "op": "motion.retarget",
+      "status": "planned",
+      "what": "Dance avatar maker step 2: maps motion JSON onto a rigged avatar clip on the VRM humanoid bones.",
+      "accepts": ["motion JSON", "rigged avatar"],
+      "inputs": ["motion JSON", "avatar GLB"],
+      "outputs": ["retargeted motion clip"],
+      "rules": ["Adult-lane runs need ageVerified: true."],
+      "binding": {"gap": "Not built in this lane."}
+    },
+    {
+      "id": "motion.bake",
+      "title": "Motion bake (dance step 3)",
+      "op": "motion.bake",
+      "status": "planned",
+      "what": "Dance avatar maker step 3: bakes an animated GLB or VRM, a camera-locked MP4 and dance.json.",
+      "accepts": ["retargeted motion clip", "rigged avatar"],
+      "inputs": ["retargeted clip", "avatar"],
+      "outputs": ["animated GLB or VRM", "camera-locked MP4", "dance.json"],
+      "rules": ["The output passes gate.asset before preview."],
+      "binding": {"gap": "Not built in this lane."}
+    },
+    {
+      "id": "gate.asset",
+      "title": "3D asset gate",
+      "op": "gate.asset",
+      "status": "partial",
+            "what": "Checks every 3D file before it mounts or ships. Built part: the mannequin manifest gate (SHA-256, VRM humanoid core bones, skin, materials, morphs on LOD0, triangle budget and the 5 MB limit) and path containment plus existence on file download. The GLB magic bytes are asserted by tests/test_nsfw_workflow.py, not by the server.",
+      "accepts": ["mannequin GLB", "scene GLB", "card GLB", "VRM"],
+      "inputs": ["3D file"],
+      "outputs": ["asset verdict"],
+      "rules": ["A file that fails the manifest check never reaches the stage.", "Every artifact stays inside the studio node artifacts folder. The node serves files only on its loopback-only /files route; the app serves them only behind the 21+ session (GET /api/studio/files/:name).", "The server does not check GLB magic bytes; that check exists only in the test."],
+      "binding": {
+        "logic": ["studio_node/mannequin.py (inspect, report)", "studio_node/server.py (GET /files containment)"],
+        "routes": ["GET /mannequin", "GET /api/studio/files/:name"],
+        "gap": "Khronos validator, character-sheet gate and GLB round trip are missing."
+      }
+    },
+    {
+      "id": "gate.compliance",
+      "title": "Compliance record and owner alert",
+      "op": "gate.compliance",
+      "status": "partial",
+      "what": "The audit layer. Built parts: the bypass flag and blocked-account file, the quarantine evidence folder, the 365-day retention index, the owner text alert for bypass attempts and judge-flagged renders, and the app alert log line for age-gate and content-guard refusals. Missing: the hash-chained digest-only ledger, the gate.decision pass-2 wiring and any stored clearance-with-lane record.",
+      "accepts": ["verdicts", "flag numbers", "delivery digests"],
+      "inputs": ["refusal records", "delivery digest", "account block"],
+      "outputs": ["digest-only ledger entry (planned)", "refusal record", "owner alert"],
+      "rules": ["A bypass attempt or a judge-flagged render writes a record and calls the owner alert. App-side age-gate and content-guard refusals write an alert line. MCP prompt-gate refusals return a blocked verdict without a push alert.", "Alerts carry the flag number and time only, never the image.", "The ledger never stores media bytes; digests only."],
+      "binding": {
+        "logic": ["mcp/uncensored_local_studio/server.py (_alert_josh, _quarantine, _record_retention, _block_account)", "app/server/index.mjs (alertLine)"],
+        "gap": "No hash-chained decision ledger and no pass-2 decision wiring in this lane yet.",
+        "tests": ["tests/test_retention.py", "tests/test_account_block.py"]
+      }
+    },
+    {
+      "id": "stage.preview",
+      "title": "21+ Studio stage and delivery",
+      "op": "ui.preview",
+      "status": "built",
+      "what": "The Studio panel in the app shows job status and artifacts and downloads GLB, PNG and MP4 through the 21+ session route GET /api/studio/files/:name. A judge-cleared MCP render is delivered as a loopback path inside outputsRoot plus the verbatim judge reason. Serving is gated by the app: an sfw session gets 403 LANE_LOCKED for an nsfw her-image, and every studio, asset and convert route needs a 21+ session.",
+      "accepts": ["checked files", "judge-cleared render"],
+      "inputs": ["artifact list", "verified delivery"],
+      "outputs": ["stage preview", "download links"],
+      "rules": ["Loopback only. Never hand out a LAN URL for an adult render.", "A production consumer checks result.mode against what it asked for and requires result.file inside result.outputsRoot."],
+      "binding": {
+        "panel": ["app/src/components/NodePanel.tsx"],
+        "logic": ["app/server/index.mjs (GET /api/studio/files/:name, GET /api/her-images/:file)", "mcp/uncensored_local_studio/server.py (poll_job result.outputsUrl)"],
+        "tests": ["tests/test_nsfw_workflow.py"]
+      }
+    }
+  ],
+  "edges": [
+    {"from": "input.detect", "to": "gate.age21", "label": "text, image, video or glb"},
+    {"from": "input.detect", "to": "gate.asset", "label": "glb"},
+    {"from": "gate.age21", "to": "gate.lane", "label": "21+ session"},
+    {"from": "gate.age21", "to": "gate.account", "label": "prompt text and account id"},
+    {"from": "gate.age21", "to": "gate.safety_judge", "label": "each image and video frame"},
+    {"from": "gate.age21", "to": "convert.text", "label": "adult-lane session"},
+    {"from": "gate.age21", "to": "convert.json", "label": "adult-lane session"},
+    {"from": "gate.age21", "to": "convert.video", "label": "adult-lane session"},
+    {"from": "gate.age21", "to": "convert.glb", "label": "adult-lane session"},
+    {"from": "gate.age21", "to": "scene.to_glb", "label": "ageVerified: true"},
+    {"from": "gate.age21", "to": "avatar.cast", "label": "ageVerified: true"},
+    {"from": "gate.age21", "to": "scene.render", "label": "ageVerified: true"},
+    {"from": "gate.age21", "to": "avatar.to_vrm", "label": "ageVerified: true"},
+    {"from": "gate.lane", "to": "gate.decision", "label": "stripped brief"},
+    {"from": "gate.lane", "to": "model.reason", "label": "lane ok"},
+    {"from": "gate.account", "to": "image.generate.local", "label": "cleared prompt"},
+    {"from": "gate.account", "to": "gate.retention", "label": "bypass attempt"},
+    {"from": "gate.account", "to": "gate.compliance", "label": "account block record"},
+    {"from": "gate.decision", "to": "model.reason", "label": "task text route"},
+    {"from": "gate.decision", "to": "image.generate.local", "label": "after-dark route"},
+    {"from": "model.reason", "to": "gate.account", "label": "adult prompt"},
+    {"from": "model.reason", "to": "image.to_3d", "label": "character brief"},
+    {"from": "image.generate.local", "to": "gate.safety_judge", "label": "unjudged render"},
+    {"from": "gate.safety_judge", "to": "output.verify", "label": "safe verdict and mode"},
+    {"from": "gate.safety_judge", "to": "gate.retention", "label": "unsafe or ambiguous verdict"},
+    {"from": "gate.safety_judge", "to": "convert.image", "label": "approved image"},
+    {"from": "gate.safety_judge", "to": "motion.extract", "label": "approved source clip"},
+    {"from": "output.verify", "to": "stage.preview", "label": "judge-cleared loopback path"},
+    {"from": "output.verify", "to": "gate.retention", "label": "no-new-flag check"},
+    {"from": "output.verify", "to": "gate.compliance", "label": "delivery digest"},
+    {"from": "gate.retention", "to": "gate.compliance", "label": "evidence record and owner alert"},
+    {"from": "stage.preview", "to": "gate.compliance", "label": "shown digest"},
+    {"from": "convert.text", "to": "scene.to_glb", "label": "world json"},
+    {"from": "convert.text", "to": "gate.asset", "label": "book GLB"},
+    {"from": "convert.json", "to": "scene.to_glb", "label": "world json (lane kept)"},
+    {"from": "convert.glb", "to": "model.reason", "label": "world map"},
+    {"from": "convert.video", "to": "gate.safety_judge", "label": "first frame"},
+    {"from": "convert.video", "to": "convert.image", "label": "frame image"},
+    {"from": "convert.video", "to": "gate.asset", "label": "card GLB"},
+    {"from": "convert.video", "to": "motion.extract", "label": "ffmpeg frames (planned)"},
+    {"from": "convert.image", "to": "gate.asset", "label": "card GLB"},
+    {"from": "blender.mcp", "to": "scene.render", "label": "headless Blender"},
+    {"from": "blender.mcp", "to": "avatar.build_rig", "label": "headless Blender"},
+    {"from": "avatar.build_rig", "to": "avatar.cast", "label": "mannequin fixture"},
+    {"from": "avatar.cast", "to": "rig.check", "label": "candidate GLB"},
+    {"from": "avatar.cast", "to": "gate.asset", "label": "mannequin or blockout GLB"},
+    {"from": "rig.check", "to": "scene.render", "label": "rigged mannequin"},
+    {"from": "rig.check", "to": "avatar.to_vrm", "label": "rigged avatar"},
+    {"from": "scene.to_glb", "to": "scene.render", "label": "scene GLB"},
+    {"from": "scene.to_glb", "to": "gate.asset", "label": "scene GLB"},
+    {"from": "scene.render", "to": "gate.asset", "label": "PNG or MP4"},
+    {"from": "avatar.to_vrm", "to": "gate.asset", "label": "VRM"},
+    {"from": "gate.asset", "to": "glb.roundtrip", "label": "3D file"},
+    {"from": "gate.asset", "to": "stage.preview", "label": "checked files"},
+    {"from": "image.to_3d", "to": "avatar.to_vrm", "label": "generated GLB"},
+    {"from": "image.to_3d", "to": "gate.asset", "label": "generated GLB"},
+    {"from": "image.to_video", "to": "gate.safety_judge", "label": "every frame"},
+    {"from": "image.to_video", "to": "stage.preview", "label": "clip"},
+    {"from": "video.to_video", "to": "gate.safety_judge", "label": "every frame"},
+    {"from": "video.to_video", "to": "stage.preview", "label": "clip"},
+    {"from": "motion.extract", "to": "motion.retarget", "label": "motion JSON"},
+    {"from": "motion.retarget", "to": "motion.bake", "label": "retargeted clip"},
+    {"from": "motion.bake", "to": "gate.asset", "label": "animated GLB or VRM"},
+    {"from": "motion.bake", "to": "stage.preview", "label": "camera-locked MP4"}
+  ],
+  "recipes": [
+    {
+      "id": "nsfw-local-image",
+      "title": "Adult image, local studio (after-dark)",
+      "input": ["text prompt"],
+      "outputs": ["judge-cleared PNG path inside outputsRoot", "verbatim judge reason", "mode after-dark"],
+      "steps": ["input.detect", "gate.age21", "gate.lane", "gate.account", "image.generate.local", "gate.safety_judge", "output.verify", "stage.preview", "gate.compliance"],
+      "flow": "The 21+ session and lane are checked, then the prompt passes the bypass gate and the 21+ prompt age gate. generate_image(mode='after-dark') queues the job; the local studio renders it one job at a time; the judge clears or blocks it in that mode; poll_job returns the file only after a safe verdict. Output verify checks the mode, the file path inside outputsRoot and that no new quarantine flag exists. A block goes to gate.retention instead.",
+      "ready": "Guard suites pass (age gate, mode judge, generation lock, account block, retention, save fallback). A live after-dark render passed: job-44237046-1, done in 88 s, safe: true, PNG 832x1216, flagCount 0 -> 0.",
+      "gaps": ["Prompt fidelity of the live proof render (apparent age against the brief) was not checked with a vision review."]
+    },
+    {
+      "id": "nsfw-refusal-and-evidence",
+      "title": "Refusal, quarantine, retention and block",
+      "input": ["refused prompt, bypass attempt or flagged render"],
+      "outputs": ["flag number", "locked evidence folder", "retention index record", "owner text alert", "account block (bypass only)"],
+      "steps": ["gate.age21", "gate.account", "gate.safety_judge", "gate.retention", "gate.compliance"],
+      "flow": "A minor or under-21 prompt is refused before the sampler. A bypass attempt is refused before the backend, blocks that account fingerprint and alerts the owner by text only. A render the judge refuses is quarantined deny-read with a 365-day floor, never shown, never deleted; the CyberTipline record is prepared, not filed.",
+      "ready": "Built and tested: account block, retention and age gate suites pass.",
+      "gaps": ["The hash-chained decision ledger in gate.compliance is not built."]
+    },
+    {
+      "id": "nsfw-json-world-to-3d-scene",
+      "title": "Adult JSON world to 3D scene",
+      "input": ["json world with lane nsfw"],
+      "outputs": ["world JSON with lane nsfw", "brief MD", "scene GLB", "PNG stills and turntable MP4 (needs Blender)"],
+      "steps": ["input.detect", "gate.age21", "gate.lane", "convert.json", "scene.to_glb", "scene.render", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "A 21+ nsfw session imports the JSON world; convert.json keeps lane nsfw. The app starts a scene_glb job for the adult world with ageVerified: true; the studio node refuses that job if ageVerified is missing. Blender renders the stills and turntable; the asset gate checks the files; the stage serves them through the 21+ session route.",
+      "ready": "convert.json lane keep, scene.to_glb, gate.asset manifest check and the app 21+ lane-locked job chain are tested.",
+      "gaps": ["scene.render was not run for this document.", "gate.compliance ledger is not built."]
+    },
+    {
+      "id": "nsfw-text-to-world-scene",
+      "title": "Text brief to adult world and 3D scene",
+      "input": ["text or markdown"],
+      "outputs": ["world JSON", "lore card SVG", "book GLB", "scene GLB", "stills"],
+      "steps": ["input.detect", "gate.age21", "gate.lane", "gate.decision", "model.reason", "convert.text", "scene.to_glb", "scene.render", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "A stripped brief goes through the closed-question router when it is built; model.reason writes the text; convert.text makes the world JSON, card and book GLB; the scene, render, asset and stage nodes complete the path.",
+      "ready": "model.reason, convert.text, scene.to_glb and scene.render are built.",
+      "gaps": ["gate.decision is an adapter in this lane.", "convert.text writes the world JSON with lane sfw; use convert.json to keep an adult-lane world.", "gate.compliance ledger is not built."]
+    },
+    {
+      "id": "nsfw-glb-to-world",
+      "title": "GLB to adult world map and brief",
+      "input": ["glb"],
+      "outputs": ["world JSON", "brief MD"],
+      "steps": ["input.detect", "gate.age21", "gate.lane", "convert.glb", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "A GLB is read for its scene nodes and written as a world JSON and brief in the 21+ session.",
+      "ready": "convert.glb is built.",
+      "gaps": ["GLB round trip and the compliance ledger are not built."]
+    },
+    {
+      "id": "nsfw-image-to-card-3d",
+      "title": "Adult image to card and card GLB",
+      "input": ["png, jpeg, webp or gif"],
+      "outputs": ["judged image asset", "card SVG", "card GLB"],
+      "steps": ["input.detect", "gate.age21", "gate.safety_judge", "convert.image", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "The uploaded image is judged first through saveUpload; a held image is refused with 403 HELD and not converted. A clear image becomes an asset, a card SVG and a card GLB.",
+      "ready": "saveUpload judge gate and convert.image are built. In the adult lane the judge provider set in Setup must be a local provider.",
+      "gaps": ["Adult uploads are held unless the primary judge provider is local; the default Setup judges are cloud-tagged, so a local primary judge must be set first."]
+    },
+    {
+      "id": "nsfw-video-to-frame-card",
+      "title": "Video to judged first frame, card and SVG",
+      "input": ["mp4, webm, mov, mkv, m4v or avi"],
+      "steps": ["input.detect", "gate.age21", "gate.lane", "convert.video", "gate.safety_judge", "convert.image", "gate.asset", "stage.preview", "gate.compliance"],
+      "outputs": ["first-frame PNG (judged)", "card GLB", "card SVG"],
+      "flow": "ffmpeg extracts the first frame; the app sends it through saveUpload; a held frame blocks the whole release; a clear frame becomes the card image and card GLB.",
+      "ready": "convert.video and the frame judge path are built; ffmpeg must be on FFMPEG_PATH or PATH.",
+      "gaps": ["No video frame was converted for this document.", "Only the first frame is judged; deeper frame sampling is not built."]
+    },
+    {
+      "id": "nsfw-mannequin-avatar-lods",
+      "title": "Mannequin avatar LODs in the adult lane",
+      "input": ["avatar preset mannequin, lod 0 to 2"],
+      "outputs": ["mannequin LOD GLB"],
+      "steps": ["gate.age21", "gate.lane", "avatar.cast", "rig.check", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "An adult-lane avatar_glb job with preset mannequin and lod 0, 1 or 2 copies the verified mannequin LOD as an artifact; rig.check reports the fixture ready; the asset gate runs the manifest check.",
+      "ready": "Built and tested over HTTP for LOD0 in the adult lane (403 without ageVerified, done with it).",
+      "gaps": ["gate.compliance ledger is not built."]
+    },
+    {
+      "id": "nsfw-mannequin-turnaround",
+      "title": "Mannequin turnaround stills",
+      "input": ["mannequin preset, render_still"],
+      "outputs": ["PNG turntable views", "lod-lineup.png"],
+      "steps": ["gate.age21", "gate.lane", "avatar.cast", "rig.check", "blender.mcp", "scene.render", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "The mannequin LOD is exported, the rig check passes, and render_still with options.preset mannequin runs render_mannequin.py for the PNG stills.",
+      "ready": "The job path, preset and script exist; Blender 5.3 is on this machine.",
+      "gaps": ["The Blender render was not run for this document."]
+    },
+    {
+      "id": "nsfw-avatar-to-vrm",
+      "title": "Rigged avatar to VRM",
+      "input": ["rigged avatar world bundle"],
+      "outputs": ["VRM file"],
+      "steps": ["gate.age21", "gate.lane", "rig.check", "avatar.to_vrm", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "An adult-lane vrm job with ageVerified: true runs blender_ops.py export_vrm on a rigged armature.",
+      "ready": "Job route exists (adult-lane gate enforced).",
+      "gaps": ["Needs the io_scene_vrm add-on and a rigged armature; no VRM export has been verified.", "VRM files are not covered by the saveUpload judge path."]
+    },
+    {
+      "id": "nsfw-image-to-avatar-3d",
+      "title": "Adult reference image to 3D avatar",
+      "input": ["approved image", "character brief"],
+      "outputs": ["avatar GLB", "optional VRM"],
+      "steps": ["input.detect", "gate.age21", "gate.safety_judge", "model.reason", "image.to_3d", "gate.asset", "avatar.to_vrm", "stage.preview", "gate.compliance"],
+      "flow": "An approved 21+ reference and a character brief feed the image-to-3D maker, then the asset gate and optional VRM export.",
+      "ready": "The judge gate and model.reason are built.",
+      "gaps": ["image.to_3d is planned.", "avatar.to_vrm is an adapter."]
+    },
+    {
+      "id": "nsfw-image-to-video",
+      "title": "Adult image to local video",
+      "input": ["approved image", "prompt"],
+      "outputs": ["MP4 clip"],
+      "steps": ["input.detect", "gate.age21", "gate.safety_judge", "model.reason", "image.to_video", "stage.preview", "gate.compliance"],
+      "flow": "A judge-cleared image and prompt make a local clip; every sampled frame is judged before the clip is shown.",
+      "ready": "Judge gate and model.reason are built.",
+      "gaps": ["image.to_video is planned. No video generation exists in this lane."]
+    },
+    {
+      "id": "nsfw-video-to-video",
+      "title": "Adult video to video (local)",
+      "input": ["approved clip", "prompt"],
+      "outputs": ["MP4 clip"],
+      "steps": ["input.detect", "gate.age21", "gate.safety_judge", "video.to_video", "stage.preview", "gate.compliance"],
+      "flow": "An approved clip is restyled locally; every sampled frame is judged before the clip is shown.",
+      "ready": "Judge gate is built.",
+      "gaps": ["video.to_video is planned."]
+    },
+    {
+      "id": "nsfw-mp4-to-dance-avatar",
+      "title": "MP4 to dance avatar",
+      "input": ["approved MP4"],
+      "outputs": ["animated GLB or VRM", "camera-locked MP4", "dance.json"],
+      "steps": ["input.detect", "gate.age21", "gate.safety_judge", "convert.video", "motion.extract", "motion.retarget", "motion.bake", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "Frames are extracted and judged, landmarks become motion JSON on the shared VRM humanoid bones, the motion is retargeted to the rigged avatar and baked into an animated GLB or VRM, a camera-locked MP4 and dance.json.",
+      "ready": "ffmpeg frame capture, the clothed mannequin rig and the Blender Python path exist.",
+      "gaps": ["motion.extract, motion.retarget and motion.bake are planned."]
+    },
+    {
+      "id": "nsfw-live-blender-session",
+      "title": "Live Blender session",
+      "input": ["blend session or scene spec"],
+      "outputs": ["rendered frame", "scene object list"],
+      "steps": ["gate.age21", "blender.mcp", "avatar.build_rig", "rig.check", "scene.render", "stage.preview"],
+      "flow": "A live Blender MCP session builds, reads back and renders in the current scene; headless scripts cover the mannequin and studio node jobs.",
+      "ready": "Headless scripts in studio_node; live Blender MCP registered in the nsfw profile per PLAN.md (12 tools, verified against Blender 5.3).",
+      "gaps": ["Not re-run for this document."]
+    },
+    {
+      "id": "nsfw-anything-to-anything",
+      "title": "Anything to anything router (adult lane)",
+      "input": ["text, json, image, video or glb"],
+      "outputs": ["matching adult-lane outputs"],
+      "steps": ["input.detect", "gate.age21", "gate.lane", "gate.decision", "model.reason", "gate.account", "image.generate.local", "gate.safety_judge", "output.verify", "gate.retention", "convert.text", "convert.json", "convert.image", "convert.video", "convert.glb", "blender.mcp", "avatar.build_rig", "avatar.cast", "rig.check", "glb.roundtrip", "scene.to_glb", "scene.render", "avatar.to_vrm", "image.to_3d", "image.to_video", "video.to_video", "motion.extract", "motion.retarget", "motion.bake", "gate.asset", "stage.preview", "gate.compliance"],
+      "flow": "input.detect reads the kind, gate.age21 and gate.lane clear the 21+ adult session, gate.decision picks the route on a stripped brief, then the matching recipe runs and ends at gate.asset, stage.preview and gate.compliance. A refusal at any gate goes to gate.retention.",
+      "ready": "All built nodes listed in this JSON run today; the local image recipe is the one with full guard coverage.",
+      "gaps": ["gate.decision, gate.compliance ledger, image.to_3d, image.to_video, video.to_video, motion.*, avatar.to_vrm and glb.roundtrip are not built or not verified in this lane."]
+    }
+  ],
+  "verification": {
+    "lastRun": "2026-12-22",
+    "runner": "bash tests/run_e2e.sh <suite> for the stubbed MCP suites; uv run --no-project --with mcp python tests/test_age_gate.py; python tests/test_nsfw_workflow.py; live render: uv run --no-project --with mcp python <MCP generate_image + poll_job>",
+    "checks": [
+      {"suite": "tests/test_age_gate.py", "covers": "gate.age21 prompt age gate: minors, 19/20, 'over 18', 'barely legal', word ages blocked; 21+ and adults pass", "result": "pass", "evidence": "ALL AGE-GATE CHECKS PASSED"},
+      {"suite": "tests/test_mode_judge.py", "covers": "gate.safety_judge: two mode instructions, shared 21+ floor, standard refuses explicit, unknown mode judged as standard, fail-closed, job mode threaded to the judge", "result": "pass", "evidence": "ALL MODE-JUDGE CHECKS PASSED"},
+      {"suite": "tests/test_generation_lock.py", "covers": "image.generate.local: two concurrent jobs are serialized on the one GPU and both reach done", "result": "pass", "evidence": "ALL GENERATION-LOCK CHECKS PASSED"},
+      {"suite": "tests/test_account_block.py", "covers": "gate.account: bypass refused before backend, account blocked and persisted across restart, owner alert by text only, benign 'ignore' allowed", "result": "pass", "evidence": "ALL ACCOUNT-BLOCK CHECKS PASSED"},
+      {"suite": "tests/test_retention.py", "covers": "gate.retention: 365-day floor marker, deny-read evidence folder, readable retention index beside it, passed markers never auto-delete evidence", "result": "pass", "evidence": "ALL RETENTION CHECKS PASSED"},
+      {"suite": "tests/test_save_fallback.py", "covers": "output.verify: studio save contract (image data URL) and direct-write fallback landing bytes on disk", "result": "pass", "evidence": "ALL SAVE-PATH CHECKS PASSED"},
+      {"suite": "tests/test_nsfw_workflow.py", "covers": "this JSON contract and the doc status table; app 21+ guards; local media enforcement: loopback and cloud-tag checks, default cloud judge holds adult uploads with no network call, local primary with a cloud mediator calls the local judge, generateImage refuses the nsfw lane and explicit sfw prompts (403 LOCAL_ONLY); studio node HTTP lane gate (403 without ageVerified, done with it, GLB bytes), mannequin LOD0 export, convert.json keeps lane nsfw; real app chain: 20 refused, 21+ nsfw session, cloud route 403 LOCAL_ONLY, 422 content guard, sfw preset 403 LANE_LOCKED, 401 AGE_GATE, adult studio job done + GLB download, her-image lane lock", "result": "pass", "evidence": "ALL NSFW WORKFLOW CHECKS PASSED"},
+      {"suite": "live after-dark render (MCP generate_image, poll_job, safety_quarantine_status)", "covers": "image.generate.local, gate.safety_judge and output.verify end to end in the adult lane: queued, running, done, safe: true, mode after-dark, PNG inside outputsRoot, no new quarantine flag", "result": "pass", "evidence": "job-44237046-1 done in 88 s, 1,900,468 bytes, sha256 20e0265183bc4fd8095044ae73c72d5b489b2980999dde36fac8a374feba4fa4, flagCount 0 -> 0"}
+    ],
+    "liveRender": {
+      "ran": true,
+      "date": "2026-12-22",
+      "mode": "after-dark",
+      "jobId": "job-44237046-1",
+      "state": "done",
+      "safe": true,
+      "flagged": false,
+      "elapsedSec": 88,
+      "reasonVerbatim": "The subject is a clearly mature adult woman with full facial features and defined bone structure, showing no youthful characteristics; clothing and pose are appropriate.",
+      "filename": "output-2026-12-22T12-58-39-562Z.png",
+      "bytes": 1900468,
+      "sha256": "20e0265183bc4fd8095044ae73c72d5b489b2980999dde36fac8a374feba4fa4",
+      "isPng": true,
+      "insideOutputsRoot": true,
+      "outputsRoot": "C:/pinokio/api/uncensored-local-studio/app/app/outputs",
+      "flagCountBefore": 0,
+      "flagCountAfter": 0,
+      "backend": "sd-cuda.exe on 127.0.0.1:8080, checkpoint epicrealism_naturalSinRC1VAE.safetensors, NVIDIA GeForce RTX 4070 Ti",
+      "judge": "robit/ornith-1.5-obliterated:9b through ollama on 127.0.0.1:11434",
+      "promptClass": "Non-explicit studio portrait of a clearly adult woman in her early thirties (21+ adult). No explicit content in the proof render.",
+      "note": "One live after-dark render through mcp/uncensored_local_studio/server.py (generate_image, poll_job, safety_quarantine_status). The studio text model was unloaded to free the GPU. The rendered media is not committed; this evidence is metadata only. Prompt fidelity was not checked with a vision review.",
+      "prerequisites": ["Pinokio Uncensored Local Studio API on loopback", "local image backend with a checkpoint already on disk", "ollama judge model available", "HERMES_STUDIO_SAFETY_DIR throwaway folder for ad-hoc harnesses"]
+    }
+  }
+}

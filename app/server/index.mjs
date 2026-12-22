@@ -943,6 +943,14 @@ const IMAGE_PRESETS = new Map([
 ]);
 
 app.post('/api/images/generate', adultOnly, async (req, res) => {
+  if (laneOf(req) === 'nsfw') {
+    return fail(
+      res,
+      403,
+      'Adult image generation is local only. Use the local Uncensored Local Studio, not the cloud image route.',
+      'LOCAL_ONLY',
+    );
+  }
   const world = worldById(req.body?.worldId);
   if (!world) return fail(res, 404, 'Open a world first.', 'NOT_FOUND');
   if (world.lane === 'nsfw' && laneOf(req) !== 'nsfw') return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');

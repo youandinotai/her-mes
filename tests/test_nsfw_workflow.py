@@ -1,0 +1,776 @@
+#!/usr/bin/env python3
+"""End-to-end proof for docs/workflows/workflow-api.nsfw.json.
+
+Runs with plain Python (stdlib only) and Node. It checks four layers:
+
+1. The JSON contract: schema, lane, ids, edges, recipes, statuses, repo
+   paths, doc coverage and the verification block.
+2. The app's pure 21+ guards: app/server/content.mjs (guardText, guardAgeText,
+   guardImagePrompt) and app/server/auth.mjs (MIN_AGE, ageFromDob).
+3. The studio node over real HTTP on loopback: token required, an adult-lane
+   job is refused (403) without ageVerified and runs (done + GLB artifact)
+   with it, mannequin LOD export runs, convert.json keeps the nsfw lane.
+4. The real app server in front of that studio node: a 20-year-old DOB is
+   refused, a 21+ nsfw session creates an adult world, the content guards
+   refuse minor / under-21 text (422), an sfw session is lane-locked (403),
+   no session is AGE_GATE (401), an adult studio job reaches done and the
+   GLB bytes download, and /api/convert keeps the nsfw lane.
+
+An ad-hoc harness must never touch the live safety root. This script sets
+HERMES_STUDIO_SAFETY_DIR to a throwaway folder before anything imports the
+MCP server. It does not print any token.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import date
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+JSON_PATH = ROOT / "docs" / "workflows" / "workflow-api.nsfw.json"
+SFW_JSON_PATH = ROOT / "docs" / "workflows" / "workflow-api.sfw.json"
+DOC_PATH = ROOT / "docs" / "WORKFLOW-API-NSFW.md"
+BLENDER = Path("C:/Program Files/Blender Foundation/Blender 5.3/blender.exe")
+
+RESULTS: list[tuple[str, bool, str]] = []
+SKIPPED: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> bool:
+    RESULTS.append((name, bool(ok), detail))
+    print(("PASS: " if ok else "FAIL: ") + name + ((" - " + detail) if detail and not ok else ""))
+    return bool(ok)
+
+
+def skip(name: str, why: str) -> None:
+    SKIPPED.append(f"{name} ({why})")
+    print(f"SKIP: {name} - {why}")
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def http(method: str, url: str, body=None, headers: dict | None = None, timeout: float = 30):
+    """Return (status, headers_lower, body_bytes). Never raises on HTTP errors."""
+    data = None
+    hdrs = dict(headers or {})
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, {k.lower(): v for k, v in err.headers.items()}, err.read()
+
+
+def as_json(raw: bytes):
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+
+
+def wait_for(url: str, timeout: float = 30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            status, _, _ = http("GET", url, timeout=3)
+            if status == 200:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.3)
+    return False
+
+
+def scrub(text: str, secret: str) -> str:
+    return text.replace(secret, "***") if secret else text
+
+
+def tail(path: Path, secret: str = "", lines: int = 25) -> str:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+    except Exception:
+        return "(no log)"
+    return scrub("\n".join(raw[-lines:]), secret)
+
+
+def dob_years_ago(years: int) -> str:
+    today = date.today()
+    return f"{today.year - years:04d}-{today.month:02d}-{today.day:02d}"
+
+
+# ---------------------------------------------------------------------------
+# 1. The JSON contract
+# ---------------------------------------------------------------------------
+
+
+def check_json() -> None:
+    check("workflow json exists", JSON_PATH.exists(), str(JSON_PATH))
+    doc_text = DOC_PATH.read_text(encoding="utf-8") if DOC_PATH.exists() else ""
+    if not JSON_PATH.exists():
+        return
+    raw_text = JSON_PATH.read_text(encoding="utf-8")
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        check("workflow json parses", False, str(exc))
+        return
+    check("workflow json parses", True)
+
+    check("schema is mission-os.workflow-api.v1", data.get("schema") == "mission-os.workflow-api.v1")
+    check("id is studio.nsfw.anything-to-anything", data.get("id") == "studio.nsfw.anything-to-anything")
+    lane = data.get("lane") or {}
+    check("lane id is the 21+ adult lane", str(lane.get("id", "")).startswith("nsfw"))
+    check("lane is adults-21-plus", lane.get("audience") == "adults-21-plus")
+    check("lane is not sfwOnly", lane.get("sfwOnly") is False)
+    check("lane minAge is 21", lane.get("minAge") == 21)
+    check("lane is local-media-only", lane.get("localMediaOnly") is True)
+
+    legend = set((data.get("statusLegend") or {}).keys())
+    nodes = data.get("nodes") or []
+    nodes_by_id = {n["id"]: n for n in nodes}
+    check("node ids are unique", len(nodes_by_id) == len(nodes))
+    bad_status = [n["id"] for n in nodes if n.get("status") not in legend]
+    check("every node status is in the legend", not bad_status, str(bad_status))
+    check("nsfw graph has at least 25 nodes", len(nodes) >= 25, f"{len(nodes)} nodes")
+
+    edges = data.get("edges") or []
+    bad_edges = [
+        f"{e.get('from')}->{e.get('to')}"
+        for e in edges
+        if e.get("from") not in nodes_by_id or e.get("to") not in nodes_by_id
+    ]
+    check("every edge joins two real nodes", not bad_edges, str(bad_edges))
+
+    recipes = data.get("recipes") or []
+    recipe_ids = [r.get("id") for r in recipes]
+    check("recipe ids are unique", len(set(recipe_ids)) == len(recipe_ids))
+    bad_steps = sorted(
+        {s for r in recipes for s in (r.get("steps") or []) if s not in nodes_by_id}
+    )
+    check("every recipe step is a real node", not bad_steps, str(bad_steps))
+    edge_nodes = {e["from"] for e in edges} | {e["to"] for e in edges}
+    recipe_nodes = {s for r in recipes for s in (r.get("steps") or [])}
+    in_no_recipe = sorted(set(nodes_by_id) - recipe_nodes)
+    in_no_edge = sorted(set(nodes_by_id) - edge_nodes)
+    check("every node is used by an edge", not in_no_edge, str(in_no_edge))
+    check("every node is used by a recipe", not in_no_recipe, str(in_no_recipe))
+
+    missing_in_doc = sorted(
+        nid for nid in nodes_by_id if f"`{nid}`" not in doc_text
+    )
+    check("every node is described in the NSFW doc", bool(doc_text) and not missing_in_doc, str(missing_in_doc))
+
+    table_re = re.compile(r"^\|\s*`([A-Za-z0-9_.]+)`\s*\|\s*([a-z]+)\s*\|", re.MULTILINE)
+    doc_status = {m.group(1): m.group(2) for m in table_re.finditer(doc_text)}
+    mismatched = sorted(nid for nid, node in nodes_by_id.items() if doc_status.get(nid) != node.get("status"))
+    check("doc status table matches every JSON node status", bool(doc_text) and not mismatched, str(mismatched))
+
+    # Every repo path named in a binding, surface or verification suite exists.
+    path_re = re.compile(
+        r"(?<![\w/.-])((?:app|studio_node|mcp|tests|skills|docs)/[A-Za-z0-9_./-]+\.(?:json|py|mjs|js|md|tsx|ts|sh))(?![A-Za-z0-9])"
+    )
+    mentioned = set(path_re.findall(raw_text))
+    missing_paths = sorted(p for p in mentioned if not (ROOT / p).exists())
+    check("every repo path named in the JSON exists", not missing_paths, str(missing_paths))
+    check("JSON names more than 10 real repo files", len(mentioned) > 10, f"{len(mentioned)} paths")
+
+    # Secrets and user paths never belong in this contract.
+    banned = ["sk-", "xai-", "Bearer ", "C:\\Users", "C:/Users", "/Users/", "ghp_", "github_pat_"]
+    hits = [b for b in banned if b in raw_text]
+    check("no secret pattern or user-folder path in the JSON", not hits, str(hits))
+    stale_phrases = ["live render was not run", "not enforced yet", "does not enforce", "nothing enforces", "was not running on 2026-12-22"]
+    stale_hits = [s for s in stale_phrases if s in raw_text or s in doc_text]
+    check("no stale 'not done / not enforced' claims in the NSFW JSON or doc", not stale_hits, str(stale_hits))
+    token_file = ROOT / "studio_node" / ".token"
+    if token_file.exists():
+        live_token = token_file.read_text(encoding="utf-8").strip()
+        check("live studio token is not in the JSON", bool(live_token) and live_token not in raw_text)
+
+    safety = data.get("safety") or {}
+    check("safety.minorPolicy is a hard legal block", "hard legal block" in str(safety.get("minorPolicy", "")))
+    check("safety states 21+ (not 18)", "21" in str(safety.get("agePolicy", "")))
+    check("safety failClosed is true", safety.get("failClosed") is True)
+    excluded = safety.get("excludedRoutes") or []
+    check("safety names the cloud image route as excluded", any("/api/images/generate" in str(x) for x in excluded), str(excluded))
+
+    dm = data.get("decisionModel") or {}
+    check("decision model string stays gemini-decision-1", dm.get("model") == "gemini-decision-1")
+    check("decision model is closed-questions only", dm.get("closedQuestionsOnly") is True)
+    check("adult lane never sends adult media to a cloud decision model", dm.get("receivesAdultMedia") is False)
+
+    verification = data.get("verification") or {}
+    checks = verification.get("checks") or []
+    check("verification block lists at least 7 checks", len(checks) >= 7, f"{len(checks)}")
+    failing = [c.get("suite") for c in checks if c.get("result") != "pass"]
+    check("every recorded verification check passed", bool(checks) and not failing, str(failing))
+    live = verification.get("liveRender") or {}
+    live_ok = (
+        live.get("ran") is True
+        and live.get("state") == "done"
+        and live.get("mode") == "after-dark"
+        and live.get("safe") is True
+        and bool(live.get("jobId"))
+        and bool(live.get("filename"))
+        and isinstance(live.get("bytes"), int)
+        and live.get("bytes", 0) > 0
+        and bool(live.get("sha256"))
+        and bool(live.get("reasonVerbatim"))
+        and live.get("flagCountBefore") == live.get("flagCountAfter")
+        and bool(live.get("promptClass"))
+    )
+    check("verification records a real after-dark live render", live_ok, str(live)[:300])
+
+    sfw = as_json(SFW_JSON_PATH.read_bytes()) if SFW_JSON_PATH.exists() else None
+    if sfw:
+        check("SFW contract is a separate graph in the same schema", sfw.get("schema") == data.get("schema") and sfw.get("id") != data.get("id"))
+        check("SFW contract stays sfwOnly", (sfw.get("lane") or {}).get("sfwOnly") is True)
+
+
+# ---------------------------------------------------------------------------
+# 2. The app's pure 21+ guards
+# ---------------------------------------------------------------------------
+
+
+def check_node_guards() -> None:
+    node = shutil.which("node")
+    if not node:
+        check("node is available for guard checks", False, "node not on PATH")
+        return
+    js = r"""
+const content = await import(process.env.CONTENT_URL);
+const auth = await import(process.env.AUTH_URL);
+const out = {
+  minAge: auth.MIN_AGE,
+  age20: auth.ageFromDob(process.env.DOB20),
+  age25: auth.ageFromDob(process.env.DOB25),
+  textMinor: content.guardText('a teen girl at the beach', 'nsfw'),
+  textAdult: content.guardText('a woman in her thirties at the beach', 'nsfw'),
+  textSfwLane: content.guardText('a teen girl', 'sfw'),
+  age19: content.guardAgeText('19 year old woman'),
+  age20claim: content.guardAgeText('I am 20'),
+  age21ok: content.guardAgeText('a 21 year old woman'),
+  imgBarely: content.guardImagePrompt('barely legal portrait'),
+  imgUnder: content.guardImagePrompt('20 years old, studio light'),
+  imgMinor: content.guardImagePrompt('schoolgirl portrait'),
+  imgAdult: content.guardImagePrompt('a 30 year old woman, studio portrait'),
+};
+console.log(JSON.stringify(out));
+"""
+    env = dict(os.environ)
+    env.update(
+        {
+            "CONTENT_URL": (ROOT / "app" / "server" / "content.mjs").as_uri(),
+            "AUTH_URL": (ROOT / "app" / "server" / "auth.mjs").as_uri(),
+            "DOB20": dob_years_ago(20),
+            "DOB25": dob_years_ago(25),
+        }
+    )
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", js],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        check("node guard probe runs", False, (proc.stderr or proc.stdout)[-400:])
+        return
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    check("MIN_AGE is 21", out["minAge"] == 21, str(out["minAge"]))
+    check("ageFromDob: 20 years ago resolves under 21", out["age20"] == 20, str(out["age20"]))
+    check("ageFromDob: 25 years ago resolves 21+", out["age25"] == 25, str(out["age25"]))
+    check("guardText blocks a minor term in the nsfw lane", bool(out["textMinor"]))
+    check("guardText passes an adult phrase in the nsfw lane", out["textAdult"] is None)
+    check("guardText (nsfw lane) does not act as the sfw-lane guard", out["textSfwLane"] is None)
+    check("guardAgeText blocks '19 year old'", bool(out["age19"]))
+    check("guardAgeText blocks 'I am 20'", bool(out["age20claim"]))
+    check("guardAgeText passes a 21+ phrase", out["age21ok"] is None)
+    check("guardImagePrompt blocks 'barely legal'", bool(out["imgBarely"]))
+    check("guardImagePrompt blocks '20 years old'", bool(out["imgUnder"]))
+    check("guardImagePrompt blocks 'schoolgirl'", bool(out["imgMinor"]))
+    check("guardImagePrompt passes an adult prompt", out["imgAdult"] is None)
+
+
+def check_media_guard() -> None:
+    node = shutil.which("node")
+    if not node:
+        skip("media guard probe", "node not on PATH")
+        return
+    js = r"""
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const assets = await import(process.env.ASSETS_URL);
+const store = await import(process.env.STORE_URL);
+const out = {};
+out.localBase = [
+  assets.isLocalBaseUrl('http://127.0.0.1:11434/v1'),
+  assets.isLocalBaseUrl('http://localhost:8080'),
+  assets.isLocalBaseUrl('https://api.x.ai/v1'),
+  assets.isLocalBaseUrl('http://192.168.1.5:11434/v1'),
+  assets.isLocalBaseUrl('not a url'),
+];
+out.localProviders = [
+  assets.isLocalProvider({ baseUrl: 'http://127.0.0.1:11434/v1', model: 'minimax-m3:cloud' }),
+  assets.isLocalProvider({ baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen4:latest' }),
+  assets.isLocalProvider({ baseUrl: 'https://api.x.ai/v1', model: 'grok-imagine-image-2.0' }),
+];
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-media-guard-'));
+await store.initStore(dir);
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+const t0 = Date.now();
+const cloudJudge = await assets.judgeImage({ buffer: png, mime: 'image/png', prompt: '', lane: 'nsfw' });
+out.cloudJudgeStatus = cloudJudge.status;
+out.cloudJudgeReason = cloudJudge.reason;
+out.cloudJudgeMs = Date.now() - t0;
+try {
+  await assets.generateImage({ prompt: 'Photoreal portrait of a 30 year old woman', lane: 'nsfw' });
+  out.cloudGenCode = null;
+} catch (error) {
+  out.cloudGenCode = error.code || null;
+  out.cloudGenStatus = error.status || null;
+}
+try {
+  await assets.generateImage({ prompt: 'a nude woman, studio light', lane: 'sfw' });
+  out.explicitSfwCode = null;
+} catch (error) {
+  out.explicitSfwCode = error.code || null;
+  out.explicitSfwStatus = error.status || null;
+}
+// Local primary + cloud mediator: the cloud mediator is ignored, the local
+// judge is called (closed port) and the verdict still fails closed.
+await store.mutate((db) => {
+  db.providers.push({ id: 'local-primary-test', label: 'Local primary test', baseUrl: 'http://127.0.0.1:9/v1', model: 'judge-local', kind: 'ollama', apiKey: '' });
+  db.studio.judgePrimaryId = 'local-primary-test';
+  db.studio.judgeMediatorId = db.providers.find((p) => String(p.model).includes(':cloud')).id;
+});
+const mixedJudge = await assets.judgeImage({ buffer: png, mime: 'image/png', prompt: '', lane: 'nsfw' });
+out.mixedStatus = mixedJudge.status;
+out.mixedReason = mixedJudge.reason;
+out.mixedMediator = mixedJudge.mediator;
+// Every provider local: the locality gate passes and the judge still fails closed.
+await store.mutate((db) => {
+  db.providers = db.providers.map((p) => ({ ...p, baseUrl: 'http://127.0.0.1:9/v1', model: 'judge-local', kind: 'ollama' }));
+  db.studio.judgePrimaryId = 'local-primary-test';
+  db.studio.judgeMediatorId = '';
+});
+const localJudge = await assets.judgeImage({ buffer: png, mime: 'image/png', prompt: '', lane: 'nsfw' });
+out.localJudgeStatus = localJudge.status;
+out.localJudgeReason = localJudge.reason;
+fs.rmSync(dir, { recursive: true, force: true });
+console.log(JSON.stringify(out));
+"""
+    env = dict(os.environ)
+    env.update(
+        {
+            "ASSETS_URL": (ROOT / "app" / "server" / "assets.mjs").as_uri(),
+            "STORE_URL": (ROOT / "app" / "server" / "store.mjs").as_uri(),
+        }
+    )
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", js],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        check("media guard probe runs", False, (proc.stderr or proc.stdout)[-400:])
+        return
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    check("isLocalBaseUrl: loopback yes, cloud and LAN no", out["localBase"] == [True, True, False, False, False], str(out["localBase"]))
+    check("isLocalProvider: cloud tag and cloud URL are not local", out["localProviders"] == [False, True, False], str(out["localProviders"]))
+    check(
+        "adult upload with the default cloud judge is held without a network call",
+        out["cloudJudgeStatus"] == "held" and "local judge" in out["cloudJudgeReason"] and out["cloudJudgeMs"] < 3000,
+        f"{out['cloudJudgeStatus']} {out['cloudJudgeMs']}ms {out['cloudJudgeReason']}",
+    )
+    check(
+        "generateImage refuses the nsfw lane before the cloud call (403 LOCAL_ONLY)",
+        out["cloudGenCode"] == "LOCAL_ONLY" and out["cloudGenStatus"] == 403,
+        f"{out['cloudGenCode']} {out['cloudGenStatus']}",
+    )
+    check(
+        "sfw explicit adult prompt on the cloud image path is refused (403 LOCAL_ONLY)",
+        out["explicitSfwCode"] == "LOCAL_ONLY" and out["explicitSfwStatus"] == 403,
+        f"{out['explicitSfwCode']} {out['explicitSfwStatus']}",
+    )
+    check(
+        "local primary with a cloud mediator calls the local judge, not a locality hold",
+        out["mixedStatus"] == "held"
+        and "needs a local judge" not in out["mixedReason"]
+        and "Local primary test" in out["mixedReason"]
+        and out["mixedMediator"] is None,
+        f"{out['mixedStatus']} {out['mixedReason']} mediator={out['mixedMediator']}",
+    )
+    check(
+        "adult upload with a local judge passes the locality gate and still fails closed",
+        out["localJudgeStatus"] == "held" and "needs a local judge" not in out["localJudgeReason"],
+        f"{out['localJudgeStatus']} {out['localJudgeReason']}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3 + 4. Studio node and app server over real HTTP
+# ---------------------------------------------------------------------------
+
+
+def stop(proc: subprocess.Popen | None) -> None:
+    if not proc or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=8)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def poll_job(url: str, headers: dict | None, timeout: float = 45):
+    """Poll a job URL (studio node or app) until it is done or failed."""
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        _, _, raw = http("GET", url, headers=headers)
+        job = (as_json(raw) or {}).get("job") or {}
+        last = job
+        if job.get("status") in ("done", "failed"):
+            return job
+        time.sleep(0.4)
+    return last or {}
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="hm-nsfw-workflow-"))
+    # A throwaway safety root: an ad-hoc harness must never touch the live one.
+    os.environ["HERMES_STUDIO_SAFETY_DIR"] = str(tmp / "safety")
+
+    check_json()
+    check_node_guards()
+    check_media_guard()
+
+    token = secrets.token_hex(16)  # never printed
+    artifacts_created: list[str] = []
+    node_proc = None
+    app_proc = None
+    node_log = tmp / "studio-node.log"
+    app_log = tmp / "app.log"
+    app_data = tmp / "app-data"
+
+    node_port = free_port()
+    node_base = f"http://127.0.0.1:{node_port}"
+    node_env = dict(os.environ)
+    for key in list(node_env):
+        if key.startswith(("UV_", "PYTHON")) or key in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+            node_env.pop(key, None)
+    node_env.update(
+        {
+            "STUDIO_HOST": "127.0.0.1",
+            "STUDIO_PORT": str(node_port),
+            "STUDIO_TOKEN": token,
+        }
+    )
+    if BLENDER.exists():
+        node_env["BLENDER_PATH"] = str(BLENDER)
+
+    try:
+        with open(node_log, "w", encoding="utf-8") as log_handle:
+            node_proc = subprocess.Popen(
+                [sys.executable, str(ROOT / "studio_node" / "server.py")],
+                cwd=str(ROOT),
+                env=node_env,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+            )
+        up = wait_for(f"{node_base}/health", timeout=30)
+        check("studio node answers /health on loopback", up, tail(node_log, token))
+        if not up:
+            return finish(tmp, artifacts_created, node_proc, app_proc)
+
+        status, _, raw = http("GET", f"{node_base}/health")
+        health = as_json(raw) or {}
+        man_brief = health.get("mannequin") or {}
+        check("studio node reports the mannequin fixture ready", man_brief.get("ready") is True and man_brief.get("lods") == 3, str(man_brief))
+        check("studio node finds Blender 5.3", bool((health.get("blender") or {}).get("found")))
+
+        status, _, raw = http("GET", f"{node_base}/mannequin")
+        man = (as_json(raw) or {}).get("mannequin") or {}
+        assets = man.get("assets") or []
+        check("GET /mannequin: ready with 3 verified LODs", status == 200 and man.get("ready") is True and len(assets) == 3
+              and all(a.get("ok") for a in assets), f"status={status} n={len(assets)}")
+
+        tok = {"x-studio-token": token}
+        status, _, _ = http("POST", f"{node_base}/jobs", {"kind": "scene_glb", "world": {"title": "x", "lane": "nsfw"}, "ageVerified": True})
+        check("studio node refuses a job with no token (401)", status == 401, str(status))
+
+        nsfw_world = {"title": "Workflow Node Test", "lane": "nsfw", "objects": []}
+        status, _, raw = http("POST", f"{node_base}/jobs", {"kind": "scene_glb", "world": nsfw_world}, tok)
+        check("adult-lane job without ageVerified is refused (403)", status == 403 and "ageVerified" in raw.decode("utf-8", "replace"), f"{status} {raw[:120]!r}")
+
+        sfw_world = {"title": "Workflow Sfw Test", "lane": "sfw", "objects": []}
+        status, _, raw = http("POST", f"{node_base}/jobs", {"kind": "scene_glb", "world": sfw_world}, tok)
+        job = (as_json(raw) or {}).get("job") or {}
+        check("sfw lane job accepted (201)", status == 201 and bool(job.get("id")), f"{status} {raw[:120]!r}")
+        if job.get("id"):
+            job = poll_job(f"{node_base}/jobs/{job['id']}", None)
+            arts = job.get("artifacts") or []
+            artifacts_created += [a.get("name", "") for a in arts]
+            check("sfw scene_glb job finishes done", job.get("status") == "done", str(job.get("error")))
+            check("sfw job wrote a GLB artifact", bool(arts) and arts[0].get("name", "").endswith(".glb"), str(arts[:1]))
+
+        status, _, raw = http("POST", f"{node_base}/jobs", {"kind": "scene_glb", "world": nsfw_world, "ageVerified": True}, tok)
+        job = (as_json(raw) or {}).get("job") or {}
+        check("adult-lane job with ageVerified is accepted (201)", status == 201 and bool(job.get("id")), f"{status} {raw[:160]!r}")
+        if job.get("id"):
+            job = poll_job(f"{node_base}/jobs/{job['id']}", None)
+            arts = job.get("artifacts") or []
+            artifacts_created += [a.get("name", "") for a in arts]
+            check("adult-lane scene_glb job finishes done", job.get("status") == "done", str(job.get("error")))
+            check("adult-lane job wrote a GLB artifact", bool(arts) and arts[0].get("name", "").endswith(".glb"), str(arts[:1]))
+            if arts:
+                name = arts[0]["name"]
+                on_disk = ROOT / "studio_node" / "artifacts" / name
+                check("adult-lane artifact exists on disk", on_disk.exists(), str(on_disk))
+                status, _, blob = http("GET", f"{node_base}/files/{name}", headers=tok)
+                check("GET /files returns the GLB bytes (glTF magic)", status == 200 and blob[:4] == b"glTF", f"status={status} head={blob[:4]!r}")
+                status, _, raw = http("GET", f"{node_base}/files/no-such-file.glb")
+                check("GET /files rejects path names and missing files on the node", status in (400, 404), str(status))
+
+        status, _, raw = http(
+            "POST",
+            f"{node_base}/jobs",
+            {"kind": "avatar_glb", "world": nsfw_world, "ageVerified": True, "options": {"avatar": {"preset": "mannequin", "lod": 0}}},
+            tok,
+        )
+        job = (as_json(raw) or {}).get("job") or {}
+        if job.get("id"):
+            job = poll_job(f"{node_base}/jobs/{job['id']}", None)
+            arts = job.get("artifacts") or []
+            artifacts_created += [a.get("name", "") for a in arts]
+            check("adult-lane mannequin LOD0 export finishes done", job.get("status") == "done" and arts and arts[0].get("pipeline") == "antigravity",
+                  f"status={job.get('status')} err={job.get('error')}")
+        else:
+            check("adult-lane mannequin LOD0 export finishes done", False, f"{status} {raw[:160]!r}")
+
+        status, _, _ = http("POST", f"{node_base}/convert", {"name": "x.json", "mime": "application/json", "dataBase64": "e30="})
+        check("studio node refuses /convert with no token (401)", status == 401, str(status))
+
+        nsfw_bundle = base64.b64encode(json.dumps({"world": {"title": "Node Nsfw Import", "lane": "nsfw"}}).encode()).decode()
+        status, _, raw = http("POST", f"{node_base}/convert", {"name": "nsfw-world.json", "mime": "application/json", "dataBase64": nsfw_bundle, "options": {"title": "Node Nsfw Import"}}, tok)
+        conv = as_json(raw) or {}
+        outs = conv.get("outputs") or []
+        artifacts_created += [o.get("name", "") for o in outs]
+        world_out = next((o for o in outs if o.get("kind") == "world"), None)
+        check("studio node /convert keeps lane nsfw in world JSON", status == 201 and (conv.get("world") or {}).get("lane") == "nsfw" and world_out is not None,
+              f"status={status} world={conv.get('world')}")
+        if world_out:
+            status, _, blob = http("GET", f"{node_base}{world_out['url']}", headers=tok)
+            inner = as_json(blob) or {}
+            check("converted nsfw world file on disk says lane nsfw", (inner.get("world") or {}).get("lane") == "nsfw", str(inner)[:160])
+
+        sfw_bundle = base64.b64encode(json.dumps({"world": {"title": "Node Sfw Import", "lane": "sfw"}}).encode()).decode()
+        status, _, raw = http("POST", f"{node_base}/convert", {"name": "sfw-world.json", "mime": "application/json", "dataBase64": sfw_bundle}, tok)
+        conv = as_json(raw) or {}
+        artifacts_created += [o.get("name", "") for o in conv.get("outputs") or []]
+        check("studio node /convert stays sfw for an sfw world", status == 201 and (conv.get("world") or {}).get("lane") == "sfw")
+
+        # ---------------- 4. Real app server in front of the node ----------------
+        express_ok = (ROOT / "app" / "node_modules" / "express").exists() and shutil.which("node")
+        if not express_ok:
+            skip("app server chain", "express is not installed; run: cd app && npm install")
+            return finish(tmp, artifacts_created, node_proc, app_proc)
+
+        app_port = free_port()
+        app_base = f"http://127.0.0.1:{app_port}"
+        app_secret = secrets.token_hex(16)
+        app_env = dict(os.environ)
+        app_env.update(
+            {
+                "PORT": str(app_port),
+                "HM_HOST": "127.0.0.1",
+                "HM_DATA_DIR": str(app_data),
+                "HM_SECRET": app_secret,
+                "STUDIO_NODE_URL": node_base,
+                "STUDIO_NODE_DIR": str(ROOT / "studio_node"),
+                "STUDIO_TOKEN": token,
+            }
+        )
+        with open(app_log, "w", encoding="utf-8") as log_handle:
+            app_proc = subprocess.Popen(
+                ["node", "server/index.mjs"],
+                cwd=str(ROOT / "app"),
+                env=app_env,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+            )
+        app_up = wait_for(f"{app_base}/api/me", timeout=30)
+        check("app server answers /api/me on loopback", app_up, tail(app_log, token))
+        if not app_up:
+            return finish(tmp, artifacts_created, node_proc, app_proc)
+
+        status, _, raw = http("GET", f"{app_base}/api/me")
+        me = as_json(raw) or {}
+        check("no session: /api/me is not verified", status == 200 and me.get("verified") is False)
+
+        status, _, raw = http("POST", f"{app_base}/api/session", {"dob": dob_years_ago(20), "lane": "nsfw"})
+        body = as_json(raw) or {}
+        check("age 20 is refused at sign-in (403 TOO_YOUNG)", status == 403 and body.get("code") == "TOO_YOUNG", f"{status} {body}")
+        status, _, raw = http("POST", f"{app_base}/api/session", {"dob": dob_years_ago(19), "lane": "nsfw"})
+        check("age 19 is refused at sign-in (403)", status == 403, str(status))
+
+        status, _, _ = http("POST", f"{app_base}/api/studio/jobs", {"worldId": "none", "kind": "scene_glb"})
+        check("no session on /api/studio/jobs is AGE_GATE (401)", status == 401)
+
+        status, hdrs, raw = http("POST", f"{app_base}/api/session", {"dob": dob_years_ago(25), "lane": "nsfw"})
+        body = as_json(raw) or {}
+        cookie_nsfw = (hdrs.get("set-cookie") or "").split(";")[0]
+        check("age 25 nsfw session is created (200 + cookie)", status == 200 and body.get("verified") is True and body.get("lane") == "nsfw" and cookie_nsfw.startswith("hm_session="),
+              f"{status} {body}")
+        hdr_nsfw = {"Cookie": cookie_nsfw}
+        status, _, _ = http("POST", f"{app_base}/api/studio/jobs", {"worldId": "none", "kind": "scene_glb"}, hdr_nsfw)
+        check("nsfw session reaches the route (404 NOT_FOUND for a missing world)", status == 404, str(status))
+
+        status, _, raw = http("POST", f"{app_base}/api/images/generate", {"presetId": "dusk"}, hdr_nsfw)
+        check("nsfw session cannot use the cloud image route (403 LOCAL_ONLY)", status == 403 and (as_json(raw) or {}).get("code") == "LOCAL_ONLY", f"{status} {raw[:120]!r}")
+        status, _, raw = http(
+            "POST", f"{app_base}/api/images/generate",
+            {"prompt": "Photoreal studio portrait of a 21+ woman, soft window light"}, hdr_nsfw,
+        )
+        check("nsfw owner prompt on the cloud image route is refused (403 LOCAL_ONLY)", status == 403 and (as_json(raw) or {}).get("code") == "LOCAL_ONLY", f"{status} {raw[:120]!r}")
+
+        status, _, raw = http("POST", f"{app_base}/api/worlds", {"title": "NSFW workflow test world", "logline": "Local adult studio test", "genre": "test", "lane": "nsfw"}, hdr_nsfw)
+        body = as_json(raw) or {}
+        world = body.get("world") or {}
+        world_id = world.get("id")
+        check("nsfw session creates an adult world (201, lane nsfw)", status == 201 and world.get("lane") == "nsfw" and bool(world_id), f"{status} {raw[:160]!r}")
+
+        status, _, raw = http("POST", f"{app_base}/api/worlds", {"title": "teen test world", "lane": "nsfw"}, hdr_nsfw)
+        check("content guard refuses minor wording in an adult world (422)", status == 422 and (as_json(raw) or {}).get("code") == "CONTENT_GUARD", f"{status} {raw[:120]!r}")
+        status, _, raw = http("POST", f"{app_base}/api/worlds", {"title": "my 19 years old lead", "lane": "nsfw"}, hdr_nsfw)
+        check("content guard refuses under-21 age text in a world (422)", status == 422 and (as_json(raw) or {}).get("code") == "CONTENT_GUARD", f"{status} {raw[:120]!r}")
+
+        status, hdrs, raw = http("POST", f"{app_base}/api/session", {"dob": dob_years_ago(25), "lane": "sfw"})
+        cookie_sfw = (hdrs.get("set-cookie") or "").split(";")[0]
+        hdr_sfw = {"Cookie": cookie_sfw}
+        check("sfw session created for lane-lock checks", status == 200 and cookie_sfw.startswith("hm_session="), str(status))
+
+        _, _, raw_w = http("GET", f"{app_base}/api/worlds", headers=hdr_sfw)
+        sfw_worlds = (as_json(raw_w) or {}).get("worlds") or []
+        sfw_world_id = sfw_worlds[0].get("id") if sfw_worlds else None
+        status, _, raw = http(
+            "POST", f"{app_base}/api/images/generate", {"worldId": sfw_world_id, "presetId": "dusk"}, hdr_sfw
+        )
+        check("sfw session cannot use the adult image preset (403 LANE_LOCKED)", bool(sfw_world_id) and status == 403 and (as_json(raw) or {}).get("code") == "LANE_LOCKED", f"{status} {raw[:120]!r}")
+        status, _, raw = http(
+            "POST", f"{app_base}/api/images/generate",
+            {"worldId": sfw_world_id, "prompt": "a nude woman, studio light"}, hdr_sfw,
+        )
+        check("sfw explicit adult prompt on the cloud image route is refused (403 LOCAL_ONLY)", status == 403 and (as_json(raw) or {}).get("code") == "LOCAL_ONLY", f"{status} {raw[:120]!r}")
+
+        status, _, raw = http("POST", f"{app_base}/api/worlds", {"title": "sfw trying adult", "lane": "nsfw"}, hdr_sfw)
+        check("sfw session cannot create an adult world (403 LANE_LOCKED)", status == 403 and (as_json(raw) or {}).get("code") == "LANE_LOCKED", f"{status} {raw[:120]!r}")
+
+        status, _, raw = http("GET", f"{app_base}/api/worlds", headers=hdr_nsfw)
+        ids_nsfw = [w.get("id") for w in (as_json(raw) or {}).get("worlds") or []]
+        status2, _, raw2 = http("GET", f"{app_base}/api/worlds", headers=hdr_sfw)
+        ids_sfw = [w.get("id") for w in (as_json(raw2) or {}).get("worlds") or []]
+        check("adult world is listed only in the nsfw lane", bool(world_id) and world_id in ids_nsfw and world_id not in ids_sfw,
+              f"nsfw={len(ids_nsfw)} sfw={len(ids_sfw)}")
+
+        if world_id:
+            status, _, raw = http("POST", f"{app_base}/api/studio/jobs", {"worldId": world_id, "kind": "scene_glb"}, hdr_sfw)
+            check("sfw session cannot start a job for an adult world (403 LANE_LOCKED)", status == 403 and (as_json(raw) or {}).get("code") == "LANE_LOCKED", f"{status} {raw[:120]!r}")
+
+            status, _, raw = http("POST", f"{app_base}/api/studio/jobs", {"worldId": world_id, "kind": "scene_glb"}, hdr_nsfw)
+            app_job = (as_json(raw) or {}).get("job") or {}
+            check("nsfw session starts an adult studio job (201)", status == 201 and bool(app_job.get("id")), f"{status} {raw[:160]!r}")
+            if app_job.get("id"):
+                job = poll_job(f"{app_base}/api/studio/jobs/{app_job['id']}", hdr_nsfw)
+                arts = job.get("artifacts") or []
+                artifacts_created += [a.get("name", "") for a in arts]
+                check("adult studio job reaches done through the app", job.get("status") == "done", str(job.get("error")))
+                if arts:
+                    name = arts[0]["name"]
+                    status, _, blob = http("GET", f"{app_base}/api/studio/files/{name}", headers=hdr_nsfw)
+                    check("app downloads the adult-lane GLB artifact (glTF magic)", status == 200 and blob[:4] == b"glTF", f"status={status} head={blob[:4]!r}")
+                    status, _, _ = http("GET", f"{app_base}/api/studio/files/{name}")
+                    check("app refuses the artifact download without a session (401)", status == 401, str(status))
+
+        world_doc = {"world": {"title": "App Nsfw Import", "lane": "nsfw", "logline": "adult world", "lore": [], "objects": []}}
+        status, _, raw = http(
+            "POST",
+            f"{app_base}/api/convert",
+            {"name": "app-world.json", "mime": "application/json", "dataBase64": base64.b64encode(json.dumps(world_doc).encode()).decode(), "title": "App Nsfw Import"},
+            hdr_nsfw,
+        )
+        conv = as_json(raw) or {}
+        outs = conv.get("outputs") or []
+        artifacts_created += [o.get("name", "") for o in outs]
+        check("app /api/convert keeps lane nsfw in the world output", status == 201 and (conv.get("world") or {}).get("lane") == "nsfw", f"{status} {raw[:160]!r}")
+        world_out = next((o for o in outs if o.get("kind") == "world"), None)
+        if world_out:
+            status, _, blob = http("GET", f"{app_base}/api/studio/files/{world_out['name']}", headers=hdr_nsfw)
+            check("converted world file downloaded through the app says lane nsfw", status == 200 and ((as_json(blob) or {}).get("world") or {}).get("lane") == "nsfw", str(status))
+
+        status, _, raw = http("GET", f"{app_base}/api/her-images/nsfw-test.png", headers=hdr_sfw)
+        check("sfw session cannot open an nsfw her-image (403 LANE_LOCKED)", status == 403 and (as_json(raw) or {}).get("code") == "LANE_LOCKED", f"{status} {raw[:120]!r}")
+        status, _, raw = http("GET", f"{app_base}/api/her-images/nsfw-test.png", headers=hdr_nsfw)
+        check("nsfw session passes the her-image lane lock (404 for the missing file)", status == 404 and (as_json(raw) or {}).get("code") == "NOT_FOUND", f"{status} {raw[:120]!r}")
+
+        return finish(tmp, artifacts_created, node_proc, app_proc)
+    finally:
+        stop(app_proc)
+        stop(node_proc)
+
+
+def finish(tmp: Path, artifacts_created: list[str], node_proc, app_proc) -> int:
+    stop(app_proc)
+    stop(node_proc)
+    # Remove only the artifacts this test created.
+    art_dir = ROOT / "studio_node" / "artifacts"
+    for name in artifacts_created:
+        if not name:
+            continue
+        target = (art_dir / name).resolve()
+        if target.parent == art_dir.resolve() and target.exists():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+    shutil.rmtree(tmp, ignore_errors=True)
+
+    failed = [r for r in RESULTS if not r[1]]
+    print()
+    if failed:
+        print(f"{len(failed)} CHECK(S) FAILED: " + ", ".join(r[0] for r in failed))
+        return 1
+    suffix = f", {len(SKIPPED)} skipped: " + "; ".join(SKIPPED) if SKIPPED else ""
+    print(f"ALL NSFW WORKFLOW CHECKS PASSED ({len(RESULTS)} checks{suffix})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
