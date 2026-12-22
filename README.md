@@ -10,6 +10,30 @@ The agentic companion avatar — the feminine Hermes. NSFW lane. Public repo: co
 
 Her-Me's is the soul of the NSFW-lane Hermes agent. She runs operations: lore, cast, files, 3D, the studio. She is also the owner's partner — warm, high-energy, openly flirty, past the early stage of a relationship, and never rude. A full agent first, a companion at the same time, never a generic assistant.
 
+## Buffy Easy Button
+
+One green light and one button for the studio. Open `http://127.0.0.1:3101/easy`
+(loopback owner only): the light reads **WORKS — UP** in green when the server
+answers `/api/health`, `app/dist` is newer than the source and the local GIF art
+is in `app/data/her-images/`; yellow means up but a ship is needed; red means
+down. **Ship it** runs, in order: optional fix scripts, typecheck, build, the
+full test suite, commit, merge, push `main`, delete merged branches, and keep or
+start the preview server. A failed check stops the ship before anything is
+committed or pushed.
+
+- CLI: `node app/scripts/easy-button.mjs status|ship|preview` (`--json`, `--message "..."`, `--run <fix-script>`, `--no-push`, `--no-delete`, `--no-commit`, `--no-start`). Inside `app/`: `npm run easy -- status`.
+- HTTP: `GET /api/easy/status`, `POST /api/easy/ship` (header `X-Easy-Button: ship`). `HM_EASY_DISABLED=1` turns the button off.
+- MCP: `mcp/buffy_easy_button/server.mjs` (Node, zero dependencies) with `easy_status`, `easy_ship` and `easy_preview`. It is listed in `.mcp.json`, `.gemini/settings.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml` and `opencode.json`.
+- Skill: `skills/buffy-easy-button/SKILL.md`. Engine: `app/server/easyButton.mjs`. Tests: `easyButton.test.mjs`, `easyButtonMcp.test.mjs`, `easyRoutes.test.mjs`, `agentSetup.test.mjs` in `app/server/`.
+
+## AI entry files (all tools)
+
+Every coding agent reads the same rules: `AGENTS.md` at the repo root is the
+canonical file. `CLAUDE.md` (Claude Code) and `GEMINI.md` (Gemini CLI) import it;
+`.github/copilot-instructions.md` (Copilot) and `.cursor/rules/her-mes.mdc`
+(Cursor) point to it. `app/server/agentSetup.test.mjs` checks that each entry
+file and MCP config exists, parses, and names real server paths.
+
 ## Soul Memory diary
 
 The main studio agent keeps a diary (`app/server/diary.mjs`). After each chat run it reflects with the

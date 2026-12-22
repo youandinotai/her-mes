@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "buffy-easy-button": {
+      "command": "node",
+      "args": ["mcp/buffy_easy_button/server.mjs"]
+    },
+    "uncensored-local-studio": {
+      "command": "uv",
+      "args": ["run", "--with", "mcp", "python", "mcp/uncensored_local_studio/server.py"]
+    }
+  }
+}

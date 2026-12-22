@@ -1,0 +1,4 @@
+interface:
+  display_name: "Buffy Easy Button"
+  short_description: "Green-light status and one-button ship for Her-Me's Studio."
+  default_prompt: "Check the Buffy Easy Button status. If the light is not green, fix the issue and ship: run the fix, tests, build, commit, merge, push main, delete merged branches and report the preview URLs."

@@ -11,7 +11,8 @@ Lane homes on this node:
 - Adult install: `C:\STUDIO-4070TI\trolly-agent`, described below.
 
 They share code as source. They do not share data, keys or installs.
-Skills and agents: `docs/SKILLS-HANDOFF.md`.
+Skills and agents: `docs/SKILLS-HANDOFF.md`. Shared rules for every AI tool: `AGENTS.md` (imported by `CLAUDE.md` and `GEMINI.md`).
+Buffy Easy Button (green light, ship, preview): `skills/buffy-easy-button/SKILL.md`, `http://127.0.0.1:3101/easy`.
 Decision model: `docs/DECISION-MODEL.md`.
 AI Studio decision prompt: `docs/AI-STUDIO-PROMPT.md`.
 AI Studio 3D world revision: `docs/AI-STUDIO-3D-PROMPT.md`.

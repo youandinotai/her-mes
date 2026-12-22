@@ -1,0 +1,36 @@
+---
+description: Her-Me's Studio rules — lanes, checks, preview and the Buffy Easy Button
+globs:
+alwaysApply: true
+---
+
+# Her-Me's Studio — Cursor rule
+
+The canonical rules live in `AGENTS.md` at the repo root. Read it first; it wins
+if this short rule disagrees.
+
+- Adult-gated studio (**21+ only**), repo `youandinotai/her-mes`, branch `main`.
+  Push as `youandinotai` only; never touch a clean-lane / mission-account repo.
+- Hard rules: no minors, no gore, no non-consensual content. The adult lane never
+  sends content to a hosted model. A safe session never sees adult art, diary,
+  facts or worn adult items (`nsfw-*` and `scene-her-adult.gif` are 403 in SFW).
+  Keys never reach the browser and never enter git. Admin = only the unlocked
+  board; the public path keeps paid preview labels. Local GIF art lives in
+  `app/data/her-images/` and is not committed.
+- Stack: Vite 6 + React 18 + TypeScript (`app/src/`), Express (`app/server/index.mjs`),
+  local data in `app/data/`. Run the server on `127.0.0.1:3101` (`PORT=3101 node app/server/index.mjs`).
+- Checks: `cd app && npm run build`; `node --test app/src/*.test.ts`;
+  `node --test app/server/*.test.mjs`.
+- **Buffy Easy Button**: open `http://127.0.0.1:3101/easy` for the green light
+  and the Ship it button, or run `node app/scripts/easy-button.mjs status|ship|preview`,
+  or use the `easy_status`, `easy_ship`, `easy_preview` MCP tools (`.cursor/mcp.json`).
+  Ship = fix scripts → typecheck → build → tests → commit → merge → push `main`
+  → delete merged branches → keep the preview server up.
+- Skills: `skills/buffy-easy-button/SKILL.md`, `skills/lane-nsfw/SKILL.md`,
+  `skills/nsfw-local-studio/SKILL.md`.
+- Commit footer when the user asks for a commit:
+
+  ```
+  🤖 Generated with Freebuff
+  Co-Authored-By: Freebuff <noreply@freebuff.com>
+  ```

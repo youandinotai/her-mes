@@ -83,3 +83,23 @@ repo or on the public web page named. The rest is the owner's plan.
 - Search returns skills.sh, Hermes hub and Agency Agents results in separate
   groups.
 - No install runs without an owner click, and no key reaches a skill file.
+
+## Update 2026-12-22: every AI entry file, the Buffy Easy Button skill and MCP
+
+- The repo root now carries the shared rules for every tool: `AGENTS.md`
+  (canonical), `CLAUDE.md` and `GEMINI.md` (both import `@AGENTS.md`),
+  `.github/copilot-instructions.md` (Copilot) and `.cursor/rules/her-mes.mdc`
+  (Cursor).
+- Every MCP config lists the same two servers: `buffy-easy-button` (Node, zero
+  dependencies, `mcp/buffy_easy_button/server.mjs`) and
+  `uncensored-local-studio` (Python via `uv`, Hermes node only). Files:
+  `.mcp.json`, `.gemini/settings.json`, `.cursor/mcp.json`, `.vscode/mcp.json`,
+  `.codex/config.toml`, `opencode.json`.
+- New repo skill `skills/buffy-easy-button/` (`SKILL.md` + `agents/openai.yaml`):
+  green-light status and one-button ship. Page `http://127.0.0.1:3101/easy`; CLI
+  `node app/scripts/easy-button.mjs status|ship|preview`; MCP tools `easy_status`,
+  `easy_ship`, `easy_preview`; HTTP `GET /api/easy/status`, `POST /api/easy/ship`.
+- `app/server/agentSetup.test.mjs` checks that every entry file and MCP config
+  exists, parses and points at real server paths, so adding a tool means updating
+  all of them together.
+- The studio app still has no Skills tab; nothing installs a skill without the owner.

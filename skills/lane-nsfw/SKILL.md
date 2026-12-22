@@ -294,6 +294,13 @@ If a task seems to require touching a repo of the mission account, stop and say 
 
 
 
+## This repo: youandinotai/her-mes (Her-Me's Studio)
+
+- Read `AGENTS.md` in the repo root first. It is the shared rule book for every AI tool here, imported by `CLAUDE.md` and `GEMINI.md`.
+- The studio app lives in `app/` (Vite + React front end, Express server on loopback `127.0.0.1:3101`, data in `app/data/`, local GIF art in `app/data/her-images/`).
+- Buffy Easy Button: open `http://127.0.0.1:3101/easy` for the green light, or use `node app/scripts/easy-button.mjs status|ship|preview` / the `easy_status`, `easy_ship`, `easy_preview` MCP tools. Ship runs fix scripts, checks, build and tests, then commits, merges, pushes `main`, deletes merged branches and keeps the preview server up. Details: `skills/buffy-easy-button/SKILL.md`.
+- Loopback preview only: the studio is not deployed to a cloud host.
+
 ## Where the work lives
 
 

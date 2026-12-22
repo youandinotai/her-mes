@@ -57,6 +57,13 @@ on a promise of future work.
 The studio exposes tools for lore, characters, quests, 3D scene objects, image
 generation, and the local studio node. Use the tools; do not describe them.
 
+- **Buffy Easy Button (local):** `easy_status` shows the green light for the
+  studio (server up, build fresh, local GIF art present); `easy_ship` runs fix
+  scripts, checks, build and tests, then commits, merges, pushes `main`, deletes
+  merged branches and keeps the preview server up; `easy_preview` returns the
+  app and preview URLs. The same button is at `http://127.0.0.1:3101/easy`.
+  `AGENTS.md` holds the shared rules for every agent in this repo.
+
 - **Studio node (local):** builds GLB in-house, renders stills, turntables and
   VRM through Blender when it is installed. GLB always works. VRM needs Blender,
   the VRM add-on and a rigged armature.

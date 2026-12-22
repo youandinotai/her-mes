@@ -11,7 +11,8 @@
     "dev:api": "node scripts/dev-api.mjs",
     "dev": "vite",
     "dev:lan": "vite --host 0.0.0.0",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "easy": "node scripts/easy-button.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",

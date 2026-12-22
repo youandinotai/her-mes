@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Buffy Easy Button — Her-Me's Studio</title>
+<style>
+  :root {
+    --bg: #0a0b0d;
+    --panel: rgba(19, 21, 25, 0.86);
+    --line: rgba(255, 255, 255, 0.14);
+    --text: #f5f6f8;
+    --muted: #b9bfc9;
+    --green: #38e07b;
+    --amber: #ffb020;
+    --red: #ff5252;
+    --accent: #f5c451;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    font-family: var(--sans);
+    color: var(--text);
+    background-color: var(--bg);
+    background-image:
+      repeating-linear-gradient(45deg, rgba(255,255,255,0.045) 0 1px, transparent 1px 5px),
+      repeating-linear-gradient(-45deg, rgba(255,255,255,0.035) 0 1px, transparent 1px 5px),
+      repeating-linear-gradient(90deg, rgba(0,0,0,0.55) 0 2px, transparent 2px 4px),
+      radial-gradient(1200px 700px at 70% -10%, #1d2026 0%, #0d0e11 55%, #070809 100%);
+    background-attachment: fixed;
+    line-height: 1.45;
+    letter-spacing: 0.01em;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: -20%;
+    pointer-events: none;
+    background: radial-gradient(closest-side, rgba(255, 255, 255, 0.055), transparent 70%);
+    transform: translate3d(-12%, -8%, 0) scale(1.1);
+    animation: sheen 18s ease-in-out infinite alternate;
+    z-index: 0;
+  }
+  @keyframes sheen {
+    from { transform: translate3d(-14%, -10%, 0) scale(1.1); opacity: 0.55; }
+    to   { transform: translate3d(10%, 8%, 0) scale(1.25); opacity: 0.9; }
+  }
+  .wrap { position: relative; z-index: 1; max-width: 980px; margin: 0 auto; padding: 28px 20px 120px; }
+  .eyebrow { font-size: 13px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+  h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.05; margin: 0 0 6px; font-weight: 800; }
+  h1 span { color: var(--accent); }
+  .lede { color: var(--muted); font-size: 16px; margin: 0 0 22px; max-width: 640px; }
+
+  /* the light */
+  .lamp-panel {
+    display: flex; align-items: center; gap: 26px;
+    padding: 26px 28px; border-radius: 22px;
+    background: var(--panel); border: 1px solid var(--line);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 24px 60px rgba(0,0,0,0.5);
+    backdrop-filter: blur(8px);
+  }
+  .lamp {
+    --c: #6b7280;
+    flex: none; width: 108px; height: 108px; border-radius: 50%;
+    background: radial-gradient(circle at 36% 30%, rgba(255,255,255,0.55), transparent 42%), radial-gradient(circle at 50% 50%, var(--c) 0%, color-mix(in srgb, var(--c) 55%, #000) 78%);
+    border: 3px solid color-mix(in srgb, var(--c) 70%, #fff);
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--c) 16%, transparent), 0 0 60px 10px color-mix(in srgb, var(--c) 55%, transparent);
+    position: relative;
+  }
+  .lamp::after {
+    content: ""; position: absolute; inset: 14px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.28);
+  }
+  .lamp.green { --c: var(--green); animation: breath 3.2s ease-in-out infinite; }
+  .lamp.yellow { --c: var(--amber); }
+  .lamp.red { --c: var(--red); }
+  @keyframes breath {
+    0%, 100% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--c) 16%, transparent), 0 0 46px 6px color-mix(in srgb, var(--c) 45%, transparent); }
+    50% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--c) 12%, transparent), 0 0 74px 14px color-mix(in srgb, var(--c) 62%, transparent); }
+  }
+  .lamp-text { min-width: 0; }
+  .lamp-label { font-size: clamp(34px, 6vw, 62px); font-weight: 850; line-height: 1; letter-spacing: 0.01em; margin: 0; }
+  .lamp.green + .lamp-text .lamp-label { color: var(--green); }
+  .lamp.yellow + .lamp-text .lamp-label { color: var(--amber); }
+  .lamp.red + .lamp-text .lamp-label { color: var(--red); }
+  .lamp-sub { margin: 10px 0 0; color: var(--muted); font-size: 15px; }
+  .lamp-reasons { margin: 8px 0 0; padding: 0; list-style: none; color: #ffd9a0; font-size: 14px; }
+  .lamp-reasons li::before { content: "! "; font-weight: 800; }
+
+  .checks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0 22px; }
+  .check { padding: 14px 16px; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); }
+  .check .k { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+  .check .k i { width: 10px; height: 10px; border-radius: 50%; background: #6b7280; flex: none; }
+  .check.ok .k i { background: var(--green); box-shadow: 0 0 10px var(--green); }
+  .check.bad .k i { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+  .check .v { font-size: 14px; color: var(--text); word-break: break-word; }
+
+  /* ship panel */
+  .ship { padding: 24px 26px; border-radius: 22px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+  .ship h2 { margin: 0 0 4px; font-size: 22px; }
+  .ship p { margin: 0 0 16px; color: var(--muted); font-size: 15px; max-width: 700px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+  label.field { display: block; font-size: 12px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); }
+  input[type=text] {
+    width: 100%; margin-top: 6px; padding: 12px 14px; font-size: 16px; color: var(--text);
+    background: rgba(8, 9, 11, 0.85); border: 1px solid var(--line); border-radius: 12px; outline: none;
+  }
+  input[type=text]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(245, 196, 81, 0.25), 0 0 22px rgba(245, 196, 81, 0.35); }
+  .opts { display: flex; flex-wrap: wrap; gap: 18px; margin: 6px 0 18px; font-size: 15px; color: var(--text); }
+  .opts label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .opts input { width: 18px; height: 18px; accent-color: var(--accent); }
+  .actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  button.ship-btn {
+    font-family: inherit; font-size: 19px; font-weight: 800; letter-spacing: 0.02em;
+    color: #14110a; background: linear-gradient(180deg, #ffd978, var(--accent));
+    border: 1px solid #ffe6a8; border-radius: 14px; padding: 16px 28px; cursor: pointer;
+    box-shadow: 0 0 0 1px rgba(0,0,0,0.4), 0 0 28px rgba(245, 196, 81, 0.5), inset 0 1px 0 rgba(255,255,255,0.6);
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+  }
+  button.ship-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 0 0 1px rgba(0,0,0,0.4), 0 0 40px rgba(245, 196, 81, 0.75), inset 0 1px 0 rgba(255,255,255,0.6); }
+  button.ship-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  button.ship-btn:disabled { opacity: 0.55; cursor: progress; }
+  .status-line { color: var(--muted); font-size: 15px; }
+  .status-line strong { color: var(--text); }
+
+  .log { margin-top: 16px; display: none; }
+  .log.on { display: block; }
+  .log ul { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: 13px; }
+  .log li { padding: 6px 0 6px 18px; border-bottom: 1px dashed rgba(255,255,255,0.08); position: relative; word-break: break-word; }
+  .log li::before { position: absolute; left: 0; top: 6px; font-weight: 700; }
+  .log li.ok::before { content: "✓"; color: var(--green); }
+  .log li.bad::before { content: "✕"; color: var(--red); }
+  .log li.wait::before { content: "…"; color: var(--accent); }
+  .log .verdict { margin-top: 12px; font-size: 17px; font-weight: 700; }
+  .log .verdict.ok { color: var(--green); }
+  .log .verdict.bad { color: var(--red); }
+  .urls { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .urls a {
+    color: var(--text); text-decoration: none; font-size: 14px; padding: 9px 14px; border-radius: 999px;
+    background: rgba(255,255,255,0.06); border: 1px solid var(--line);
+  }
+  .urls a:hover, .urls a:focus-visible { border-color: var(--accent); box-shadow: 0 0 18px rgba(245,196,81,0.4); }
+  .urls a b { color: var(--accent); font-weight: 700; margin-right: 6px; }
+
+  /* floating status bar */
+  .floatbar {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: center;
+    max-width: calc(100vw - 24px); padding: 10px 16px; border-radius: 999px;
+    background: rgba(14, 15, 18, 0.82); border: 1px solid var(--line);
+    box-shadow: 0 14px 40px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.07);
+    backdrop-filter: blur(10px); font-size: 13px; color: var(--muted); z-index: 5;
+  }
+  .floatbar .pill { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .floatbar .pill i { width: 9px; height: 9px; border-radius: 50%; background: #6b7280; }
+  .floatbar .pill.ok i { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .floatbar a { color: var(--text); text-decoration: none; border-bottom: 1px solid rgba(255,255,255,0.25); }
+  .floatbar a:hover { border-color: var(--accent); color: var(--accent); }
+
+  @media (max-width: 760px) {
+    .checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .row { grid-template-columns: 1fr; }
+    .lamp-panel { flex-direction: column; align-items: flex-start; gap: 16px; padding: 22px 20px; }
+    .lamp { width: 84px; height: 84px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    body::before, .lamp.green { animation: none; }
+    button.ship-btn { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">Her-Me's Studio · loopback owner tool</p>
+  <h1>Buffy <span>Easy Button</span></h1>
+  <p class="lede">One green light for the studio. One button to fix, test, commit, push, merge, delete merged branches and keep the preview up.</p>
+
+  <section class="lamp-panel" aria-live="polite">
+    <div id="lamp" class="lamp" role="img" aria-label="Status light"></div>
+    <div class="lamp-text">
+      <p id="lamp-label" class="lamp-label">CHECKING</p>
+      <p id="lamp-sub" class="lamp-sub">Reading the studio status…</p>
+      <ul id="lamp-reasons" class="lamp-reasons"></ul>
+    </div>
+  </section>
+
+  <section class="checks" aria-label="Checks">
+    <div class="check" id="check-server"><div class="k"><i></i>Server</div><div class="v" id="v-server">…</div></div>
+    <div class="check" id="check-build"><div class="k"><i></i>Build</div><div class="v" id="v-build">…</div></div>
+    <div class="check" id="check-media"><div class="k"><i></i>Her GIF art</div><div class="v" id="v-media">…</div></div>
+    <div class="check" id="check-git"><div class="k"><i></i>Git</div><div class="v" id="v-git">…</div></div>
+  </section>
+
+  <section class="ship">
+    <h2>Ship it</h2>
+    <p>Runs any fix script you name, then typecheck, build and the full test suite. Only when all of it passes: commit, merge, push <code>main</code>, delete merged branches and make sure the preview server is up. A failed check stops the ship before anything is committed or pushed.</p>
+    <div class="row">
+      <label class="field">Commit message (optional)
+        <input id="message" type="text" maxlength="200" placeholder="Easy Button: ship the current work" autocomplete="off">
+      </label>
+      <label class="field">Fix script to run first (optional, .mjs / .js / .sh / .py)
+        <input id="fix-script" type="text" maxlength="300" placeholder="scripts/fix-something.mjs" autocomplete="off">
+      </label>
+    </div>
+    <div class="opts">
+      <label><input id="opt-commit" type="checkbox" checked> Commit local changes</label>
+      <label><input id="opt-push" type="checkbox" checked> Push main</label>
+      <label><input id="opt-delete" type="checkbox" checked> Delete merged branches</label>
+    </div>
+    <div class="actions">
+      <button id="ship-btn" class="ship-btn" type="button">Ship it</button>
+      <span id="status-line" class="status-line">Ready.</span>
+    </div>
+    <div id="log" class="log" aria-live="polite">
+      <ul id="log-list"></ul>
+      <div id="verdict" class="verdict"></div>
+      <div id="urls" class="urls"></div>
+    </div>
+  </section>
+</div>
+
+<footer class="floatbar" aria-label="Live status bar">
+  <span class="pill" id="bar-light"><i></i><span id="bar-text">checking…</span></span>
+  <span class="pill" id="bar-build"><i></i>build</span>
+  <span class="pill" id="bar-media"><i></i>art</span>
+  <span class="pill" id="bar-git"><i></i>git</span>
+  <a id="bar-app" href="/" target="_blank" rel="noopener">Open studio</a>
+  <a id="bar-api" href="/api/easy/status" target="_blank" rel="noopener">Status JSON</a>
+</footer>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let busy = false;
+
+  function setCheck(name, check) {
+    const box = $('check-' + name);
+    box.classList.toggle('ok', Boolean(check.ok));
+    box.classList.toggle('bad', !check.ok);
+    $('v-' + name).textContent = check.detail;
+  }
+
+  function paint(status) {
+    const lamp = $('lamp');
+    lamp.className = 'lamp ' + status.light;
+    lamp.setAttribute('aria-label', status.label);
+    $('lamp-label').textContent = status.label;
+    $('lamp-sub').textContent = 'Checked ' + new Date(status.checkedAt).toLocaleTimeString() + ' · ' + status.urls.app + ' · app/data/her-images';
+    const reasons = $('lamp-reasons');
+    reasons.replaceChildren();
+    for (const reason of status.reasons || []) {
+      const li = document.createElement('li');
+      li.textContent = reason;
+      reasons.appendChild(li);
+    }
+    setCheck('server', status.checks.server);
+    setCheck('build', status.checks.build);
+    setCheck('media', status.checks.media);
+    setCheck('git', status.checks.git);
+
+    const bar = $('bar-light');
+    bar.classList.toggle('ok', status.light === 'green');
+    $('bar-text').textContent = status.light === 'green' ? 'WORKS — UP' : status.label;
+    $('bar-build').classList.toggle('ok', Boolean(status.checks.build.ok));
+    $('bar-media').classList.toggle('ok', Boolean(status.checks.media.ok));
+    $('bar-git').classList.toggle('ok', Boolean(status.checks.git.ok));
+    $('bar-app').href = status.urls.app;
+    $('bar-api').href = status.urls.health;
+  }
+
+  async function refresh() {
+    if (busy) return;
+    try {
+      const res = await fetch('/api/easy/status', { cache: 'no-store' });
+      if (!res.ok) throw new Error('status ' + res.status);
+      paint(await res.json());
+    } catch (error) {
+      const lamp = $('lamp');
+      lamp.className = 'lamp red';
+      $('lamp-label').textContent = 'NO ANSWER';
+      $('lamp-sub').textContent = 'The Easy Button page cannot reach /api/easy/status. Is the server still running?';
+    }
+  }
+
+  function logLine(text, kind) {
+    const li = document.createElement('li');
+    li.className = kind;
+    li.textContent = text;
+    $('log-list').appendChild(li);
+  }
+
+  async function ship() {
+    if (busy) return;
+    busy = true;
+    $('ship-btn').disabled = true;
+    $('log').classList.add('on');
+    $('log-list').replaceChildren();
+    $('verdict').textContent = '';
+    $('verdict').className = 'verdict';
+    $('urls').replaceChildren();
+    const line = $('status-line');
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      line.textContent = 'Shipping… ' + seconds + 's (checks, build and tests take a minute or two)';
+    }, 500);
+    line.textContent = 'Shipping… checks, build and tests take a minute or two.';
+    for (const text of [
+      'Running fix script, typecheck, build and tests',
+      'Commit, merge and push when every check passes',
+      'Delete merged branches and confirm the preview server',
+    ]) logLine(text, 'wait');
+
+    try {
+      const fixScript = $('fix-script').value.trim();
+      const body = {
+        message: $('message').value.trim(),
+        runScripts: fixScript ? [fixScript] : [],
+        commit: $('opt-commit').checked,
+        push: $('opt-push').checked,
+        deleteBranches: $('opt-delete').checked,
+      };
+      const res = await fetch('/api/easy/ship', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Easy-Button': 'ship' },
+        body: JSON.stringify(body),
+      });
+      const result = await res.json().catch(() => ({ ok: false, error: 'The server answered ' + res.status + ' with no JSON.' }));
+      $('log-list').replaceChildren();
+      for (const step of result.steps || []) {
+        logLine(step.ok ? step.name + (step.info ? ' — ' + step.info : '') : step.name + ' — ' + (step.error || 'failed'), step.ok ? 'ok' : 'bad');
+      }
+      if (result.ok) {
+        $('verdict').className = 'verdict ok';
+        $('verdict').textContent = 'Shipped. ' + result.status.label + (result.commit ? ' · ' + result.commit : '');
+        const urls = [
+          ['App', result.urls.app],
+          ['Easy Button', result.urls.easy],
+          ['Health', result.urls.health],
+        ];
+        for (const [label, href] of urls) {
+          const a = document.createElement('a');
+          a.href = href;
+          a.target = '_blank';
+          a.rel = 'noopener';
+          const b = document.createElement('b');
+          b.textContent = label;
+          a.append(b, href);
+          $('urls').appendChild(a);
+        }
+      } else if (!res.ok && !result.steps) {
+        $('verdict').className = 'verdict bad';
+        $('verdict').textContent = result.error || ('The Easy Button refused the request (' + res.status + ').');
+      } else {
+        $('verdict').className = 'verdict bad';
+        $('verdict').textContent = 'Stopped at ' + (result.failedStep || 'a step') + ': ' + (result.error || 'failed') + ' Nothing was pushed after the failure.';
+      }
+      line.textContent = result.ok ? 'Done in ' + Math.round((Date.now() - started) / 1000) + 's.' : 'Stopped. Fix the issue and press Ship it again.';
+    } catch (error) {
+      $('verdict').className = 'verdict bad';
+      $('verdict').textContent = 'Could not reach the Easy Button: ' + error.message;
+      line.textContent = 'Ready.';
+    } finally {
+      clearInterval(timer);
+      busy = false;
+      $('ship-btn').disabled = false;
+      refresh();
+    }
+  }
+
+  $('ship-btn').addEventListener('click', ship);
+  refresh();
+  setInterval(refresh, 5000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["AGENTS.md"],
+  "mcp": {
+    "buffy-easy-button": {
+      "type": "local",
+      "command": ["node", "mcp/buffy_easy_button/server.mjs"],
+      "enabled": true
+    },
+    "uncensored-local-studio": {
+      "type": "local",
+      "command": ["uv", "run", "--with", "mcp", "python", "mcp/uncensored_local_studio/server.py"],
+      "enabled": true
+    }
+  }
+}

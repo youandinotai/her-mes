@@ -1,0 +1,11 @@
+# Codex CLI project config.
+# Codex reads AGENTS.md in the repo root for the rules.
+# Start Codex from the repo root so the relative server paths resolve.
+
+[mcp_servers.buffy-easy-button]
+command = "node"
+args = ["mcp/buffy_easy_button/server.mjs"]
+
+[mcp_servers.uncensored-local-studio]
+command = "uv"
+args = ["run", "--with", "mcp", "python", "mcp/uncensored_local_studio/server.py"]
