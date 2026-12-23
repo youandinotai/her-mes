@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { api } from '../api';
 import type { Bundle, Lane, Provider, World } from '../types';
 import { CHIP_GROUPS, filterProvidersForLane, LANE_OPTIONS, providerRouteLabel, toggleChip } from '../worldCreation';
-import { focusWrapTarget } from '../modalFocus';
+import { trapDialogTab } from '../modalFocus';
 
 interface Props {
   sessionLane: Lane;
@@ -79,22 +79,7 @@ export function WorldCreator({ sessionLane, providers, onClose, onCreated }: Pro
   useEffect(() => {
     const containFocusAndClose = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !submitting) onClose();
-      if (event.key !== 'Tab') return;
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-      ));
-      if (!controls.length) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const target = focusWrapTarget(controls, document.activeElement as HTMLElement | null, event.shiftKey);
-      if (target) {
-        event.preventDefault();
-        target.focus();
-      }
+      trapDialogTab(event, dialogRef.current);
     };
     window.addEventListener('keydown', containFocusAndClose);
     return () => window.removeEventListener('keydown', containFocusAndClose);

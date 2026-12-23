@@ -73,6 +73,27 @@ server and never reach the browser. Search is safe-lane only: the adult lane nev
 photo service, and the Backdrop control is hidden in the adult lane. The page shows the photographer
 credit link the stock license asks for.
 
+## Backdrop gallery
+
+The top bar has a **Backdrop** button that opens a gallery for the studio page background. It follows the
+background manager of AIRI (`moeru-ai/airi`, MIT License, Copyright 2024-PRESENT Neko Ayaka):
+
+- **Carbon ground** (default): the existing dark woven carbon ground with the sun glint. Nothing changes for
+  anyone who does not pick another background.
+- **Colorful Wave**: animated waves over a cross grid, adapted from AIRI's `part-animated-wave.vue` and
+  `pattern-cross.vue` (the cross-grid pattern follows MagicPattern's CSS pattern, credited by AIRI) and
+  re-coloured with the studio accent. The wave loops without a seam and stops under reduced motion.
+- **Custom image**: a PNG, JPEG, WebP or GIF from this device, with an optional blur switch. The file is
+  read and decoded in the browser, so a corrupt file is refused; a large image is scaled down to a JPEG.
+  It is kept in `localStorage` under `hm_backdrop_image` and never uploaded. The chosen preset is saved
+  under `hm_backdrop`. Remove the custom image to go back to Carbon ground.
+
+`app/src/backdrop.ts` holds the presets, validation and storage helpers, `app/src/backdropImage.ts` reads
+and shrinks the file, and `app/src/backdrop.test.ts` and `app/src/backdropImage.test.ts` cover both.
+`app/src/components/BackdropLayer.tsx` draws the layer, `app/src/components/BackdropPicker.tsx` is the
+gallery dialog and `app/src/useBackdrop.ts` owns the applied backdrop. The dialog holds a draft: **Use
+this background** stores the preset, blur and image in one step; Cancel and Escape close without a change.
+
 ## Animated cards and live chat scenes
 
 Cards in the Her tab (stories, wardrobe, preset portraits) and the World tab (world cover, lore, cast)
@@ -170,11 +191,19 @@ Empty or invalid imports leave both the current rig and its baseline unchanged.
   self-contained GLB with the edited rig and only the selected clip. These presets
   are not motion capture or production-quality arbitrary-character animation.
 - **Scenery.** Control room, Night observatory, Forest clearing, and Desert ruins
-  change real background, fog, floor, lighting, and procedural set dressing. Grid
-  and auto-orbit settings persist separately per world. Reduced motion starts
-  playback paused and disables automatic orbit; changing the preference live
-  pauses playback without later auto-resuming it. Explicit Play remains available.
-  Scenery is procedural, not a photorealistic finished world.
+  change real background, fog, floor, lighting, and procedural set dressing. Each
+  preset now has a vertex-coloured sky dome, soft key-light shadows on the floor,
+  and layered pure-geometry props: a walled control room with consoles, server
+  racks and pulsing lights; a dome-ribbed observatory with a telescope, moon,
+  star field and ridge line; a forest clearing with layered tree crowns, stream,
+  bushes, rocks, fireflies and sun glow; desert ruins with weathered stone
+  columns, a broken arch, stone obelisks, dunes and dust haze. `SceneryHandle.update(elapsed)` animates
+  lights, mist, water, motes and glow in place without rebuilding the scene, and
+  the animation stays still under reduced motion. Grid and auto-orbit settings
+  persist separately per world. Reduced motion starts playback paused and disables
+  automatic orbit; changing the preference live pauses playback without later
+  auto-resuming it. Explicit Play remains available. Scenery is procedural, not a
+  photorealistic finished world.
 - **Presentation.** Active UI uses textual agent status and mature studio copy,
   not cartoon HER/Hermes pets or mascot sprites. Archived pet modules and existing
   `hm_pet` storage are retained but unreachable and unused by the active app.

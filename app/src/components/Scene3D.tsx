@@ -145,6 +145,8 @@ export function Scene3D({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.setAttribute('aria-label', 'Live 3D scene preview');
     host.appendChild(renderer.domElement);
     sceneRef.current = scene;
@@ -222,6 +224,7 @@ export function Scene3D({
         onPlaybackTimeRef.current?.(playbackState.time);
       }
       if (!reducedMotionRef.current) {
+        sceneryRef.current?.update(t);
         group.children.forEach((child, index) => {
           if (child.userData.bob) {
             child.position.y = child.userData.baseY + Math.sin(t * 0.9 + index * 1.7) * 0.035;
@@ -366,6 +369,8 @@ export function Scene3D({
       mesh.name = `Blockout object: ${object.name}`;
       mesh.userData.objectId = object.id;
       mesh.userData.blockout = true;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       group.add(mesh);
       meshById.current.set(object.id, mesh);
     });
@@ -390,6 +395,7 @@ export function Scene3D({
         figure.traverse((node) => {
           const mesh = node as THREE.Mesh;
           if (!mesh.isMesh) return;
+          mesh.castShadow = true;
           mesh.geometry = mesh.geometry.clone();
           const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           const tinted = materials.map((material) => {

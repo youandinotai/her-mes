@@ -168,3 +168,13 @@ export function RefreshIcon({ size = 16, className }: IconProps) {
     </svg>
   );
 }
+
+export function BackdropIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+      <path d="M3.5 15.5 8.5 11l4 3.2 3-2.2 5 4.2" />
+      <circle cx="15.8" cy="9.3" r="1.3" />
+    </svg>
+  );
+}

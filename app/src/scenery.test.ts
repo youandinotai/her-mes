@@ -89,3 +89,82 @@ test('scenery settings persist separately per world and corrupt values fail clos
   storage.setItem('hm_scenery_invalid', JSON.stringify({ preset: 'unknown', grid: 'yes', autoOrbit: 1 }));
   assert.deepEqual(loadScenerySettings('invalid', storage), DEFAULT_SCENERY_SETTINGS);
 });
+
+test('each preset builds a sky dome, layered dressing, and shadow-casting lights', () => {
+  const dressingCounts = new Set<number>();
+  for (const preset of SCENERY_PRESETS) {
+    const scene = new THREE.Scene();
+    const handle = applyScenery(scene, { ...DEFAULT_SCENERY_SETTINGS, preset: preset.id });
+    const dome = handle.backdrop.getObjectByName(`Sky dome: ${preset.label}`);
+    assert.ok(dome, `${preset.label} needs a sky dome`);
+    assert.equal((dome as THREE.Mesh).geometry.getAttribute('color') !== undefined, true);
+    const stars = handle.backdrop.getObjectByName('Local star field');
+    if (preset.id === 'control-room') assert.equal(stars, undefined, 'the indoor control room has no star field');
+    else assert.ok(stars instanceof THREE.Points, `${preset.label} needs a star field`);
+    assert.ok(handle.dressing.children.length >= 24, `${preset.label} needs layered dressing`);
+    let casters = 0;
+    handle.dressing.traverse((child) => { if ((child as THREE.Mesh).isMesh && (child as THREE.Mesh).castShadow) casters += 1; });
+    assert.ok(casters >= 8, `${preset.label} needs shadow-casting props`);
+    assert.equal(handle.key.castShadow, true);
+    assert.equal(handle.key.shadow.mapSize.x, 2048);
+    assert.equal(handle.key.shadow.camera.right, 20);
+    assert.equal(handle.key.shadow.camera.far, 60);
+    assert.equal(handle.floor.receiveShadow, true);
+    const distantProp = handle.dressing.getObjectByName('Distant ridge 1')
+      ?? handle.dressing.getObjectByName('Distant hills 1')
+      ?? handle.dressing.getObjectByName('Dune 1');
+    if (distantProp) assert.equal((distantProp as THREE.Mesh).castShadow, false, `${preset.label} distant props stay out of the shadow pass`);
+    const atmosphere = handle.dressing.getObjectByName('Ground mist')
+      ?? handle.dressing.getObjectByName('Night haze')
+      ?? handle.dressing.getObjectByName('Dust haze')
+      ?? handle.dressing.getObjectByName('Ceiling status halo');
+    assert.ok(atmosphere !== undefined, `${preset.label} needs an atmosphere layer`);
+    dressingCounts.add(handle.dressing.children.length);
+    handle.dispose();
+  }
+  assert.equal(dressingCounts.size, 4, 'each scenery preset must have its own set dressing');
+});
+
+test('update animates lights and particles while static geometry stays still', () => {
+  const scene = new THREE.Scene();
+  const handle = applyScenery(scene, { ...DEFAULT_SCENERY_SETTINGS, preset: 'control-room' });
+  const light = handle.root.getObjectByName('Console light 1.1') as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  const before = light.material.opacity;
+  handle.update(1.37);
+  const after = light.material.opacity;
+  assert.notEqual(before, after);
+  assert.ok(after >= 0.25 && after <= 1);
+  const dais = handle.root.getObjectByName('Control dais') as THREE.Mesh;
+  const daisPosition = dais.position.clone();
+  handle.update(4.2);
+  assert.deepEqual(dais.position.toArray(), daisPosition.toArray());
+  handle.dispose();
+
+  const forestScene = new THREE.Scene();
+  const forest = applyScenery(forestScene, { ...DEFAULT_SCENERY_SETTINGS, preset: 'forest-clearing' });
+  const fireflies = forest.root.getObjectByName('Fireflies') as THREE.Points;
+  forest.update(3);
+  assert.ok(Math.abs(fireflies.rotation.y) > 0.05, 'fireflies drift on update');
+  assert.ok(fireflies.position.y !== 0, 'fireflies float on update');
+  forest.dispose();
+});
+
+test('disposal removes the sky, dressing and lights, and stops animation', () => {
+  const scene = new THREE.Scene();
+  const world = new THREE.Group();
+  scene.add(world);
+  const handle = applyScenery(scene, { ...DEFAULT_SCENERY_SETTINGS, preset: 'desert-ruins' });
+  const ember = handle.root.getObjectByName('Ruin ember 2.9') as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  handle.update(0.8);
+  const frozen = ember.material.opacity;
+  let keyDisposed = false;
+  const originalDispose = handle.key.dispose.bind(handle.key);
+  handle.key.dispose = () => { keyDisposed = true; originalDispose(); };
+  handle.dispose();
+  assert.equal(keyDisposed, true, 'disposing must free the key light shadow map');
+  handle.update(2.9);
+  assert.equal(ember.material.opacity, frozen);
+  assert.equal(scene.children.includes(world), true);
+  assert.equal(scene.children.includes(handle.root), false);
+  assert.equal(scene.children.length, 1);
+});

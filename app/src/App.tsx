@@ -16,7 +16,10 @@ import { SettingsPanel } from './components/SettingsPanel';
 import type { SettingsView } from './components/SettingsPanel';
 import { WorldBook } from './components/WorldBook';
 import { WorldCreator } from './components/WorldCreator';
-import { BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
+import { BackdropIcon, BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
+import { BackdropLayer } from './components/BackdropLayer';
+import { BackdropPicker } from './components/BackdropPicker';
+import { useBackdrop } from './useBackdrop';
 import { MOTION_PRESETS } from './rigging/motionLibrary';
 import { emptyRigEditStats, transitionRigEditStats } from './rigging/rigStudioModel';
 import type { RigEditStats } from './rigging/rigStudioModel';
@@ -76,6 +79,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [showBackdrop, setShowBackdrop] = useState(false);
   const [clock, setClock] = useState(stamp);
   const [settingsView, setSettingsView] = useState<SettingsView>('providers');
   const [rigSource, setRigSource] = useState<RigSource | null>(null);
@@ -88,6 +92,7 @@ export default function App() {
   const [seekRequest, setSeekRequest] = useState({ time: 0, revision: 0 });
   const abortRef = useRef<AbortController | null>(null);
   const herStyle = useHerStyle();
+  const backdrop = useBackdrop();
   const [herView, setHerView] = useState<HerView>('look');
 
   const notify = useCallback((message: string) => setNotice(message), []);
@@ -337,7 +342,7 @@ export default function App() {
   if (!me) {
     return (
       <div className="boot">
-        <div className="backdrop" aria-hidden="true" />
+        <BackdropLayer settings={backdrop.settings} image={backdrop.image} />
         <span className="boot-mark" aria-hidden="true" />
         <p>Opening the studio…</p>
       </div>
@@ -347,7 +352,7 @@ export default function App() {
   if (!me.verified) {
     return (
       <div data-lane="sfw">
-        <div className="backdrop" aria-hidden="true" />
+        <BackdropLayer settings={backdrop.settings} image={backdrop.image} />
         <AgeGate onVerified={setMe} />
       </div>
     );
@@ -365,7 +370,7 @@ export default function App() {
 
   return (
     <div className="shell" data-lane={me.lane}>
-      <div className="backdrop" aria-hidden="true" />
+      <BackdropLayer settings={backdrop.settings} image={backdrop.image} />
 
       <header className="topbar panel">
         <div className="brand">
@@ -403,6 +408,16 @@ export default function App() {
             <PlusIcon />
           </button>
         </div>
+
+        <button
+          className="btn ghost small backdrop-open"
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => setShowBackdrop(true)}
+        >
+          <BackdropIcon size={16} />
+          Backdrop
+        </button>
 
         <div className="top-spacer" />
 
@@ -652,6 +667,15 @@ export default function App() {
             <XIcon size={14} />
           </button>
         </div>
+      )}
+
+      {showBackdrop && (
+        <BackdropPicker
+          settings={backdrop.settings}
+          image={backdrop.image}
+          onApply={backdrop.apply}
+          onClose={() => setShowBackdrop(false)}
+        />
       )}
 
       {showNew && (
