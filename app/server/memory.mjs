@@ -13,7 +13,7 @@
  * first photo from her, important Soul Memory diary moments, and today.
  */
 import { guardAgeText, guardText } from './content.mjs';
-import { assertLocalProvider } from './localPolicy.mjs';
+import { assertLocalProvider, reasoningEffortField } from './localPolicy.mjs';
 import { getDb, mutate, newId } from './store.mjs';
 import { callProvider } from './agent.mjs';
 
@@ -267,6 +267,7 @@ async function ask(provider, lane, messages) {
       messages,
       temperature: 0.2,
       max_tokens: 600,
+      ...reasoningEffortField(provider),
       stream: false,
     },
     60000,

@@ -292,6 +292,61 @@ def check_json() -> None:
     )
     check("verification records the live outfit and nude adult render tests with vision fidelity checks", adult_ok, str(live_tests)[:300])
 
+    artistry = data.get("artistry") or {}
+    artistry_providers = artistry.get("providers") or []
+    artistry_ids = [p.get("id") for p in artistry_providers]
+    mcp_ids = [m.get("id") for m in (artistry.get("mcps") or [])]
+    check("artistry block has three local providers", len(artistry_providers) == 3, str(artistry_ids))
+    check("artistry defaultProvider is one of the providers", artistry.get("defaultProvider") in artistry_ids, str(artistry.get("defaultProvider")))
+    check(
+        "artistry is vault-only, auto-save and adult-gated",
+        artistry.get("vaultOnly") is True and artistry.get("autoSaveToVault") is True and artistry.get("requireAdultForNSFW") is True,
+    )
+    check(
+        "artistry is admin-only and never shipped",
+        artistry.get("adminOnly") is True and artistry.get("shipped") is False,
+        str({k: artistry.get(k) for k in ("adminOnly", "shipped")}),
+    )
+    not_local = [p.get("id") for p in artistry_providers if p.get("localOnly") is not True or not p.get("runtime")]
+    check("every artistry provider is local-only and names its runtime", not not_local, str(not_local))
+    no_source = [p.get("id") for p in artistry_providers if not p.get("sourceId")]
+    check("every artistry provider keeps its source id", not no_source, str(no_source))
+    no_negative = [p.get("id") for p in artistry_providers if not str(p.get("negativePrompt") or "").strip()]
+    check("every artistry provider carries its negative prompt", not no_negative, str(no_negative))
+    bad_provider_status = [p.get("id") for p in artistry_providers if p.get("status") not in legend]
+    check("every artistry provider status is in the legend", not bad_provider_status, str(bad_provider_status))
+    bad_mcps = [
+        m.get("id")
+        for m in (artistry.get("mcps") or [])
+        if m.get("adminOnly") is not True or m.get("neverShipped") is not True
+    ]
+    check("every artistry MCP is admin-only and never shipped", bool(mcp_ids) and not bad_mcps, str(bad_mcps))
+    check("artistry lists the uncensored local studio MCP", "uncensored-local-studio" in mcp_ids, str(mcp_ids))
+    overlap = sorted({m for p in artistry_providers for m in (p.get("plannedModels") or []) if m in (p.get("models") or [])})
+    check("artistry plannedModels holds no installed model", not overlap, str(overlap))
+    text_model = artistry.get("textModel") or {}
+    check(
+        "artistry names the local LM Studio text model",
+        text_model.get("id") == "local-llm-lm-studio"
+        and text_model.get("adminOnly") is True
+        and text_model.get("neverShipped") is True
+        and (text_model.get("provider") or {}).get("model") == "the-defiant-fable"
+        and (text_model.get("provider") or {}).get("execution") == "local",
+        str(text_model.get("id")),
+    )
+    check("the LM Studio text model is not listed as a stdio MCP", "local-llm-lm-studio" not in mcp_ids, str(mcp_ids))
+    tested = artistry.get("tested") or {}
+    check(
+        "artistry records the live after-dark render result",
+        (tested.get("afterDarkRender") or {}).get("result") == "pass" and (tested.get("afterDarkRender") or {}).get("safe") is True,
+        str(tested.get("afterDarkRender"))[:200],
+    )
+    check(
+        "artistry records the local LM Studio text model result",
+        (tested.get("localTextModel") or {}).get("result") == "pass",
+        str(tested.get("localTextModel"))[:200],
+    )
+
     sfw = as_json(SFW_JSON_PATH.read_bytes()) if SFW_JSON_PATH.exists() else None
     if sfw:
         check("SFW contract is a separate graph in the same schema", sfw.get("schema") == data.get("schema") and sfw.get("id") != data.get("id"))

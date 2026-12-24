@@ -38,6 +38,13 @@ export function assertLocalProvider(provider, lane, purpose = 'provider') {
   return provider;
 }
 
+/** Optional reasoning_effort field for a thinking-model provider that sets one. */
+export function reasoningEffortField(provider) {
+  return provider && typeof provider.reasoningEffort === 'string' && provider.reasoningEffort
+    ? { reasoning_effort: provider.reasoningEffort }
+    : {};
+}
+
 export function assertLocalImageResult(result, lane) {
   if (lane !== 'nsfw') return result;
   if (!result || typeof result !== 'object') {

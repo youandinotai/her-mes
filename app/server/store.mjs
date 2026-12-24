@@ -382,6 +382,12 @@ function normalizeCapabilities(db) {
       : [...new Set(provider.allowedLanes.filter((lane) => lane === 'sfw' || lane === 'nsfw'))];
     if (JSON.stringify(provider.allowedLanes) !== JSON.stringify(allowedLanes)) changed = true;
     provider.allowedLanes = allowedLanes;
+    const effort = typeof provider.reasoningEffort === 'string' ? provider.reasoningEffort.trim().toLowerCase() : '';
+    const reasoningEffort = ['none', 'low', 'medium', 'high'].includes(effort) ? effort : '';
+    if (provider.reasoningEffort !== reasoningEffort) {
+      provider.reasoningEffort = reasoningEffort;
+      changed = true;
+    }
   }
   return changed;
 }

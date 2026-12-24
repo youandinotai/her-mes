@@ -14,7 +14,7 @@
  * blocked or unreadable answer is never stored.
  */
 import { guardAgeText, guardText } from './content.mjs';
-import { assertLocalProvider } from './localPolicy.mjs';
+import { assertLocalProvider, reasoningEffortField } from './localPolicy.mjs';
 import { getDb, mutate, newId } from './store.mjs';
 import { callProvider } from './agent.mjs';
 
@@ -226,6 +226,7 @@ async function ask(provider, lane, messages) {
       temperature: 0.6,
       // A thinking model spends tokens before its answer; 1024 avoids empty replies.
       max_tokens: 1024,
+      ...reasoningEffortField(provider),
       stream: false,
     },
     90000,

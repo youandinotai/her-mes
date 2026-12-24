@@ -10,20 +10,23 @@ import { chatHerLook } from './herStyle';
 import type { HerView } from './herWardrobe';
 import { useHerStyle } from './useHerStyle';
 import { NodePanel } from './components/NodePanel';
+import { Character2DStage } from './components/Character2DStage';
 import { RigStudio } from './components/RigStudio';
 import { Scene3D } from './components/Scene3D';
 import { SettingsPanel } from './components/SettingsPanel';
 import type { SettingsView } from './components/SettingsPanel';
 import { WorldBook } from './components/WorldBook';
 import { WorldCreator } from './components/WorldCreator';
-import { BackdropIcon, BookIcon, CubeIcon, HeartIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
+import { BackdropIcon, BookIcon, CubeIcon, HeartIcon, MonitorIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
 import { BackdropLayer } from './components/BackdropLayer';
 import { BackdropPicker } from './components/BackdropPicker';
+import { EditorPreviewPicker } from './components/EditorPreviewPicker';
 import { useBackdrop } from './useBackdrop';
 import { MOTION_PRESETS } from './rigging/motionLibrary';
 import { emptyRigEditStats, transitionRigEditStats } from './rigging/rigStudioModel';
 import type { RigEditStats } from './rigging/rigStudioModel';
 import { watchReducedMotion } from './sceneAnimation';
+import type { RigCharacter2D } from './rigging/character2d';
 import type { RigPlayback, RigSource } from './rigging/types';
 
 const EMPTY_ME: Me = {
@@ -80,9 +83,11 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [showBackdrop, setShowBackdrop] = useState(false);
+  const [showEditorPreview, setShowEditorPreview] = useState(false);
   const [clock, setClock] = useState(stamp);
   const [settingsView, setSettingsView] = useState<SettingsView>('providers');
   const [rigSource, setRigSource] = useState<RigSource | null>(null);
+  const [character2D, setCharacter2D] = useState<RigCharacter2D | null>(null);
   const [baselineRigSource, setBaselineRigSource] = useState<RigSource | null>(null);
   const [rigEditStats, setRigEditStats] = useState<RigEditStats>(emptyRigEditStats);
   const [showSkeleton, setShowSkeleton] = useState(false);
@@ -96,6 +101,7 @@ export default function App() {
   const [herView, setHerView] = useState<HerView>('look');
 
   const notify = useCallback((message: string) => setNotice(message), []);
+  const closeCharacter2D = useCallback(() => setCharacter2D(null), []);
 
   useEffect(() => watchReducedMotion(window.matchMedia('(prefers-reduced-motion: reduce)'), (reduced) => {
     setReducedMotion(reduced);
@@ -419,6 +425,16 @@ export default function App() {
           Backdrop
         </button>
 
+        <button
+          className="btn ghost small editor-preview-open"
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => setShowEditorPreview(true)}
+        >
+          <MonitorIcon size={16} />
+          Editor preview
+        </button>
+
         <div className="top-spacer" />
 
         <div className="lane-switch" role="group" aria-label="Content lane">
@@ -541,6 +557,7 @@ export default function App() {
                     playback={rigPlayback}
                     seekRequest={seekRequest}
                   />
+                  <Character2DStage character={character2D} onClose={closeCharacter2D} reducedMotion={reducedMotion} />
                   <div className="scene-chips">
                     <span className="chip on">
                       <i className="dot" /> LIVE
@@ -587,6 +604,7 @@ export default function App() {
               onSeek={seekRig}
               reducedMotion={reducedMotion}
               playbackTime={rigTime}
+              onCharacter2D={setCharacter2D}
             />
             </div>
           )}
@@ -677,6 +695,8 @@ export default function App() {
           onClose={() => setShowBackdrop(false)}
         />
       )}
+
+      {showEditorPreview && <EditorPreviewPicker onClose={() => setShowEditorPreview(false)} />}
 
       {showNew && (
         <WorldCreator

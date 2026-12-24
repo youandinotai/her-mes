@@ -47,6 +47,7 @@ import { DiaryError, diaryState, reflectOnRun, setDiaryMode } from './diary.mjs'
 import { MemoryError, forgetFact, learnFromRun, storyState } from './memory.mjs';
 import { StockImagesError, searchBackdrops, stockStatus } from './stockImages.mjs';
 import { registerEasyRoutes } from './easyRoutes.mjs';
+import { registerEditorPreviewRoutes } from './editorPreview.mjs';
 import {
   buildBundle,
   buildDesignDoc,
@@ -143,9 +144,18 @@ function providerCapabilities(input, current = {}) {
   if (!Array.isArray(requestedLanes) || requestedLanes.some((lane) => lane !== 'sfw' && lane !== 'nsfw')) {
     throw new ProviderError('Provider lanes must contain only SFW and NSFW.', 400, 'invalid_provider_lanes');
   }
+  const rawEffort = input.reasoningEffort === undefined
+    ? current.reasoningEffort || ''
+    : typeof input.reasoningEffort === 'string'
+      ? input.reasoningEffort.trim().toLowerCase()
+      : null;
+  if (rawEffort === null || !['', 'none', 'low', 'medium', 'high'].includes(rawEffort)) {
+    throw new ProviderError('Reasoning effort must be empty or one of none, low, medium, high.', 400, 'invalid_reasoning_effort');
+  }
   return {
     execution,
     allowedLanes: execution === 'hosted' ? ['sfw'] : [...new Set(requestedLanes)],
+    reasoningEffort: rawEffort,
   };
 }
 
@@ -194,6 +204,7 @@ function publicProvider(p, activeId, activeAdultId) {
     kind: p.kind,
     execution: p.execution,
     allowedLanes: Array.isArray(p.allowedLanes) ? [...p.allowedLanes] : [],
+    reasoningEffort: typeof p.reasoningEffort === 'string' ? p.reasoningEffort : '',
     hasKey: Boolean(p.apiKey),
     active: p.id === activeId,
     activeAdult: p.id === activeAdultId,
@@ -1433,6 +1444,10 @@ app.get('/api/studio/mannequin/:lod', adultOnly, (req, res) => {
     if (error && !res.headersSent) fail(res, 404, 'Mannequin asset not found.', 'NOT_FOUND');
   });
 });
+
+/* ---------- editor preview (Blender, Godot, Unity, Unreal Engine, Roblox Studio) ---------- */
+
+registerEditorPreviewRoutes(app, { adultOnly, fail });
 
 /* ---------- Buffy Easy Button (loopback owner only) ---------- */
 

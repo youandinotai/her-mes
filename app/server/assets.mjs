@@ -7,7 +7,7 @@ import { dataDir, getDb, mutate, newId, providerSupportsLane } from './store.mjs
 import { isLocalModelName, listLocalOllamaModels, localOllamaBase } from './localModels.mjs';
 import { guardImagePrompt } from './content.mjs';
 import { AssetError } from './errors.mjs';
-import { assertLocalImageResult, assertLocalProvider, fetchWithLane, isLoopbackUrl, readNegativePrompts } from './localPolicy.mjs';
+import { assertLocalImageResult, assertLocalProvider, fetchWithLane, isLoopbackUrl, readNegativePrompts, reasoningEffortField } from './localPolicy.mjs';
 
 export { AssetError } from './errors.mjs';
 
@@ -242,6 +242,7 @@ async function callVision(provider, dataUrl, context, lane = 'sfw') {
         model: provider.model,
         temperature: 0,
         max_tokens: 600,
+        ...reasoningEffortField(provider),
         messages: [
           { role: 'system', content: JUDGE_SYSTEM },
           {

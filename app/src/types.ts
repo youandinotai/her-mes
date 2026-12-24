@@ -118,6 +118,7 @@ export interface Provider {
   hasKey: boolean;
   execution: 'local' | 'hosted';
   allowedLanes: Lane[];
+  reasoningEffort: string;
   active: boolean;
   activeAdult: boolean;
 }
@@ -393,4 +394,30 @@ export interface BackdropResult {
   provider: 'pexels' | 'unsplash';
   query: string;
   photos: BackdropPhoto[];
+}
+
+export interface EditorPreviewEditor {
+  id: string;
+  label: string;
+  summary: string;
+  fileName: string;
+  steps: string[];
+}
+
+export interface EditorPreviewEditorsResult {
+  editors: EditorPreviewEditor[];
+  pollMs: number;
+  ttlMs: number;
+  maxFrameBytes: number;
+}
+
+export interface EditorPreviewSession {
+  code: string;
+  editor: string;
+  createdAt: string;
+  expiresAt: string;
+  frames: number;
+  lastSeenAt: string | null;
+  width: number;
+  height: number;
 }

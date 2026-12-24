@@ -14,7 +14,7 @@ import { guardText } from './content.mjs';
 import { createStudioJob } from './studioNode.mjs';
 import { generateImage } from './assets.mjs';
 import { ProviderError } from './errors.mjs';
-import { assertLocalProvider, fetchWithLane } from './localPolicy.mjs';
+import { assertLocalProvider, fetchWithLane, reasoningEffortField } from './localPolicy.mjs';
 
 export { ProviderError } from './errors.mjs';
 
@@ -627,6 +627,9 @@ export async function runAgent({ provider, world, lane, messages, onStep, owner 
       temperature: 0.8,
       stream: false,
     };
+    // A thinking model can spend its whole reply budget on hidden reasoning.
+    // A provider can set "none" (for example LM Studio) to answer directly.
+    Object.assign(body, reasoningEffortField(provider));
     if (toolsEnabled) {
       body.tools = TOOLS;
       body.tool_choice = 'auto';

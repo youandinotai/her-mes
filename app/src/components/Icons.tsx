@@ -178,3 +178,21 @@ export function BackdropIcon({ size = 16, className }: IconProps) {
     </svg>
   );
 }
+
+export function MonitorIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <rect x="3" y="4.5" width="18" height="12.5" rx="2.2" />
+      <path d="M9 20.5h6M12 17v3.5" />
+      <path d="m10.5 8.5 4 2.5-4 2.5Z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function PlayIcon({ size = 15, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M8 5.2 18.5 12 8 18.8Z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}

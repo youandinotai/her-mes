@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import type { RigAudit, RigRole, RigSource } from './types';
+import { RIG_ROLES, type RigAudit, type RigRole, type RigSource } from './types.ts';
 
 const MAX_LOCAL_RIG_BYTES = 100 * 1024 * 1024;
 
@@ -41,11 +41,18 @@ export function canonicalBoneRole(name: string): RigRole | null {
   return ROLE_PATTERNS.find(([, pattern]) => pattern.test(normalized))?.[0] ?? null;
 }
 
+function declaredRigRole(object: Object3D): RigRole | null {
+  const declared = object.userData?.rigRole;
+  return typeof declared === 'string' && (RIG_ROLES as readonly string[]).includes(declared) ? declared as RigRole : null;
+}
+
 export function findRoleBones(root: Object3D): Map<RigRole, Bone[]> {
   const result = new Map<RigRole, Bone[]>();
   root.traverse((object) => {
     if (!(object as Bone).isBone) return;
-    const role = canonicalBoneRole(object.name);
+    // Models with vendor bone names (VRM humanoid, MMD standard bones) carry
+    // their role on the bone; everything else falls back to name patterns.
+    const role = declaredRigRole(object) ?? canonicalBoneRole(object.name);
     if (!role) return;
     const bones = result.get(role) ?? [];
     bones.push(object as Bone);

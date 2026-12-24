@@ -39,6 +39,7 @@ type Draft = {
   kind: 'openai' | 'ollama';
   execution: Provider['execution'];
   allowedLanes: Lane[];
+  reasoningEffort: string;
   verifiedLocal: boolean;
 };
 
@@ -58,6 +59,7 @@ const emptyDraft = (): Draft => ({
   kind: 'openai',
   execution: 'hosted',
   allowedLanes: ['sfw'],
+  reasoningEffort: '',
   verifiedLocal: false,
 });
 
@@ -69,6 +71,7 @@ const providerPayload = (draft: Draft) => ({
   kind: draft.kind,
   execution: draft.execution,
   allowedLanes: draft.allowedLanes,
+  reasoningEffort: draft.reasoningEffort,
 });
 
 function ProviderCapabilityFields({ draft, onChange, idPrefix }: { draft: Draft; onChange: (next: Draft) => void; idPrefix: string }) {
@@ -128,7 +131,20 @@ function ProviderCapabilityFields({ draft, onChange, idPrefix }: { draft: Draft;
           <span>NSFW · adult 21+ local only</span>
         </label>
       </div>
-      <p className="capability-note">Hosted providers are always SFW-only. NSFW also requires a literal loopback URL and a non-cloud model; invalid routes fail closed on the server.</p>
+      <label className="field">
+        <span>Reasoning effort (thinking models)</span>
+        <select
+          value={draft.reasoningEffort}
+          onChange={(event) => onChange({ ...draft, reasoningEffort: event.target.value })}
+        >
+          <option value="">Server default</option>
+          <option value="none">Off (none): fast replies and JSON judges</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </label>
+      <p className="capability-note">Hosted providers are always SFW-only. NSFW also requires a literal loopback URL and a non-cloud model; invalid routes fail closed on the server. A thinking model that spends its reply budget on hidden reasoning (for example a local LM Studio model) needs Off (none) to answer in the chat and in the image judge.</p>
     </fieldset>
   );
 }
@@ -156,6 +172,7 @@ export function SettingsPanel({ me, providers, view, onView, onRefresh, onLane, 
       kind: provider.kind,
       execution: provider.execution,
       allowedLanes: [...provider.allowedLanes],
+      reasoningEffort: provider.reasoningEffort || '',
       verifiedLocal: provider.execution === 'local',
     });
   };

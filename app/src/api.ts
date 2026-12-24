@@ -7,6 +7,8 @@ import type {
   Character,
   DiaryMode,
   DiaryState,
+  EditorPreviewEditorsResult,
+  EditorPreviewSession,
   Lane,
   StoryState,
   LocalModelsResult,
@@ -58,6 +60,27 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) });
 const patch = (body: unknown) => ({ method: 'PATCH', body: JSON.stringify(body) });
+
+export type EditorPreviewFrameResult =
+  | { kind: 'frame'; blob: Blob; frames: number }
+  | { kind: 'empty' }
+  | { kind: 'ended'; status: number }
+  | { kind: 'error'; status: number };
+
+/** Polls the newest adapter frame. 204 means the adapter has not sent one yet. */
+export async function fetchEditorPreviewFrame(code: string): Promise<EditorPreviewFrameResult> {
+  const response = await fetch(`/api/editor-preview/frame?code=${encodeURIComponent(code)}`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (response.status === 204) return { kind: 'empty' };
+  if (response.ok) {
+    const blob = await response.blob();
+    return { kind: 'frame', blob, frames: Number(response.headers.get('X-Editor-Preview-Frame') || '0') };
+  }
+  if (response.status === 404 || response.status === 410) return { kind: 'ended', status: response.status };
+  return { kind: 'error', status: response.status };
+}
 
 export type EntityKind = 'lore' | 'characters' | 'quests' | 'objects';
 
@@ -147,6 +170,14 @@ export const api = {
     request<StoryState>(`/api/agent/story/facts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   backdrops: (query: string, orientation = 'landscape') =>
     request<BackdropResult>(`/api/backdrops?q=${encodeURIComponent(query)}&orientation=${encodeURIComponent(orientation)}`),
+  editorPreviewEditors: () => request<EditorPreviewEditorsResult>('/api/editor-preview/editors'),
+  editorPreviewStart: (editor: string) =>
+    request<{ session: EditorPreviewSession }>('/api/editor-preview/start', post({ editor })),
+  editorPreviewStop: (code: string) =>
+    request<{ ok: boolean }>('/api/editor-preview/stop', post({ code })),
+  editorPreviewStatus: (code: string) =>
+    request<{ session: EditorPreviewSession }>(`/api/editor-preview/status?code=${encodeURIComponent(code)}`),
+  editorPreviewAdapterUrl: (editor: string) => `/api/editor-preview/adapters/${encodeURIComponent(editor)}`,
   generateImage: (worldId: string, prompt: string, aspectRatio: string) =>
     request<{ asset: StudioAsset }>('/api/images/generate', post({ worldId, prompt, aspectRatio })),
   assets: () =>

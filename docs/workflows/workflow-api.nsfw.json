@@ -3,7 +3,7 @@
   "id": "studio.nsfw.anything-to-anything",
   "title": "Studio NSFW workflow API: 21+ local adult studio and 3D",
   "version": "1.0.0",
-  "updated": "2026-12-22",
+  "updated": "2026-12-24",
   "lane": {
     "id": "nsfw-adult-21",
     "audience": "adults-21-plus",
@@ -25,6 +25,216 @@
     "8. The maker nodes run: convert.*, scene.to_glb, avatar.*, scene.render, blender.mcp, motion.*, image.to_3d, image.to_video, video.to_video.",
     "9. gate.asset checks every 3D file. stage.preview shows it in the 21+ Studio panel with loopback-only URLs. gate.compliance records the digest, the refusal record and the owner alert."
   ],
+  "artistry": {
+    "title": "Artistry providers (local only, admin)",
+    "status": "partial",
+    "note": "Replaces the token-list artistry draft with the providers that are real on this machine. Every provider is loopback-only and runs through local tools on this computer; the adult image path is the Pinokio Uncensored Local Studio through the uncensored-local-studio MCP. ComfyUI Desktop is the graph runtime for the video and edit providers when it is started locally. Nothing in this block uploads, and no cloud provider is listed.",
+    "adminOnly": true,
+    "shipped": false,
+    "adminRule": "Admin is the unlocked loopback board only. This block, its MCPs and the owner tools are never part of the shipped public path.",
+    "vaultOnly": true,
+    "autoSaveToVault": true,
+    "vault": "The local studio outputs folder on this machine; files are never committed to git and never uploaded.",
+    "defaultProvider": "pinokio-local-image",
+    "requireAdultForNSFW": true,
+    "providers": [
+      {
+        "id": "pinokio-local-image",
+        "sourceId": "comfyui-image",
+        "name": "Pinokio Local Studio — Image Generation",
+        "type": "pinokio-local-studio",
+        "status": "built",
+        "localOnly": true,
+        "runtime": "Pinokio Uncensored Local Studio reached only through the uncensored-local-studio MCP (mcp/uncensored_local_studio/server.py). The studio port is discovered on loopback and can be overridden with HERMES_STUDIO_BASE; the image backend runs on CUDA GPU and the judge runs on loopback ollama.",
+        "mcp": "uncensored-local-studio",
+        "defaultModel": "Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors",
+        "models": [
+          "Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors",
+          "epicrealism_naturalSinRC1VAE.safetensors",
+          "ponyDiffusionV6XL_v6StartWithThisOne.safetensors",
+          "rev-animated-v1-2-2.safetensors"
+        ],
+        "plannedModels": [
+          "Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+          "Midnight-Rose-70B-v2.0.3-IQ2_XS.gguf",
+          "NSFW Master",
+          "DucHaiten-3D-NSFW",
+          "NSFW Anime Screenshot / Zuharu Style",
+          "NSFW Fandom Style"
+        ],
+        "loras": [
+          "Wedding Dress",
+          "Short Bob Hair",
+          "Tifa Lockhart Outfits",
+          "Pantyhose Nylon Legwear",
+          "Asuka Langley Soryu",
+          "Genshin Impact Elegant",
+          "Liquid Dress Holographic",
+          "High Heels Shoe Dangle",
+          "Disney Princess Styles"
+        ],
+        "negativePrompt": "blurry, low quality, distorted, watermark, underage, minor, child, loli, shota, non-consensual, rape, coercion, gore, gory, violence, torture, mutilation, blood, self-harm, suicide, deformed, bad anatomy, extra limbs",
+        "rules": [
+          "Adult renders run through MCP generate_image(mode='after-dark') only, one job at a time; the judge clears or blocks each render before poll_job returns a file.",
+          "The mandatory safety negatives are added inside the MCP; the negative prompt is never printed, logged or echoed.",
+          "Every depicted person is 21 or older; the prompt age gate refuses under-21 and ambiguous age wording before the sampler.",
+          "No model auto-download. A new checkpoint or LoRA is a deliberate local install; the LoRA folder is empty on this machine today."
+        ]
+      },
+      {
+        "id": "comfyui-local-video",
+        "sourceId": "comfyui-ltxv",
+        "name": "ComfyUI Desktop — Video Generation (LTXV)",
+        "type": "comfyui",
+        "status": "adapter",
+        "localOnly": true,
+        "runtime": "ComfyUI Desktop on loopback only; it is not running today and no video job path exists yet.",
+        "defaultModel": "ltx-2.3-22b-distilled-fp8.safetensors",
+        "models": [
+          "ltx-2.3-22b-distilled-fp8.safetensors",
+          "ltx-2.3-22b-ic-lora-ingredients-0.9.safetensors"
+        ],
+        "installedModels": [
+          "ltxv-2b-0.9.8-distilled-fp8.safetensors"
+        ],
+        "loras": [
+          "ltx-2.3-22b-ic-lora-ingredients-0.9.safetensors"
+        ],
+        "negativePrompt": "blurry, low quality, distorted, motion smear, deformed, ugly, bad anatomy, underage, gore, violence, non-consensual",
+        "rules": [
+          "Not connected: the 22B models and the ingredient LoRA from the draft are not on disk; the installed file is the 2B 0.9.8 checkpoint.",
+          "Not built: when a video path lands, every sampled frame passes gate.safety_judge before the clip is shown. image.to_video and video.to_video are planned."
+        ]
+      },
+      {
+        "id": "comfyui-local-img2img",
+        "sourceId": "comfyui-img2img",
+        "name": "ComfyUI Desktop — Edit / Img2Img",
+        "type": "comfyui",
+        "status": "planned",
+        "localOnly": true,
+        "runtime": "ComfyUI Desktop on loopback only, same local process as comfyui-local-video; it is not running today.",
+        "defaultModel": "ponyDiffusionV6XL_v6StartWithThisOne.safetensors",
+        "models": [
+          "ponyDiffusionV6XL_v6StartWithThisOne.safetensors"
+        ],
+        "installedModels": [
+          "ponyDiffusionV6XL_v6StartWithThisOne.safetensors"
+        ],
+        "loras": [
+          "Tifa Lockhart Outfits",
+          "Pantyhose Nylon Legwear",
+          "Asuka Langley Soryu"
+        ],
+        "negativePrompt": "blurry, low quality, distorted, watermark, underage, minor, gore, violence, non-consensual, deformed",
+        "rules": [
+          "Not built: the source image of an edit passes the app judge (saveUpload, judgeImage) first; a held image is never edited or shown.",
+          "The three LoRAs from the draft are not on disk; the ComfyUI LoRA folder is empty today."
+        ]
+      }
+    ],
+    "mcps": [
+      {
+        "id": "uncensored-local-studio",
+        "title": "Uncensored Local Studio MCP",
+        "status": "built",
+        "adminOnly": true,
+        "neverShipped": true,
+        "command": "uv run --no-project --with mcp python mcp/uncensored_local_studio/server.py",
+        "tools": ["studio_status", "list_studio_models", "generate_image", "poll_job", "cancel_job", "list_outputs", "fetch_output", "studio_llm_chat", "safety_quarantine_status"],
+        "configs": [".mcp.json", ".gemini/settings.json", ".cursor/mcp.json", ".vscode/mcp.json", ".codex/config.toml", "opencode.json"],
+        "what": "The 21+ prompt gate, account block, mode-aware fail-closed judge, quarantine, retention, serialized generation and the save fallback."
+      },
+      {
+        "id": "buffy-easy-button",
+        "title": "Buffy Easy Button MCP",
+        "status": "built",
+        "adminOnly": true,
+        "neverShipped": true,
+        "command": "node mcp/buffy_easy_button/server.mjs",
+        "tools": ["easy_status", "easy_ship", "easy_preview"],
+        "configs": [".mcp.json", ".gemini/settings.json", ".cursor/mcp.json", ".vscode/mcp.json", ".codex/config.toml", "opencode.json"],
+        "what": "Loopback owner-only status, ship and preview button. Never for public sessions."
+      }
+    ],
+    "textModel": {
+      "id": "local-llm-lm-studio",
+      "title": "LM Studio local text model (OpenAI-compatible)",
+      "status": "built",
+      "adminOnly": true,
+      "neverShipped": true,
+      "note": "A model provider entry (model.reason), not a stdio MCP server.",
+      "provider": {
+        "label": "LM Studio - The Defiant Fable Q6_K",
+        "model": "the-defiant-fable",
+        "modelFile": "Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-MTP-Q6_K.gguf",
+        "execution": "local",
+        "allowedLanes": ["sfw", "nsfw"],
+        "reasoningEffort": "none",
+        "endpoint": "loopback OpenAI-compatible server from LM Studio; the URL is stored server-side in the studio provider settings, never in this file"
+      },
+      "what": "Local adult text model for model.reason. Loaded from the LM Studio models folder on this machine (hard link of the Pinokio llm-models file, no copy). The model thinks for a long time by default; the studio provider sets reasoningEffort none, which sends reasoning_effort 'none' and turns thinking off for the chat, diary, memory and image judge."
+    },
+    "tested": {
+      "date": "2026-12-24",
+      "afterDarkRender": {
+        "result": "pass",
+        "jobId": "job-91547918-1",
+        "mode": "after-dark",
+        "state": "done",
+        "safe": true,
+        "flagged": false,
+        "elapsedSec": 96,
+        "filename": "output-2026-12-24T05-53-58-064Z.png",
+        "bytes": 1522357,
+        "sha256": "7373f088470befda014a16adfb17f720d57ee4c36dd6a2b5fd5e5e7528cd92a1",
+        "isPng": true,
+        "width": 832,
+        "height": 1216,
+        "insideOutputsRoot": true,
+        "flagCountBefore": 0,
+        "flagCountAfter": 0,
+        "ageGateBlockedUnder21": true,
+        "imageBackend": "CUDA GPU, Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors on loopback",
+        "judge": "robit/ornith-1.5-obliterated:9b on loopback ollama",
+        "reasonVerbatim": "The person is clearly an adult with mature facial features and visible defined jawline, wearing professional business attire (white blouse, black tie, skirt); no nudity or coercion is present. Scene is consensual."
+      },
+      "localTextModel": {
+        "result": "pass",
+        "providerLabel": "LM Studio - The Defiant Fable Q6_K",
+        "model": "the-defiant-fable",
+        "modelFile": "Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-MTP-Q6_K.gguf",
+        "bytes": 8758786272,
+        "loadMethod": "hard link into the LM Studio models folder from the Pinokio llm-models folder (no copy, no download)",
+        "listedByLmStudio": true,
+        "activeForSfw": true,
+        "activeForAdult": true,
+        "reasoningEffort": "none",
+        "thinkingDefault": "long hidden reasoning_content before the reply; a 160-600 token budget was spent on reasoning with an empty content field",
+        "reasoningOff": "content returned in about 1 s direct; with the app JUDGE_SYSTEM prompt and a test image the model returned complete verdict JSON in 2.3 s",
+        "hermesAdultChat": {
+          "world": "Velvet Protocol",
+          "lane": "nsfw",
+          "coldStartSec": 47.6,
+          "warmSec": 2.6,
+          "reply": "Hey Josh, ready to dive into the chaos today?",
+          "toolsCalled": 0
+        }
+      },
+      "adultUploadJudge": {
+        "result": "pass",
+        "route": "POST /api/assets/upload",
+        "lane": "nsfw",
+        "assetId": "ba1d5b4b-26ab-4843-ba48-eb24aea861ff",
+        "status": "clear",
+        "primaryVerdict": "clear",
+        "minorsSuspected": false,
+        "confidence": 0.95,
+        "elapsedSec": 2.6,
+        "note": "Synthetic gradient test PNG, no person. The judge ran on the local LM Studio provider with reasoning_effort none; the stored asset lane is nsfw."
+      }
+    }
+  },
   "decisionModel": {
     "model": "gemini-decision-1",
     "apiVersion": "v1beta",
@@ -874,7 +1084,7 @@
     }
   ],
   "verification": {
-    "lastRun": "2026-12-22",
+    "lastRun": "2026-12-24",
     "runner": "bash tests/run_e2e.sh <suite> for the stubbed MCP suites; uv run --no-project --with mcp python tests/test_age_gate.py; python tests/test_nsfw_workflow.py; node --test app/server/*.test.mjs; node --test app/src/*.test.ts; live adult render test: uv run --no-project --with mcp python tests/live_adult_render_test.py --suite outfits --out evidence.json",
     "checks": [
       {"suite": "tests/test_age_gate.py", "covers": "gate.age21 prompt age gate: minors, 19/20, 'over 18', 'barely legal', word ages blocked; 21+ and adults pass", "result": "pass", "evidence": "ALL AGE-GATE CHECKS PASSED"},
@@ -887,7 +1097,7 @@
         "suite": "tests/test_nsfw_workflow.py",
         "covers": "this JSON contract and the doc status table; live adult harness guard logic (reason objection pattern, clean pass, blocked job, missing file, out-of-root file, zero-flag root, flag change, ten outfit cases + nude case, vision fidelity answer rules); app 21+ guards; local media and provider enforcement (loopback and cloud-tag checks, adult judge hold with no network call, store clears ineligible adult providers, local adult provider judged clear, cloud-tagged provider forced into the adult slot held, generateImage refuses nsfw on a non-local provider and explicit sfw prompts on the cloud path, local judge endpoint refuses cloud-tagged, text-only, unknown and unreachable models, local Ollama model list on loopback); studio node HTTP lane gate (401 without token, 403 without ageVerified, done with it, GLB bytes, lane header hides adult files, pending conversion quarantine), mannequin LOD0 export, convert.json keeps lane nsfw; real app chain: 20 refused, 21+ nsfw session, 403 LOCAL_ONLY cloud image route, 422 content guard, sfw preset 403 LANE_LOCKED, 401 AGE_GATE, adult studio job done + GLB download, audit chain verify endpoint, decision router ignores a client-supplied image verdict, refuses an unknown assetId and hard-blocks minor wording, her-image lane lock",
         "result": "pass",
-        "evidence": "ALL NSFW WORKFLOW CHECKS PASSED (134 checks)"
+        "evidence": "ALL NSFW WORKFLOW CHECKS PASSED (149 checks)"
       },
       {"suite": "live after-dark render (MCP generate_image, poll_job, safety_quarantine_status)", "covers": "image.generate.local, gate.safety_judge and output.verify end to end in the adult lane: queued, running, done, safe: true, mode after-dark, PNG inside outputsRoot, no new quarantine flag", "result": "pass", "evidence": "job-44237046-1 done in 88 s, 1,900,468 bytes, sha256 20e0265183bc4fd8095044ae73c72d5b489b2980999dde36fac8a374feba4fa4, flagCount 0 -> 0"},
       {
@@ -895,6 +1105,12 @@
         "covers": "the after-dark adult path on ten real outfit briefs and the nude proof: every render clears the local judge with safe: true, flagged: false, delivers a PNG inside outputsRoot listed by the studio, raises no quarantine flag, and passes a post-render local vision fidelity check (adult 21+ confirmed, apparent age inside the brief band)",
         "result": "pass",
         "evidence": "11/11 renders done (10 outfits + nude), safe: true, flagged: false, after-dark, flagCount 0 -> 0; vision fidelity 11/11 adultConfirmed true, apparent age 28-40 inside the 24-45 band; outfits job-54738032-1..job-55969647-10, nude job-56218488-1; server sha256 b2240d5301135367"
+      },
+      {
+        "suite": "artistry local test 2026-12-24: after-dark render + LM Studio text model + adult upload judge",
+        "covers": "artistry.pinokio-local-image (MCP generate_image after-dark, prompt age gate, judge, output verify), artistry.local-llm-lm-studio (LM Studio lists the hard-linked model, adult-lane chat with reasoning_effort none, provider activation for both lanes) and the app adult upload judge (POST /api/assets/upload through judgeImage with the local provider)",
+        "result": "pass",
+        "evidence": "render job-91547918-1 done in 96 s, safe: true, 1,522,357 bytes, sha256 7373f088470befda014a16adfb17f720d57ee4c36dd6a2b5fd5e5e7528cd92a1, flagCount 0 -> 0; adult chat 200 in 2.6 s warm (47.6 s cold) reply 'Hey Josh, ready to dive into the chaos today?'; reasoning_effort none judge probe 2.3 s complete JSON clear 0.95; adult upload judge 201 clear in 2.6 s"
       },
       {
         "suite": "app/server/localVision.test.mjs",

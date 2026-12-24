@@ -213,6 +213,123 @@ chain, and grouped rather than individual fingers. Templates are armatures, not
 finished realistic characters. Functional import/export and deformation tests do
 not establish subjective visual improvement; that remains the owner's judgment.
 
+### Model import formats (AIRI import menu)
+
+The Rig Studio **Import** menu follows AIRI and takes six local formats. Live2D,
+Spine, and Tachie open on a 2D stage over the preview panel and leave the Rig
+Studio rig source unchanged; VRM and MMD become Three.js rigs in the live scene;
+GLB / glTF keeps the existing local rig import. Nothing is uploaded.
+
+| Format | File | What is checked | Result |
+| --- | --- | --- | --- |
+| Live2D | `.zip` with `*.model3.json` (Cubism 4; Cubism 2 `.model.json` is rejected) | MOC3 header, moc and texture files, JSON | 2D stage with expression and motion group buttons |
+| VRM | `.vrm` (VRM 0.x or 1.0) | GLB with VRM humanoid data | 3D rig; humanoid bones become rig roles |
+| Spine | `.zip` with `.skel`/`.json`, `.atlas`, texture pages | Spine 4.0, 4.1, or 4.2; atlas pages and textures | 2D stage with animation buttons |
+| MMD | `.pmx`/`.pmd`, bare or in a `.zip` with its textures | skinned mesh and skeleton | 3D rig; standard MMD bones become rig roles |
+| Tachie | `.tachie.zip` with emotion images | `neutral` required, equal pixel size, one folder | 2D stage with emotion buttons |
+| GLB / glTF | `.glb` or self-contained `.gltf` | unchanged | existing local rig import |
+
+All imports are limited to 100 MB. Live2D, Spine, and Tachie play in the
+browser on a canvas; VRM and MMD use the same audit, prompt edits, and motion
+presets as GLB imports. GLB export writes a VRM or MMD rig with the selected
+motion, but the Three.js GLB exporter does not support VRM MToon materials, so
+they are left out of the exported file. Under reduced motion, Live2D and Spine
+models load without starting their idle animation; the motion and animation
+buttons stay available. Close the 2D stage with **Close stage** or Escape to
+return to the 3D scene. Bare PMD/PMX files cannot carry textures; missing MMD
+textures become a transparent pixel instead of a network request.
+
+Sample coverage: Live2D (Cubism 4, with motion groups), Spine 4.2 (JSON), VRM
+1.0, PMD in a ZIP, Tachie, and GLB were run in a browser. Live2D expression
+buttons, Spine 4.0/4.1 runtimes, VRM 0.x rotation, and bare PMX/PMD use the
+same code paths and official runtime APIs but were not exercised with a
+separate sample yet.
+
+Libraries and licenses:
+
+- Live2D: `pixi.js` and `pixi-live2d-display` (MIT). The proprietary Live2D
+  Cubism Core is vendored at `app/public/vendor/live2d/live2dcubismcore.min.js`
+  with its license in `live2dcubismcore.LICENSE.md`; it is redistributed under
+  the Live2D Proprietary Software License.
+- VRM: `@pixiv/three-vrm` (MIT).
+- Spine: `@esotericsoftware/spine-webgl` 4.0, 4.1, and 4.2 under the Spine
+  Runtimes License. Each user of this feature must hold their own Spine Editor
+  license from Esoteric Software.
+- MMD: Three.js `MMDLoader` (MIT); no extra runtime.
+- Archives: `jszip` (MIT). Archive handling for Live2D, Spine, MMD, and Tachie
+  follows AIRI (`moeru-ai/airi`, MIT, Copyright 2024-PRESENT Neko Ayaka).
+- `pixi-live2d-display` lists `gh-pages` as a dependency (a documentation build
+  tool, not loaded at runtime); `npm audit` reports GHSA-8mmm-9v2q-x3f9 for it.
+
+### Editor preview (Blender, Godot, Unity, Unreal Engine, Roblox Studio)
+
+The top-bar **Editor preview** button opens a dialog like the one in Unsloth:
+pick an editor, download its adapter, click **Start preview** to get a pairing
+code, then install and run the adapter in that editor. The adapter sends frames
+to this studio and the dialog shows them in a live viewport with a **Live**
+status. The editor adapter sources live under `app/server/editor-adapters/`;
+Godot and Roblox downloads are zipped on the fly with `jszip`.
+
+| Editor | Download | What the adapter sends |
+| --- | --- | --- |
+| Blender (3.6+) | `hermes_editor_preview_blender.py` add-on; 3D Viewport sidebar (N) > Her-Me tab | The active 3D Viewport through a temporary camera built from the view, rendered with `bpy.ops.render.opengl` and uploaded on a timer |
+| Godot (4.2+) | `hermes_editor_preview_godot.zip`; unzip into the project, enable in Project Settings > Plugins, use the **Her-Me Preview** bottom panel | The editor's 3D viewport texture (`EditorInterface.get_editor_viewport_3d(0)`) as PNG |
+| Unity | `HerMesEditorPreview.cs`; copy to `Assets/Editor/`, open Tools > Her-Me > Editor Preview | The Game view camera while playing, otherwise the Scene view camera, rendered to a texture and encoded as PNG |
+| Unreal Engine 5 | `hermes_editor_preview_unreal.py`; set `PAIRING_CODE` at the top, then Tools > Execute Python Script | A HighResShot of the level viewport, found under `Saved/Screenshots` and uploaded |
+| Roblox Studio (Windows) | `hermes_editor_preview_roblox.zip`; unzip and run `hermes_editor_preview_roblox.cmd` | Roblox Studio plugins cannot read the viewport, so a PowerShell helper captures the Roblox Studio window on this computer (`CopyFromScreen`) and uploads it |
+
+How it works:
+
+- `GET /api/editor-preview/editors` lists the five editors with install steps;
+  the dialog does not keep its own copy of that list.
+- `POST /api/editor-preview/start` makes one in-memory session per browser
+  session and returns a six-character pairing code (`XXX-XXX`, no `0/1/I/L/O`).
+  Starting again replaces that browser's earlier session. `status`, `frame`,
+  `stop`, `editors`, adapter downloads and `push` are all in
+  `app/server/editorPreview.mjs`.
+- `POST /api/editor-preview/push?code=` is the only route an adapter calls. The
+  pairing code is its only credential; it needs no cookie. Frames must be PNG,
+  JPEG, or WebP up to 2.5 MB, are checked by magic bytes (PNG `IHDR`, JPEG SOF,
+  WebP `VP8`/`VP8L`/`VP8X`), and must match the declared `Content-Type`.
+- Frames stay in memory only, never on disk. A session ends when the dialog
+  closes, when **Stop preview** is pressed, when a new session replaces it, or
+  after 20 minutes (the dialog then says the preview expired). The adapter
+  stops itself when the studio answers 404 or 410.
+- Everything under `/api/editor-preview/` except `push` requires the 21+
+  session like the rest of the studio. No hosted model is involved; frames go
+  only from the editor on this computer to this studio on this computer.
+
+What was checked: the hub, every route, error codes (404/410/415/400/413),
+owner isolation, expiry, and all five adapter downloads are covered by
+`app/server/editorPreview.test.mjs`. The dialog flow (editor list,
+Start preview, pairing code, adapter push without cookie, live image, frame
+swap, Stop, editor change, Escape, close) was run in a headless browser
+against a throwaway server with mock PNG frames.
+
+Two adapters were also run inside a real editor against the live studio
+(2026-12-24):
+
+- Blender 5.3.0, factory-startup GUI window: the add-on registered, its
+  **Start preview** operator ran, and its timer sent 16 frames from the visible
+  3D Viewport. The studio frame was a 1280x678 PNG (433,118 bytes) showing the
+  default cube.
+- Godot 4.4.1-stable editor window: `hermes_editor_preview_godot.zip` was
+  downloaded from the studio, unzipped into a test project and enabled. The
+  **Her-Me Preview** bottom panel showed `Live: frame 13 sent.`, and the studio
+  frame was a 1280x759 PNG (848,825 bytes) of the editor's 3D viewport with the
+  test cube.
+
+The Blender add-on was loaded in Blender 5.3.0 in background mode: it registers and unregisters its panel,
+properties and operators, its timer catches a failed capture and keeps a valid
+delay, and its upload was accepted by the studio. The Roblox PowerShell helper
+passes the PowerShell parser, and both Python files compile.
+
+Not checked in a live editor session: the Unity, Unreal Engine, and Roblox
+Studio adapters were not run inside those editors because they are not
+installed on this machine. Unreal's HighResShot timing and Unity's Scene view
+rendering are written against the editors' documented APIs and may need small
+adjustments in your editor version.
+
 ## Prompt
 
 `HERMES_PROMPT.md` is the full system prompt for any model. Paste it into an
@@ -390,6 +507,21 @@ be loopback-only and have a recognized executable; otherwise startup fails close
 and leaves the listener untouched. State and logs are under
 `%LOCALAPPDATA%\HerMeStudio`. See [docs/STUDIO-BOOT.md](docs/STUDIO-BOOT.md) for
 scheduled recovery, Tailscale owner steps, verification, and troubleshooting.
+
+### Artistry providers and local LM Studio text model
+
+[docs/WORKFLOW-API-NSFW.md](docs/WORKFLOW-API-NSFW.md) lists the `artistry`
+block of the NSFW workflow API: local-only, admin-only providers where the adult
+image path is the Pinokio Uncensored Local Studio through the
+`uncensored-local-studio` MCP (`pinokio-local-image`). The ComfyUI Desktop video
+and img2img entries stay adapters: the 22B video files and the draft LoRAs are
+not on disk, and no ComfyUI job path exists yet. The local adult text model is
+**The Defiant Fable Q6_K** in LM Studio
+(`the-defiant-fable`, hard-linked from the Pinokio `llm-models` folder), active
+for both lanes. It is a thinking model, so its provider uses the per-provider
+**Reasoning effort** setting (Settings -> API & Providers) set to `none`: chat,
+diary, memory and the image judge send `reasoning_effort: none` and answer in
+about 2-3 s instead of spending the reply budget on hidden reasoning.
 
 ### Provider lanes, narration, and motion
 

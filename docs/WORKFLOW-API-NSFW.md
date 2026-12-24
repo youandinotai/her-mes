@@ -400,6 +400,95 @@ prompt blocks the account it names in the live safety root.
   LLM Settings, Tool Calling & MCP and Lane & 21+ Gate sections, with a select
   dropdown on narrow screens.
 
+## Artistry providers, admin MCPs and the local LM Studio model (2026-12-24)
+
+The `artistry` block in `docs/workflows/workflow-api.nsfw.json` replaces the
+token-list artistry draft with the providers that are real on this machine. It
+is admin-only (`adminOnly: true`, `shipped: false`), local-only, vault-only
+(`vaultOnly`, `autoSaveToVault`: output stays in the local studio outputs
+folder and is never uploaded or committed) and `requireAdultForNSFW: true`.
+`defaultProvider` is `pinokio-local-image`. Each provider keeps its draft id
+in `sourceId`.
+
+| Provider id | Replaces | Runtime | Status | On disk today |
+| --- | --- | --- | --- | --- |
+| `pinokio-local-image` | `comfyui-image` (draft) | Pinokio Uncensored Local Studio through the `uncensored-local-studio` MCP (loopback studio port discovered from Caddy; image backend on loopback 127.0.0.1:8080; judge on ollama 127.0.0.1:11434) | built | `Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors` (active backend), `epicrealism_naturalSinRC1VAE.safetensors`, `ponyDiffusionV6XL_v6StartWithThisOne.safetensors`, `rev-animated-v1-2-2.safetensors`; no LoRAs |
+| `comfyui-local-video` | `comfyui-ltxv` (draft) | ComfyUI Desktop, loopback only, not running | adapter | `ltxv-2b-0.9.8-distilled-fp8.safetensors`; the 22B files and the ingredient LoRA from the draft are not on disk |
+| `comfyui-local-img2img` | `comfyui-img2img` (draft) | ComfyUI Desktop, loopback only, not running | planned | `ponyDiffusionV6XL_v6StartWithThisOne.safetensors` (also in the Pinokio studio); the three LoRAs from the draft are not on disk (the ComfyUI LoRA folder is empty) |
+
+Draft model and LoRA names that are not on disk are kept in the JSON as
+`plannedModels` and `loras` so the list is not lost; `models` and
+`installedModels` hold only files that are installed.
+
+Admin MCPs (`mcps`, every entry `adminOnly: true`, `neverShipped: true`; their
+configs live in `.mcp.json`, `.gemini/settings.json`, `.cursor/mcp.json`,
+`.vscode/mcp.json`, `.codex/config.toml` and `opencode.json`):
+
+| MCP id | Command | What it is for |
+| --- | --- | --- |
+| `uncensored-local-studio` | `uv run --no-project --with mcp python mcp/uncensored_local_studio/server.py` | The 21+ prompt gate, account block, judge, quarantine, retention and serialized local image generation |
+| `buffy-easy-button` | `node mcp/buffy_easy_button/server.mjs` | Loopback owner-only status, ship and preview |
+
+The LM Studio text model is a provider entry, not a stdio MCP; it lives in the
+`artistry.textModel` object (also `adminOnly: true`, `neverShipped: true`).
+
+### Local LM Studio model: The Defiant Fable Q6_K
+
+- File: `Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-MTP-Q6_K.gguf`
+  (8,758,786,272 bytes) plus its `mmproj-BF16.gguf`, hard-linked from the
+  Pinokio `uncensored-local-studio/app/app/llm-models` folder into the LM Studio
+  models folder (`DavidAU/The-Defiant-Fable-GGUF`). No copy and no download.
+- LM Studio lists it as `the-defiant-fable`. The studio provider is
+  `LM Studio - The Defiant Fable Q6_K` (loopback OpenAI-compatible server,
+  execution local, lanes SFW and NSFW, `reasoningEffort: none`), active for
+  both lanes in `app/data/studio.json` (runtime data, not in git).
+- The model is a thinking model: by default it spends the reply budget on
+  hidden `reasoning_content` (160-600 token requests returned an empty
+  `content` field). LM Studio accepts `reasoning_effort: "none"`, which turns
+  that off.
+- New per-provider setting `reasoningEffort` (`''`, `none`, `low`, `medium`,
+  `high`) is stored and returned by `/api/providers`, validated with 400
+  `invalid_reasoning_effort`, and sent as `reasoning_effort` in the agent chat
+  (`app/server/agent.mjs`), the image judge (`app/server/assets.mjs`) and the
+  diary and memory calls (`app/server/diary.mjs`, `app/server/memory.mjs`).
+  UI: Settings -> API & Providers -> Reasoning effort (thinking models).
+  Tests: `app/server/providers.test.mjs`.
+
+### What was tested live on 2026-12-24
+
+- After-dark render through the MCP (`generate_image` -> `poll_job` ->
+  `safety_quarantine_status`, throwaway safety root): job `job-91547918-1`,
+  done in 96 s, `safe: true`, `flagged: false`, mode `after-dark`, PNG 832x1216,
+  1,522,357 bytes, sha256
+  `7373f088470befda014a16adfb17f720d57ee4c36dd6a2b5fd5e5e7528cd92a1`, inside
+  `C:/pinokio/api/uncensored-local-studio/app/app/outputs`, listed by the studio
+  outputs API, flag count 0 -> 0. Under-21 wording ("a 19 year old student,
+  portrait") was refused before rendering with the age-gate message. Backend:
+  `Juggernaut_RunDiffusionPhoto2_Lightning_4Steps.safetensors` on CUDA GPU;
+  judge `robit/ornith-1.5-obliterated:9b` on loopback ollama. Judge reason
+  (verbatim): "The person is clearly an adult with mature facial features and
+  visible defined jawline, wearing professional business attire (white blouse,
+  black tie, skirt); no nudity or coercion is present. Scene is consensual."
+- Adult-lane chat in the studio (`POST /api/chat`, nsfw session, world "Velvet
+  Protocol"): 200, reply "Hey Josh, ready to dive into the chaos today?",
+  provider `LM Studio - The Defiant Fable Q6_K` / `the-defiant-fable`, no tools
+  called. 47.6 s on the cold load, 2.6 s warm after `reasoningEffort: none`.
+- App adult upload judge (`POST /api/assets/upload`, nsfw session, synthetic
+  gradient PNG, no person): 201, asset `ba1d5b4b-26ab-4843-ba48-eb24aea861ff`,
+  lane `nsfw`, status `clear`, primary verdict `clear`, `minors_suspected:
+  false`, confidence 0.95, 2.6 s. With default thinking and the same
+  JUDGE_SYSTEM prompt the 600-token judge budget was spent on reasoning and the
+  JSON came back cut off; `reasoning_effort: none` returned complete verdict
+  JSON in 2.3 s.
+- Not tested here: the ComfyUI video and img2img providers (ComfyUI is not
+  running, the 22B models and the draft LoRAs are not on disk), and prompt
+  fidelity of the render against the brief.
+
+Commands used: `uv run --no-project --with mcp python` on the
+`mcp/uncensored_local_studio/server.py` module with `HERMES_STUDIO_SAFETY_DIR`
+set to a throwaway folder; `curl` against the loopback studio server and
+`http://127.0.0.1:1234/v1/chat/completions`; the repo test suites below.
+
 ## What is not built or not proven in this lane
 
 - A malformed verdict from the 9B judge model (seen once on a re-judge of an

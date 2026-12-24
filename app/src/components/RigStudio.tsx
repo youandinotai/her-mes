@@ -1,7 +1,14 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { executeRigCommand } from '../rigging/rigCommands';
+import { createCharacter2DId, type RigCharacter2D } from '../rigging/character2d';
 import { exportRig } from '../rigging/exportRig';
+import { RIG_IMPORT_FORMATS, type RigImportFormat } from '../rigging/importFormats';
+import { inspectLive2DArchive } from '../rigging/live2d';
+import { loadMmdRig } from '../rigging/mmdRig';
 import { cloneRigSource, inspectRig, loadLocalRig } from '../rigging/rigModel';
+import { inspectSpineArchive } from '../rigging/spine';
+import { inspectTachieArchive } from '../rigging/tachie';
+import { loadVrmRig } from '../rigging/vrmRig';
 import { countCompatibleMotions, createMotionClip, MOTION_PRESETS } from '../rigging/motionLibrary';
 import {
   createTemplateWorkspace,
@@ -28,7 +35,12 @@ type Props = {
   onSeek: (time: number) => void;
   reducedMotion: boolean;
   playbackTime: number;
+  onCharacter2D: (character: RigCharacter2D | null) => void;
 };
+
+function warningSuffix(warnings: string[]): string {
+  return warnings.length > 0 ? ` Notes: ${warnings.join(' ')}` : '';
+}
 
 export function RigStudio({
   source,
@@ -43,11 +55,14 @@ export function RigStudio({
   onSeek,
   reducedMotion,
   playbackTime,
+  onCharacter2D,
 }: Props) {
-  const fileRef = useRef<HTMLInputElement>(null);
+  const importInputs = useRef<Partial<Record<RigImportFormat, HTMLInputElement | null>>>({});
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [prompt, setPrompt] = useState('Add tail bones.');
   const [query, setQuery] = useState('');
-  const [message, setMessage] = useState('Local only. Import a GLB or edit the supplied rig.');
+  const [message, setMessage] = useState('Local only. Import a Live2D, VRM, Spine, MMD, Tachie or GLB / glTF model, or edit the supplied rig.');
   const [busy, setBusy] = useState(false);
   const audit = useMemo(() => source ? inspectRig(source.root) : null, [source]);
   const activePreset = MOTION_PRESETS.find((preset) => preset.id === playback.presetId) ?? null;
@@ -58,6 +73,22 @@ export function RigStudio({
   const activeEmbedded = source?.clips.find((clip) => clip.name === playback.animationName) ?? null;
   const duration = activePreset?.duration ?? activeEmbedded?.duration ?? 0;
 
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
   const applyWorkspace = (workspace: ReturnType<typeof prepareStudioImport>, text: string) => {
     onSource(workspace.source, workspace.replaceBaseline);
     onPlayback(workspace.playback);
@@ -65,25 +96,53 @@ export function RigStudio({
     setMessage(text);
   };
 
-  const importFile = async (file: File | undefined) => {
+  const importFile = async (format: RigImportFormat, file: File | undefined) => {
     if (!file) return;
     setBusy(true);
     try {
-      const root = await loadLocalRig(file);
+      if (format === 'live2d') {
+        const summary = await inspectLive2DArchive(file);
+        onCharacter2D({ id: createCharacter2DId(), kind: 'live2d', name: file.name, file, summary });
+        setMessage(`Live2D model is on the 2D stage: ${summary.motionGroups.length} motion groups, ${summary.expressions.length} expressions. Local only; the 3D rig is unchanged.${warningSuffix(summary.warnings)}`);
+        return;
+      }
+      if (format === 'spine') {
+        const summary = await inspectSpineArchive(file);
+        onCharacter2D({ id: createCharacter2DId(), kind: 'spine', name: file.name, file, summary });
+        const listed = summary.animations.length;
+        setMessage(`Spine ${summary.version} model is on the 2D stage${listed > 0 ? ` with ${listed} animation${listed === 1 ? '' : 's'}` : ''}. Local only; the 3D rig is unchanged.${warningSuffix(summary.warnings)}`);
+        return;
+      }
+      if (format === 'tachie') {
+        const summary = await inspectTachieArchive(file);
+        onCharacter2D({ id: createCharacter2DId(), kind: 'tachie', name: file.name, file, summary });
+        setMessage(`Tachie character is on the 2D stage with ${summary.emotions.length} emotion${summary.emotions.length === 1 ? '' : 's'}. Local only; the 3D rig is unchanged.${warningSuffix(summary.warnings)}`);
+        return;
+      }
+      const root = format === 'vrm' ? await loadVrmRig(file) : format === 'mmd' ? await loadMmdRig(file) : await loadLocalRig(file);
       const workspace = prepareStudioImport(source, root, file.name, playback, reducedMotion);
+      const kind = format === 'vrm' ? ' as a VRM rig' : format === 'mmd' ? ' as an MMD rig' : '';
+      onCharacter2D(null);
       applyWorkspace(workspace, workspace.replaceBaseline
-        ? `Loaded ${file.name} locally. No file was uploaded.`
+        ? `Loaded ${file.name} locally${kind}. No file was uploaded.`
         : `Added ${file.name} to the armature. The template Reset baseline is preserved; auto-bind and refine its weights.`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'The local rig could not be loaded.');
+      setMessage(error instanceof Error ? error.message : 'The local model could not be loaded.');
     } finally {
       setBusy(false);
-      if (fileRef.current) fileRef.current.value = '';
+      const input = importInputs.current[format];
+      if (input) input.value = '';
     }
+  };
+
+  const chooseFormat = (format: RigImportFormat) => {
+    setMenuOpen(false);
+    importInputs.current[format]?.click();
   };
 
   const applyTemplate = (kind: 'human' | 'quadruped' | 'fantasy') => {
     const workspace = createTemplateWorkspace(kind, playback, reducedMotion);
+    onCharacter2D(null);
     applyWorkspace(workspace, `${workspace.source.name} created locally. Import an unskinned mesh, auto-bind it, then refine the weights.`);
   };
 
@@ -168,10 +227,11 @@ export function RigStudio({
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `${source.name.replace(/\.(glb|gltf)$/i, '').replace(/[^a-z0-9_-]+/gi, '-')}-rigged.glb`;
+      anchor.download = `${source.name.replace(/\.(glb|gltf|vrm|pmx|pmd|zip)$/i, '').replace(/[^a-z0-9_-]+/gi, '-')}-rigged.glb`;
       anchor.click();
       URL.revokeObjectURL(url);
-      setMessage('GLB exported locally with the rig and selected generated motion when compatible.');
+      const vrmNote = /\.vrm$/i.test(source.name) ? ' The exporter does not support VRM MToon materials, so they are left out.' : '';
+      setMessage(`GLB exported locally with the rig and selected generated motion when compatible.${vrmNote}`);
     } catch (error) {
       setMessage(error instanceof Error ? `Export failed: ${error.message}` : 'Export failed.');
     } finally {
@@ -190,8 +250,48 @@ export function RigStudio({
           <p>Local bones, weights, prompt edits, motion presets, and GLB export.</p>
         </div>
         <div className="rig-head-actions">
-          <input ref={fileRef} className="sr-only" type="file" accept=".glb,.gltf" onChange={(event) => void importFile(event.target.files?.[0])} />
-          <button className="btn ghost small" type="button" disabled={busy} onClick={() => fileRef.current?.click()}>Import local rig</button>
+          {RIG_IMPORT_FORMATS.map((format) => (
+            <input
+              key={format.id}
+              ref={(element) => { importInputs.current[format.id] = element; }}
+              className="sr-only"
+              type="file"
+              accept={format.accept}
+              data-import-input={format.id}
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(event) => void importFile(format.id, event.target.files?.[0])}
+            />
+          ))}
+          <div className="import-menu" ref={menuRef}>
+            <button
+              className="btn ghost small"
+              type="button"
+              disabled={busy}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              Import <span aria-hidden="true">▾</span>
+            </button>
+            {menuOpen && (
+              <div className="import-menu-list" role="menu" aria-label="Import model format">
+                {RIG_IMPORT_FORMATS.map((format) => (
+                  <button
+                    key={format.id}
+                    className="import-menu-item"
+                    type="button"
+                    role="menuitem"
+                    data-format={format.id}
+                    onClick={() => chooseFormat(format.id)}
+                  >
+                    <strong>{format.label}</strong>
+                    <span>{format.hint}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button className="btn ghost small" type="button" disabled={!source || busy} onClick={() => void exportGlb()}>Export GLB</button>
           <button className="btn ghost small" type="button" disabled={!source || busy} onClick={() => {
             onReset();

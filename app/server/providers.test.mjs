@@ -37,7 +37,7 @@ async function fakeProvider(reply) {
     req.on('data', (chunk) => { raw += chunk; });
     req.on('end', () => {
       const body = raw ? JSON.parse(raw) : {};
-      calls.push({ url: req.url, model: body.model });
+      calls.push({ url: req.url, model: body.model, reasoningEffort: body.reasoning_effort });
       res.setHeader('Content-Type', 'application/json');
       if (req.url === '/v1/chat/completions') {
         res.end(JSON.stringify({ choices: [{ message: { content: reply } }] }));
@@ -292,6 +292,52 @@ test('adult activation isolates chat routes and omitted lane preserves SFW activ
   assert.equal(sfwDiary.entries[0].lane, 'sfw');
   assert.equal(sfwProvider.calls.length, sfwCalls + 3);
   assert.equal(adultProvider.calls.length, adultCalls + 3);
+});
+
+test('reasoning effort is validated, stored, exposed and sent to the model', async () => {
+  const invalid = await request('/api/providers/adult-local', {
+    method: 'PATCH',
+    body: { reasoningEffort: 'extreme' },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.code, 'invalid_reasoning_effort');
+
+  const patched = await request('/api/providers/adult-local', {
+    method: 'PATCH',
+    body: { reasoningEffort: 'none' },
+  });
+  assert.equal(patched.status, 200, patched.text);
+  assert.equal(patched.body.provider.reasoningEffort, 'none');
+  const listed = await request('/api/providers');
+  assert.equal(listed.body.providers.find((provider) => provider.id === 'adult-local').reasoningEffort, 'none');
+  assert.equal(listed.body.providers.find((provider) => provider.id === 'sfw-spy').reasoningEffort, '');
+
+  const callsBefore = adultProvider.calls.length;
+  const chat = await request('/api/chat', {
+    cookie: adultCookie,
+    method: 'POST',
+    body: {
+      worldId: adultWorldId,
+      messages: [{ role: 'user', content: 'Give a short greeting to a consenting 30-year-old adult.' }],
+    },
+  });
+  assert.equal(chat.status, 200, chat.text);
+  await waitForBackgroundCalls(adultProvider, callsBefore + 3);
+  const chatCall = adultProvider.calls[callsBefore];
+  assert.equal(chatCall.url, '/v1/chat/completions');
+  assert.equal(chatCall.reasoningEffort, 'none');
+  // One chat call, one diary reflection and one memory call all carry the setting.
+  assert.deepEqual(
+    adultProvider.calls.slice(callsBefore, callsBefore + 3).map((call) => call.reasoningEffort),
+    ['none', 'none', 'none'],
+  );
+
+  const cleared = await request('/api/providers/adult-local', {
+    method: 'PATCH',
+    body: { reasoningEffort: '' },
+  });
+  assert.equal(cleared.status, 200, cleared.text);
+  assert.equal(cleared.body.provider.reasoningEffort, '');
 });
 
 test('cloud adult activation is rejected without changing either selection', async () => {
