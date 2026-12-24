@@ -7,6 +7,9 @@
     "uncensored-local-studio": {
       "command": "uv",
       "args": ["run", "--with", "mcp", "python", "mcp/uncensored_local_studio/server.py"]
+    },
+    "mausbot": {
+      "url": "${env:MAUSBOT_MCP_URL}"
     }
   }
 }

@@ -13,7 +13,7 @@ import {
   readSession,
   serializeCookie,
 } from './auth.mjs';
-import { ProviderError, runAgent } from './agent.mjs';
+import { OWNER_CONTEXT_MAX, ProviderError, normalizeOwnerContext, runAgent } from './agent.mjs';
 import { assertLocalProvider, fetchWithLane, isLoopbackUrl } from './localPolicy.mjs';
 import { guardAgeText, guardText } from './content.mjs';
 import {
@@ -888,6 +888,17 @@ app.post('/api/chat', adultOnly, async (req, res) => {
     return fail(res, 422, blocked, 'CONTENT_GUARD');
   }
 
+  // Context widget text rides in the system prompt of this run and every later run.
+  const context = normalizeOwnerContext(req.body?.context);
+  if (context === null) {
+    return fail(res, 400, `Context is too long. Keep it under ${OWNER_CONTEXT_MAX.toLocaleString('en-US')} characters.`, 'CONTEXT_TOO_LONG');
+  }
+  const blockedContext = guardText(context, laneOf(req)) || guardAgeText(context);
+  if (blockedContext) {
+    alertLine('content guard refused context from the context widget');
+    return fail(res, 422, blockedContext, 'CONTENT_GUARD');
+  }
+
   const db = getDb();
   const lane = laneOf(req);
   let provider;
@@ -926,6 +937,7 @@ app.post('/api/chat', adultOnly, async (req, res) => {
       lane,
       messages,
       owner: adminOf(req),
+      context,
     });
     res.json({ ...result, provider: { label: provider.label, model: provider.model } });
     // Soul Memory diary: reflect with the same model after the run. The entry is

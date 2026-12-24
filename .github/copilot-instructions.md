@@ -25,6 +25,15 @@ wins.
     `mcp/buffy_easy_button/server.mjs` (see `.vscode/mcp.json`).
   - Ship = fix scripts → typecheck → build → tests → commit → merge → push `main`
     → delete merged branches → keep the preview server up.
+- **Prompt and safety best practices**: `.github/instructions/prompt-engineering-safety.instructions.md`
+  applies to every file (`applyTo: "**"`). Follow it for every prompt, system
+  prompt, tool description and safety check.
+- **MausBot MCP**: `.vscode/mcp.json` lists `mausbot` (HTTP). VS Code asks once
+  for the MausBot link (MausBot > Settings > search MCP) and stores it as the
+  `mausbot-link` input. Never write the link or its key into a file in git. The
+  full setup notes for every client are in `AGENTS.md`.
+- **Context widget**: the top-bar **Context** button opens a popup on every tab;
+  pasted context is sent to the main agent with **Send new** or **Send old**.
 - Skills: `skills/buffy-easy-button/SKILL.md`, `skills/lane-nsfw/SKILL.md`,
   `skills/nsfw-local-studio/SKILL.md`.
 - Commit footer when the user asks for a commit: `🤖 Generated with Freebuff` /

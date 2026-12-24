@@ -9,3 +9,8 @@ args = ["mcp/buffy_easy_button/server.mjs"]
 [mcp_servers.uncensored-local-studio]
 command = "uv"
 args = ["run", "--with", "mcp", "python", "mcp/uncensored_local_studio/server.py"]
+
+# MausBot MCP (remote HTTP). Codex does not expand variables in config.toml and
+# the MausBot link carries a private key, so it never goes in this file. Add it
+# once in your user config:
+#   codex mcp add mausbot --url "<your MausBot link>"

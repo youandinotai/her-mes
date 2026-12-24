@@ -135,6 +135,8 @@ export interface ChatMessage {
   content: string;
   trace?: TraceStep[];
   error?: boolean;
+  /** Context sent from the context widget with this message. */
+  context?: string;
 }
 
 export interface ChatResult {

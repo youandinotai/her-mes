@@ -17,7 +17,10 @@ import { SettingsPanel } from './components/SettingsPanel';
 import type { SettingsView } from './components/SettingsPanel';
 import { WorldBook } from './components/WorldBook';
 import { WorldCreator } from './components/WorldCreator';
-import { BackdropIcon, BookIcon, CubeIcon, HeartIcon, MonitorIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
+import { BackdropIcon, BookIcon, ContextIcon, CubeIcon, HeartIcon, MonitorIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
+import { ContextWidget } from './components/ContextWidget';
+import { browserContextStorage, readContextSlots, saveContextSlots } from './contextWidget';
+import type { ContextSlots } from './contextWidget';
 import { BackdropLayer } from './components/BackdropLayer';
 import { BackdropPicker } from './components/BackdropPicker';
 import { EditorPreviewPicker } from './components/EditorPreviewPicker';
@@ -84,6 +87,8 @@ export default function App() {
   const [showNew, setShowNew] = useState(false);
   const [showBackdrop, setShowBackdrop] = useState(false);
   const [showEditorPreview, setShowEditorPreview] = useState(false);
+  const [showContext, setShowContext] = useState(false);
+  const [contextSlots, setContextSlots] = useState<ContextSlots>({ active: '', old: '' });
   const [clock, setClock] = useState(stamp);
   const [settingsView, setSettingsView] = useState<SettingsView>('providers');
   const [rigSource, setRigSource] = useState<RigSource | null>(null);
@@ -211,6 +216,12 @@ export default function App() {
     if (bundle) saveChat(bundle.world.id, messages);
   }, [messages, bundle]);
 
+  // Context is kept per lane: adult context never rides along in the safe lane.
+  useEffect(() => {
+    if (!me?.verified) return;
+    setContextSlots(readContextSlots(browserContextStorage(), me.lane));
+  }, [me?.verified, me?.lane]);
+
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(null), 5000);
@@ -251,9 +262,16 @@ export default function App() {
     setTab('studio');
   };
 
-  const handleSend = async (text: string) => {
+  const handleSend = async (text: string, options: { context?: string } = {}) => {
     if (!bundle || busy) return;
-    const userMessage: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: text };
+    // Active context from the widget rides with every message (sent as the system-prompt block).
+    const requestContext = options.context ?? contextSlots.active;
+    const userMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: text,
+      ...(options.context ? { context: options.context } : {}),
+    };
     const history = [...messages, userMessage];
     setMessages(history);
     setBusy(true);
@@ -266,7 +284,7 @@ export default function App() {
           role: message.role === 'user' ? ('user' as const) : ('assistant' as const),
           content: message.content,
         }));
-      const result = await api.chat(bundle.world.id, payload, controller.signal);
+      const result = await api.chat(bundle.world.id, payload, requestContext, controller.signal);
       applyBundle(result.bundle);
       setMessages((prev) => [
         ...prev,
@@ -299,6 +317,34 @@ export default function App() {
       setBusy(false);
       abortRef.current = null;
     }
+  };
+
+  const applyContext = (next: ContextSlots) => {
+    if (!me) return;
+    setContextSlots(next);
+    saveContextSlots(browserContextStorage(), me.lane, next);
+  };
+
+  const clearContext = () => {
+    applyContext({ active: '', old: '' });
+    notify('Context cleared for this lane.');
+  };
+
+  // Context widget choice: "Send new" or "Send old" from the popup.
+  const sendContext = (text: string, next: ContextSlots, note: string) => {
+    if (!me) return;
+    applyContext(next);
+    setShowContext(false);
+    if (bundle && !busy) {
+      setTab('studio');
+      void handleSend(note, { context: text });
+      return;
+    }
+    notify(
+      busy
+        ? 'Context saved. The main agent is busy, so it goes with your next message.'
+        : 'Context saved. Open a world and it goes with your next message.',
+    );
   };
 
   const startStory = async (story: { title: string; logline: string; genre: string; lane: Lane; look?: string }) => {
@@ -435,6 +481,18 @@ export default function App() {
           Editor preview
         </button>
 
+        <button
+          className="btn ghost small context-open"
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => setShowContext(true)}
+          title="Context widget for the main agent"
+        >
+          <ContextIcon size={16} />
+          Context
+          {contextSlots.active ? <i className="dot on" aria-hidden="true" /> : null}
+        </button>
+
         <div className="top-spacer" />
 
         <div className="lane-switch" role="group" aria-label="Content lane">
@@ -527,6 +585,8 @@ export default function App() {
                 onSend={(text) => void handleSend(text)}
                 onStop={() => abortRef.current?.abort()}
                 onSettings={() => setTab('settings')}
+                activeContext={contextSlots.active}
+                onOpenContext={() => setShowContext(true)}
               />
 
               <section className="panel preview-panel">
@@ -697,6 +757,19 @@ export default function App() {
       )}
 
       {showEditorPreview && <EditorPreviewPicker onClose={() => setShowEditorPreview(false)} />}
+
+      {showContext && (
+        <ContextWidget
+          key={me.lane}
+          lane={me.lane}
+          slots={contextSlots}
+          busy={busy}
+          hasWorld={Boolean(bundle)}
+          onSend={sendContext}
+          onClear={clearContext}
+          onClose={() => setShowContext(false)}
+        />
+      )}
 
       {showNew && (
         <WorldCreator

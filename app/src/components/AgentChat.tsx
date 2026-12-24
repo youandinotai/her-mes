@@ -4,7 +4,7 @@ import type { ChatHerLook } from '../herStyle';
 import { chatSceneFallback, chatSceneGif } from '../cardArt';
 import { CardArt } from './CardArt';
 import { Markdown } from './Markdown';
-import { CheckIcon, SendIcon, SlidersIcon, SparkIcon, StopIcon, XIcon } from './Icons';
+import { CheckIcon, ContextIcon, SendIcon, SlidersIcon, SparkIcon, StopIcon, XIcon } from './Icons';
 
 type Props = {
   worldTitle: string;
@@ -17,6 +17,8 @@ type Props = {
   onSend: (text: string) => void;
   onStop: () => void;
   onSettings: () => void;
+  activeContext: string;
+  onOpenContext: () => void;
 };
 
 /**
@@ -93,6 +95,8 @@ export function AgentChat({
   onSend,
   onStop,
   onSettings,
+  activeContext,
+  onOpenContext,
 }: Props) {
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
@@ -212,6 +216,12 @@ export function AgentChat({
                     ))}
                   </ol>
                 )}
+                {message.role === 'user' && message.context ? (
+                  <details className="msg-context">
+                    <summary>Context · {message.context.length.toLocaleString('en-US')} characters</summary>
+                    <pre>{message.context}</pre>
+                  </details>
+                ) : null}
                 {message.role === 'assistant' ? <Markdown text={message.content} /> : <p>{message.content}</p>}
               </article>
             ))}
@@ -246,6 +256,16 @@ export function AgentChat({
               ))}
             </div>
           )}
+
+          {activeContext ? (
+            <div className="context-on" role="status">
+              <ContextIcon size={13} />
+              <span>Context on · {activeContext.length.toLocaleString('en-US')} characters</span>
+              <button type="button" className="link-btn" onClick={onOpenContext}>
+                Open context widget
+              </button>
+            </div>
+          ) : null}
 
           <div className="composer">
             <textarea

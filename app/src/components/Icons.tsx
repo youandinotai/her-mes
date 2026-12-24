@@ -196,3 +196,12 @@ export function PlayIcon({ size = 15, className }: IconProps) {
     </svg>
   );
 }
+
+export function ContextIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <path d="M7 3.5h7l4 4v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2Z" />
+      <path d="M14 3.5v4h4M8.5 12h7M8.5 15.5h4.5" />
+    </svg>
+  );
+}

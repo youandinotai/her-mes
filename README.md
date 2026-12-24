@@ -29,6 +29,35 @@ a stray `.env.*`) refuses the commit; `.env.example` stays allowed.
 - MCP: `mcp/buffy_easy_button/server.mjs` (Node, zero dependencies) with `easy_status`, `easy_ship` and `easy_preview`. It is listed in `.mcp.json`, `.gemini/settings.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml` and `opencode.json`.
 - Skill: `skills/buffy-easy-button/SKILL.md`. Engine: `app/server/easyButton.mjs`. Tests: `easyButton.test.mjs`, `easyButtonMcp.test.mjs`, `easyRoutes.test.mjs`, `agentSetup.test.mjs` in `app/server/`.
 
+## Context widget (main agent)
+
+The **Context** button in the top bar sits on every tab. It opens a popup widget:
+paste context (notes, a brief, a style guide) instead of typing it into the chat
+box, press **Send**, and pick **Send new** or **Send old** in the popup. The
+chosen text is saved per lane (`hm_context_<lane>_active|old|draft`) and rides
+with every message to the main agent: `/api/chat` accepts `context` (max 60,000
+characters, the content guard runs on it) and `app/server/agent.mjs` adds it to
+the system prompt after the rules. The studio shows "Context on · N characters"
+above the composer, and widget-sent messages carry a collapsible Context block.
+Code: `app/src/components/ContextWidget.tsx`, `app/src/contextWidget.ts`.
+
+## MausBot MCP and prompt best practices
+
+- **MausBot MCP** (remote HTTP; MausBot must be open on this computer). The
+  personal link carries a private key, so it stays out of git. Repo configs use
+  a placeholder: `.mcp.json` and `opencode.json` read `MAUSBOT_MCP_URL`,
+  `.cursor/mcp.json` reads `${env:MAUSBOT_MCP_URL}`, `.vscode/mcp.json` asks
+  once for the `mausbot-link` input. Put the real link in the gitignored `.env`
+  (`MAUSBOT_MCP_URL=...`) and export it before you start Claude Code, Cursor or
+  OpenCode. Codex and Gemini CLI cannot expand variables in a remote URL, so
+  add the server once in the user config
+  (`codex mcp add mausbot --url "<link>"`,
+  `gemini mcp add --transport http --scope user mausbot "<link>"`).
+- **Prompt engineering and safety best practices**:
+  `.github/instructions/prompt-engineering-safety.instructions.md` has
+  `applyTo: "**"`, so GitHub Copilot applies it to every file; `AGENTS.md`
+  points every other agent at it.
+
 ## AI entry files (all tools)
 
 Every coding agent reads the same rules: `AGENTS.md` at the repo root is the
@@ -36,7 +65,8 @@ canonical file. `CLAUDE.md` (Claude Code) and `GEMINI.md` (Gemini CLI) import it
 `.github/copilot-instructions.md` (Copilot) and `.cursor/rules/her-mes.mdc`
 (Cursor) point to it; `.aider.conf.yml` makes Aider read it too. The MCP configs
 (`.mcp.json`, `.gemini/settings.json`, `.cursor/mcp.json`, `.vscode/mcp.json`,
-`.codex/config.toml`, `opencode.json`) list the same two servers.
+`.codex/config.toml`, `opencode.json`) list `buffy-easy-button` and
+`uncensored-local-studio`; MausBot is described above.
 `app/server/agentSetup.test.mjs` checks that each entry file and MCP config
 exists, parses, matches the client's shape, and names real server paths.
 

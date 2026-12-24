@@ -1,4 +1,12 @@
 {
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "mausbot-link",
+      "description": "MausBot MCP link (MausBot > Settings > search MCP)",
+      "password": true
+    }
+  ],
   "servers": {
     "buffy-easy-button": {
       "type": "stdio",
@@ -9,6 +17,10 @@
       "type": "stdio",
       "command": "uv",
       "args": ["run", "--with", "mcp", "python", "mcp/uncensored_local_studio/server.py"]
+    },
+    "mausbot": {
+      "type": "http",
+      "url": "${input:mausbot-link}"
     }
   }
 }

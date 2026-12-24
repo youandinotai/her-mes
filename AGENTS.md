@@ -100,11 +100,42 @@ branches, keep the preview server up.
 - After a rebuild the running server serves the new `dist/` at once. Server-code
   changes need a restart before the new routes answer.
 
+## Prompt and safety best practices (all agents)
+
+`.github/instructions/prompt-engineering-safety.instructions.md` applies to
+every file (`applyTo: "**"`). GitHub Copilot loads it automatically; every other
+agent reads it through this file. Use it when you write or review prompts,
+system prompts, tool descriptions, safety text or moderation flows: state the
+task, context and constraints; never interpolate untrusted input into a prompt;
+do not echo secrets; test prompts for safety, bias and privacy.
+
+## Context widget and MausBot MCP
+
+- **Context widget** (`app/src/components/ContextWidget.tsx`): the top-bar
+  **Context** button on every tab opens a popup. Paste context, press **Send**,
+  then choose **Send new** or **Send old**. The chosen text is saved per lane in
+  `localStorage` (`hm_context_<lane>_active|old|draft`) and rides with every
+  `/api/chat` request as `context`; the server adds it to the system prompt after
+  the rules. Max 60,000 characters; the content guard runs on it. Server code:
+  `app/server/agent.mjs` (`normalizeOwnerContext`) and `app/server/index.mjs`
+  (`/api/chat`).
+- **MausBot MCP** (remote HTTP; your link looks like
+  `https://mcp.mausbot.com/mcp/move/<key>`): the link carries a private key, so it
+  never goes in git. Repo configs point at `MAUSBOT_MCP_URL` (`.mcp.json`,
+  `.cursor/mcp.json`, `opencode.json`) or ask for the link once (`.vscode/mcp.json`
+  input `mausbot-link`). Put the real link in the gitignored `.env` and export
+  `MAUSBOT_MCP_URL` before you start Claude Code, Cursor or OpenCode. Codex and
+  Gemini CLI cannot expand variables in a remote URL: add the server once in the
+  user config (`codex mcp add mausbot --url "<link>"`,
+  `gemini mcp add --transport http --scope user mausbot "<link>"`). MausBot must
+  be open on this computer. Tools: `hand_off_task`, `task_status`,
+  `move_status`, `send_export`, `send_page`, `send_file`.
+
 ## Repo map
 
 | Path | What it is |
 | --- | --- |
-| `app/src/` | React app: `App.tsx`, `components/` (AgentChat, HerPanel, WorldBook, OurStory, SettingsPanel, CardArt, ...), `cardArt.ts`, `herWardrobe.ts`, `herStyle.ts`, `useHerStyle.ts`, `types.ts`, `api.ts`, styles `styles.css` / `her.css` |
+| `app/src/` | React app: `App.tsx`, `components/` (AgentChat, ContextWidget, HerPanel, WorldBook, OurStory, SettingsPanel, CardArt, ...), `cardArt.ts`, `herWardrobe.ts`, `herStyle.ts`, `useHerStyle.ts`, `contextWidget.ts`, `types.ts`, `api.ts`, styles `styles.css` / `her.css` |
 | `app/server/` | Express API and modules: `index.mjs`, `store.mjs`, `auth.mjs`, `agent.mjs`, `diary.mjs`, `memory.mjs`, `stockImages.mjs`, `assets.mjs`, `easyButton.mjs`, `easyRoutes.mjs`, `studioNode.mjs`, `content.mjs`, `localPolicy.mjs`, tests `*.test.mjs` |
 | `app/scripts/` | `easy-button.mjs` (Buffy Easy Button CLI), `studio.mjs`, `dev-api.mjs` |
 | `app/easy.html` | Buffy Easy Button page served at `/easy` |

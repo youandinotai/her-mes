@@ -145,8 +145,13 @@ export const api = {
   chat: (
     worldId: string,
     messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+    context: string,
     signal: AbortSignal,
-  ) => request<ChatResult>('/api/chat', { ...post({ worldId, messages }), signal }),
+  ) =>
+    request<ChatResult>('/api/chat', {
+      ...post({ worldId, messages, ...(context ? { context } : {}) }),
+      signal,
+    }),
 
   studioHealth: () => request<StudioHealth>('/api/studio/health'),
   studioJobs: () => request<{ jobs: StudioJob[] }>('/api/studio/jobs'),

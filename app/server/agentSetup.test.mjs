@@ -103,6 +103,77 @@ test('all MCP configs list the Buffy Easy Button and the local studio in the sha
   }
 });
 
+test('MausBot remote MCP is configured in each client shape without a key in git', () => {
+  const shared = { '.mcp.json': '${MAUSBOT_MCP_URL}', '.cursor/mcp.json': '${env:MAUSBOT_MCP_URL}' };
+  for (const [file, placeholder] of Object.entries(shared)) {
+    const config = JSON.parse(read(file));
+    assert.equal(config.mcpServers.mausbot?.url, placeholder, `${file} mausbot url`);
+  }
+  assert.equal(JSON.parse(read('.mcp.json')).mcpServers.mausbot.type, 'http');
+
+  const vscode = JSON.parse(read('.vscode/mcp.json'));
+  assert.deepEqual(vscode.servers.mausbot, { type: 'http', url: '${input:mausbot-link}' });
+  assert.ok(
+    vscode.inputs.some((input) => input.id === 'mausbot-link' && input.type === 'promptString' && input.password === true),
+    '.vscode/mcp.json asks once for the MausBot link',
+  );
+
+  const opencode = JSON.parse(read('opencode.json'));
+  assert.deepEqual(opencode.mcp.mausbot, { type: 'remote', url: '{env:MAUSBOT_MCP_URL}', enabled: true });
+
+  // Codex and Gemini CLI cannot expand variables in a remote URL; docs point at their user config.
+  assert.match(read('.codex/config.toml'), /codex mcp add mausbot --url/);
+  assert.match(read('GEMINI.md'), /gemini mcp add --transport http --scope user mausbot/);
+  assert.ok(read('.env.example').includes('MAUSBOT_MCP_URL='));
+
+  for (const file of [
+    '.mcp.json',
+    '.gemini/settings.json',
+    '.cursor/mcp.json',
+    '.vscode/mcp.json',
+    '.codex/config.toml',
+    'opencode.json',
+    '.env.example',
+    'AGENTS.md',
+    'CLAUDE.md',
+    'GEMINI.md',
+    '.github/copilot-instructions.md',
+    '.cursor/rules/her-mes.mdc',
+    'README.md',
+  ]) {
+    const text = read(file);
+    assert.ok(!/mcp\.mausbot\.com\/mcp\/move\/[A-Za-z0-9_-]/.test(text), `${file} has no MausBot link`);
+    assert.ok(!/uL_[A-Za-z0-9_-]{16,}/.test(text), `${file} has no MausBot key`);
+  }
+});
+
+test('the prompt engineering and safety best-practices instructions apply to everything', () => {
+  const file = '.github/instructions/prompt-engineering-safety.instructions.md';
+  assert.ok(exists(file), 'instructions file exists');
+  const doc = read(file);
+  const front = doc.match(/^---\n([\s\S]*?)\n---\n/);
+  assert.ok(front, 'frontmatter is present');
+  assert.match(front[1], /applyTo: "\*\*"/);
+  assert.match(front[1], /description: "Comprehensive best practices/);
+  assert.ok(doc.includes('# AI Prompt Engineering & Safety Best Practices'));
+  for (const needle of [
+    '## Prompt Engineering Fundamentals',
+    '## Safety & Bias Mitigation',
+    '## Responsible AI Usage',
+    '## Security',
+    '## Templates & Checklists',
+    '### Safety Review Checklist',
+    '### Example Prompts',
+    '<!-- End of AI Prompt Engineering & Safety Best Practices Instructions -->',
+  ]) {
+    assert.ok(doc.includes(needle), `instructions include ${needle}`);
+  }
+  assert.ok(read('AGENTS.md').includes('prompt-engineering-safety.instructions.md'));
+  assert.ok(read('.github/copilot-instructions.md').includes('prompt-engineering-safety.instructions.md'));
+  assert.ok(read('.cursor/rules/her-mes.mdc').includes('prompt-engineering-safety.instructions.md'));
+  assert.ok(read('README.md').includes('prompt-engineering-safety.instructions.md'));
+});
+
 test('the Buffy Easy Button skill and its YAML metadata are complete', () => {
   const skill = read('skills/buffy-easy-button/SKILL.md');
   const front = skill.match(/^---\n([\s\S]*?)\n---\n/);

@@ -28,6 +28,10 @@ if this short rule disagrees.
   → delete merged branches → keep the preview server up.
 - Skills: `skills/buffy-easy-button/SKILL.md`, `skills/lane-nsfw/SKILL.md`,
   `skills/nsfw-local-studio/SKILL.md`.
+- Prompt and safety best practices: follow `.github/instructions/prompt-engineering-safety.instructions.md`
+  (applies to every file). Context widget: top-bar **Context** button, **Send new** /
+  **Send old**. MausBot MCP: `.cursor/mcp.json` reads `MAUSBOT_MCP_URL` from the
+  environment; keep the real MausBot link in the gitignored `.env` only.
 - Commit footer when the user asks for a commit:
 
   ```

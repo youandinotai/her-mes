@@ -11,6 +11,12 @@ first; it wins if anything here disagrees.
   MCP servers: `buffy-easy-button` (Node, zero dependencies) and
   `uncensored-local-studio` (Python via `uv run --with mcp`, Hermes node only).
   Start `gemini` from the repo root so the relative server paths resolve.
+  MausBot (remote HTTP) is not in the project file because Gemini CLI expands
+  variables only in the `env` block and the MausBot link carries a private key.
+  Add it once in your user config:
+  `gemini mcp add --transport http --scope user mausbot "<your MausBot link>"`.
+- **Prompt and safety best practices**: `.github/instructions/prompt-engineering-safety.instructions.md`
+  applies to every file; follow it for prompts, system prompts, tools and safety text.
 - **Easy Button**: call the `easy_status`, `easy_ship` and `easy_preview` MCP
   tools, run `node app/scripts/easy-button.mjs status|ship|preview`, or open
   `http://127.0.0.1:3101/easy`. Green light = works and up; **Ship it** runs
