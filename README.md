@@ -538,6 +538,42 @@ and leaves the listener untouched. State and logs are under
 `%LOCALAPPDATA%\HerMeStudio`. See [docs/STUDIO-BOOT.md](docs/STUDIO-BOOT.md) for
 scheduled recovery, Tailscale owner steps, verification, and troubleshooting.
 
+### Preview always up (boot and watchdog)
+
+`scripts/studio-preview.ps1` keeps only the preview server on
+`http://127.0.0.1:3101` up. It needs Node.js only; it does not wait for Ollama,
+OmniRoute, or the Python compute node. It checks `/api/health` every 10 seconds,
+starts `app/server/index.mjs` when the port is free, restarts a dead or hung
+Her-Me server, and never stops a listener owned by another program. Logs are in
+`%LOCALAPPDATA%\HerMeStudio\preview.log`.
+
+```powershell
+# One check: 0 when /api/health answers, 1 when the preview is still down.
+.\scripts\studio-preview.ps1 -Once
+
+# Logon task (no admin needed); -AtBoot also adds the at-boot task (elevated).
+.\scripts\studio-preview-startup.ps1 -AtBoot -CleanLegacyTasks
+
+# Fallback: hidden launcher in the Startup folder (no task, no admin).
+.\scripts\studio-preview-startup.ps1 -StartupFolder
+
+# Remove the preview startup tasks and launcher.
+.\scripts\studio-preview-startup.ps1 -Uninstall
+```
+
+The tasks are `HerMe-Studio-Preview-Logon` and `HerMe-Studio-Preview-Boot`. The
+installer copies the watchdog and `studio-env.ps1` to
+`%LOCALAPPDATA%\HerMeStudio\bin\` and writes the repo path to `preview-repo.txt`,
+so the task does not depend on the checkout folder staying in place. Re-run the
+installer after you change `scripts/studio-preview.ps1`. The logon task registers
+without admin rights. The at-boot task (S4U) needs an elevated PowerShell; if
+Windows denies task registration completely, the installer writes a hidden
+launcher to the Startup folder instead. When the server goes down, the watchdog
+brings it back within a few seconds; reload the preview tab to reconnect.
+`-CleanLegacyTasks` removes the duplicate `Her-Me Studio Boot` tasks and
+`HerMe-Studio-Boot`/`HerMe-Studio-Logon` tasks that point at a different or
+missing checkout (elevated for tasks owned by another checkout).
+
 ### Artistry providers and local LM Studio text model
 
 [docs/WORKFLOW-API-NSFW.md](docs/WORKFLOW-API-NSFW.md) lists the `artistry`

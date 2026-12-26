@@ -48,6 +48,9 @@ TypeScript test files directly (this machine uses Node 26).
 | Server tests | `node --test app/server/*.test.mjs` |
 | Run the studio | `PORT=3101 node app/server/index.mjs` (or `cd app && npm start`) |
 | Full launcher (studio node) | `.\scripts\studio-boot.ps1` (opens `http://127.0.0.1:3101`) |
+| Preview watchdog (always up) | `.\scripts\studio-preview.ps1` (keeps `127.0.0.1:3101` up; `-Once` = one check) |
+
+- Preview startup: `.\scripts\studio-preview-startup.ps1` copies the watchdog to `%LOCALAPPDATA%\HerMeStudio\bin\` and registers `HerMe-Studio-Preview-Logon` at logon without admin rights. Add `-AtBoot` from an elevated PowerShell for `HerMe-Studio-Preview-Boot`. When task registration is denied, it falls back to a hidden launcher in the Startup folder. Watchdog log: `%LOCALAPPDATA%\HerMeStudio\preview.log`. Re-run the installer after you change the watchdog script.
 
 - The server binds `127.0.0.1` only. A loopback request without proxy headers is
   owner/admin; `HM_ADMIN=1` or `HM_ADMIN_KEY` unlocks admin on other hosts.

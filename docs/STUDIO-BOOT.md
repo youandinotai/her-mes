@@ -8,10 +8,13 @@ personal, single-admin, and pre-commercial.
 ## Current evidence and limits
 
 Ollama, OmniRoute, the Python compute node, and Express were observed healthy on
-their literal ports. Both scheduled tasks were `NotFound`, so registered-task
-recovery is not installed or proven. Tailscale Serve, Pinokio GUI usability,
-S24 Ultra access, and actual reboot/power-loss recovery remain unverified owner
-steps. Do not infer those successes from a healthy local service.
+their literal ports. For the preview server on `127.0.0.1:3101`, the supported
+recovery path is the preview watchdog below (`HerMe-Studio-Preview-Logon` is
+registered and was observed restarting a killed server). The full-stack
+`studio-startup.ps1` tasks are proven only when `verify-startup-recovery.ps1`
+passes. Tailscale Serve, Pinokio GUI usability, S24 Ultra access, and actual
+reboot/power-loss recovery remain unverified owner steps. Do not infer those
+successes from a healthy local service.
 
 ## Runtime environment
 
@@ -137,6 +140,47 @@ The read-only verifier accepts only `Ready`, `Running`, or `Queued` task states;
 `Disabled`, `Unknown`, and `NotFound` fail. Uninstall keeps application files and
 local state. `scripts/studio-autologon.ps1` is a separate read-only report and
 does not change automatic logon.
+
+## Preview always-up watchdog
+
+The full launcher above waits for Ollama, OmniRoute, and the Python compute node
+before Express starts, so one missing dependency leaves `http://127.0.0.1:3101`
+down. `scripts/studio-preview.ps1` is a smaller watchdog for the preview only.
+It needs Node.js, probes `/api/health` every 10 seconds, starts
+`app/server/index.mjs` when the port is free (building `app/dist` once when it
+is missing), restarts a dead or hung Her-Me server, and never stops a listener
+owned by another program. One instance runs per user; logs and state are
+`%LOCALAPPDATA%\HerMeStudio\preview.log` and `preview-state.json`.
+
+```powershell
+.\scripts\studio-preview.ps1 -Once
+.\scripts\studio-preview-startup.ps1 -AtBoot -CleanLegacyTasks   # elevated
+.\scripts\studio-preview-startup.ps1 -StartupFolder             # no admin
+.\scripts\studio-preview-startup.ps1 -Uninstall
+```
+
+- `HerMe-Studio-Preview-Logon` runs at logon with the interactive, limited token.
+- `HerMe-Studio-Preview-Boot` runs at startup with the S4U, highest-available
+  token when `-AtBoot` is given.
+- The installer copies the watchdog and `studio-env.ps1` to
+  `%LOCALAPPDATA%\HerMeStudio\bin\` and writes the repo path to
+  `preview-repo.txt`, so the task does not depend on the checkout folder
+  staying in place. Re-run the installer after you change the watchdog script.
+- The logon task registers without admin rights on this machine. The at-boot
+  task needs an elevated PowerShell. When Windows denies task registration
+  completely, the installer writes `HerMe Studio Preview.vbs` to the current
+  user's Startup folder instead; it runs the installed watchdog hidden at logon
+  without admin rights.
+- `-CleanLegacyTasks` removes the duplicate `Her-Me Studio Boot` and
+  `Her-Me Studio Boot (startup)` tasks, plus `HerMe-Studio-Boot` and
+  `HerMe-Studio-Logon` tasks only when they point at a different or missing
+  checkout; full-stack tasks installed from this checkout are kept. Removing
+  tasks registered by another checkout needs an elevated PowerShell.
+  `verify-startup-recovery.ps1` still checks the full-stack task names; when
+  only the preview tasks are installed, use
+  `scripts/studio-preview.ps1 -Once` and `/api/health` for the preview.
+- If the preview tab shows a connection error while the server restarts, reload
+  the tab after the watchdog brings the server back.
 
 ## Tailscale Serve — owner action required
 
