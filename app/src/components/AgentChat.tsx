@@ -183,6 +183,17 @@ export function AgentChat({
         </aside>
 
         <div className="chat-main">
+          <div className="chat-disclaimer" role="note">
+            <strong>AI-generated fiction</strong>
+            <p>
+              All content is AI-generated and fictional. Any resemblance to real people, events, or places is
+              coincidental.
+            </p>
+            <span>
+              Private conversation · 21+ verified
+              {lane === 'nsfw' ? ' · Consensual adult fantasy' : ''}
+            </span>
+          </div>
           <div className="chat-list" ref={listRef}>
             {messages.length === 0 && (
               <div className="chat-empty">
