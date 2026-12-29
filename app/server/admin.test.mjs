@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
@@ -66,6 +67,8 @@ before(async () => {
       HM_HER_IMAGE_DIR: path.join(dataDir, 'empty-her-images'),
       HM_NEGATIVE_PROMPTS_FILE: path.join(dataDir, 'negative-prompts.json'),
       HM_ADMIN_KEY: 'owner-test-key',
+      HM_ADMIN_ACCOUNT: 'Her-Mes',
+      HM_ADMIN_PIN_SHA256: crypto.createHash('sha256').update('test-pin').digest('hex'),
       HM_SECRET: 'test-only-session-secret',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -97,6 +100,33 @@ test('public health endpoint supports startup without opening the age gate', asy
   const response = await fetch(`${base}/api/health`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, node: 'her-mes' });
+});
+
+test('admin login requires the account and PIN, then can lock the status bar again', async () => {
+  const refused = await request('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ account: 'Her-Mes', pin: 'wrong' }),
+  });
+  assert.equal(refused.response.status, 403);
+  assert.equal(refused.body.code, 'BAD_ADMIN_CREDENTIALS');
+
+  const unlocked = await request('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ account: 'Her-Mes', pin: 'test-pin' }),
+  });
+  assert.equal(unlocked.response.status, 200);
+  assert.equal(unlocked.body.admin, true);
+  assert.equal(unlocked.body.plan, 'admin');
+  cookie = unlocked.response.headers.get('set-cookie').split(';', 1)[0];
+
+  const me = await request('/api/me');
+  assert.equal(me.body.admin, true);
+
+  const locked = await request('/api/admin/lock', { method: 'POST' });
+  assert.equal(locked.response.status, 200);
+  assert.equal(locked.body.admin, false);
+  assert.equal(locked.body.plan, 'preview');
+  cookie = locked.response.headers.get('set-cookie').split(';', 1)[0];
 });
 
 test('provider and studio-settings mutations require an owner session', async () => {
@@ -316,6 +346,32 @@ test('adult provider tests reject remote endpoints before fetching them', async 
     assert.equal(result.response.status, 400);
     assert.equal(result.body.code, 'adult_local_only');
     assert.equal(result.text.includes('cloud.example'), false);
+  } finally {
+    cookie = previousCookie;
+  }
+});
+
+test('admin login locks out after five wrong PINs', async () => {
+  const previousCookie = cookie;
+  try {
+    const session = await request('/api/session', {
+      method: 'POST',
+      body: JSON.stringify({ dob: '1990-01-01', lane: 'sfw' }),
+    });
+    cookie = session.response.headers.get('set-cookie').split(';', 1)[0];
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const refused = await request('/api/admin/login', {
+        method: 'POST',
+        body: JSON.stringify({ account: 'Her-Mes', pin: '0000' }),
+      });
+      assert.equal(refused.response.status, 403);
+    }
+    const locked = await request('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ account: 'Her-Mes', pin: 'test-pin' }),
+    });
+    assert.equal(locked.response.status, 429);
+    assert.equal(locked.body.code, 'ADMIN_RATE_LIMITED');
   } finally {
     cookie = previousCookie;
   }

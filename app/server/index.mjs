@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,6 +94,63 @@ const OWNER_ALWAYS = process.env.HM_ADMIN === '1';
 const LAN_MODE = process.env.HM_LAN === '1';
 const HOST = process.env.HM_HOST || (LAN_MODE ? '0.0.0.0' : '127.0.0.1');
 const LOOPBACK_ONLY = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
+const ADMIN_ACCOUNT = clean(process.env.HM_ADMIN_ACCOUNT || 'Her-Mes', 80);
+const ADMIN_PIN_PLAIN = String(process.env.HM_ADMIN_PIN || '');
+const ADMIN_PIN_HASH = String(
+  process.env.HM_ADMIN_PIN_SHA256
+    || (ADMIN_PIN_PLAIN ? crypto.createHash('sha256').update(ADMIN_PIN_PLAIN).digest('hex') : ''),
+).trim().toLowerCase();
+const ADMIN_MAX_ATTEMPTS = 5;
+const ADMIN_LOCK_MS = 15 * 60 * 1000;
+const adminFailures = new Map();
+
+function adminClientKey(req) {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function adminLockRemaining(req) {
+  const entry = adminFailures.get(adminClientKey(req));
+  if (!entry) return 0;
+  if (entry.until && Date.now() >= entry.until) {
+    adminFailures.delete(adminClientKey(req));
+    return 0;
+  }
+  return entry.until ? entry.until - Date.now() : 0;
+}
+
+function noteAdminFailure(req) {
+  const key = adminClientKey(req);
+  const current = adminFailures.get(key);
+  const active = current && (!current.until || Date.now() < current.until);
+  const count = (active ? current.count : 0) + 1;
+  adminFailures.set(key, {
+    count,
+    until: count >= ADMIN_MAX_ATTEMPTS ? Date.now() + ADMIN_LOCK_MS : 0,
+  });
+}
+
+function noteAdminSuccess(req) {
+  adminFailures.delete(adminClientKey(req));
+}
+
+function pinMatches(pin) {
+  const expected = Buffer.from(ADMIN_PIN_HASH, 'hex');
+  if (expected.length !== 32) return false;
+  const actual = crypto.createHash('sha256').update(pin).digest();
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+function mePayload(session, admin) {
+  return {
+    verified: true,
+    age: session.age,
+    lane: session.lane === 'nsfw' ? 'nsfw' : 'sfw',
+    nsfwUnlocked: true,
+    minAge: MIN_AGE,
+    admin,
+    plan: admin ? 'admin' : 'preview',
+  };
+}
 
 function sessionOf(req) {
   return readSession(req);
@@ -110,9 +168,9 @@ function isLocal(req) {
   return raw === '127.0.0.1' || raw === '::1' || raw === '::ffff:127.0.0.1';
 }
 
-/** Owner access: local request, HM_ADMIN=1, or a session that already holds it. */
+/** Owner access: the configured local owner mode, or an admin session after login. */
 function adminOf(req, session = sessionOf(req)) {
-  return OWNER_ALWAYS || session?.admin === true || isLocal(req);
+  return OWNER_ALWAYS || session?.admin === true;
 }
 
 function ownerOnly(req, res, next) {
@@ -251,10 +309,12 @@ app.post('/api/session', (req, res) => {
     alertLine(`age-gate refused an account reporting ${age} years old`);
     return fail(res, 403, `You must be ${MIN_AGE} or older to use this studio.`, 'TOO_YOUNG');
   }
-  const lane = req.body?.lane === 'nsfw' ? 'nsfw' : 'sfw';
+  // The studio opens in the 21+ adult lane. The client sends an explicit lane,
+  // and a body without one gets NSFW too so a fresh session never starts SFW.
+  const lane = req.body?.lane === 'sfw' ? 'sfw' : 'nsfw';
   const adminKey = clean(req.body?.adminKey, 200);
   const keyedOwner = Boolean(process.env.HM_ADMIN_KEY && adminKey && adminKey === process.env.HM_ADMIN_KEY);
-  const admin = OWNER_ALWAYS || isLocal(req) || keyedOwner;
+  const admin = OWNER_ALWAYS || keyedOwner;
   if (keyedOwner) alertLine('owner admin key accepted at sign-in');
   const cookie = serializeCookie(createSession({ age, lane, admin }));
   res.setHeader('Set-Cookie', cookie);
@@ -284,6 +344,45 @@ app.post('/api/lane', adultOnly, (req, res) => {
   });
 });
 
+app.post('/api/admin/login', adultOnly, (req, res) => {
+  if (!ADMIN_PIN_HASH || !ADMIN_ACCOUNT) {
+    return fail(
+      res,
+      409,
+      'No admin login is configured. Set HM_ADMIN_ACCOUNT and HM_ADMIN_PIN_SHA256, or HM_ADMIN=1 for owner-only local mode.',
+      'NO_ADMIN_CREDENTIALS',
+    );
+  }
+  const waitMs = adminLockRemaining(req);
+  if (waitMs > 0) {
+    res.setHeader('Retry-After', String(Math.ceil(waitMs / 1000)));
+    return fail(res, 429, 'Too many admin attempts. Try again in 15 minutes.', 'ADMIN_RATE_LIMITED');
+  }
+  const account = clean(req.body?.account, 80);
+  const pin = clean(req.body?.pin, 32);
+  if (account !== ADMIN_ACCOUNT || !pinMatches(pin)) {
+    noteAdminFailure(req);
+    alertLine(`admin login refused for account "${account || '(blank)'}"`);
+    return fail(res, 403, 'Account or PIN is incorrect.', 'BAD_ADMIN_CREDENTIALS');
+  }
+  noteAdminSuccess(req);
+  const cookie = serializeCookie(
+    createSession({ age: req.session.age, lane: req.session.lane, admin: true }),
+  );
+  res.setHeader('Set-Cookie', cookie);
+  alertLine(`admin login accepted for account "${ADMIN_ACCOUNT}"`);
+  res.json(mePayload(req.session, true));
+});
+
+app.post('/api/admin/lock', adultOnly, (req, res) => {
+  const cookie = serializeCookie(
+    createSession({ age: req.session.age, lane: req.session.lane, admin: false }),
+  );
+  res.setHeader('Set-Cookie', cookie);
+  alertLine('admin session locked; member view restored');
+  res.json(mePayload(req.session, false));
+});
+
 app.post('/api/admin/unlock', adultOnly, (req, res) => {
   const expected = process.env.HM_ADMIN_KEY;
   if (!expected) {
@@ -294,10 +393,17 @@ app.post('/api/admin/unlock', adultOnly, (req, res) => {
       'NO_ADMIN_KEY',
     );
   }
+  const waitMs = adminLockRemaining(req);
+  if (waitMs > 0) {
+    res.setHeader('Retry-After', String(Math.ceil(waitMs / 1000)));
+    return fail(res, 429, 'Too many admin attempts. Try again in 15 minutes.', 'ADMIN_RATE_LIMITED');
+  }
   if (clean(req.body?.key, 200) !== expected) {
+    noteAdminFailure(req);
     alertLine('owner admin unlock refused: wrong key');
     return fail(res, 403, 'That owner key is not correct.', 'BAD_ADMIN_KEY');
   }
+  noteAdminSuccess(req);
   const admin = true;
   res.setHeader(
     'Set-Cookie',

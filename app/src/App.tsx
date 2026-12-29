@@ -6,6 +6,8 @@ import { AgeGate } from './components/AgeGate';
 import { AgentChat } from './components/AgentChat';
 import { GameLab } from './components/GameLab';
 import { HerPanel } from './components/HerPanel';
+import { AdminLoginDialog } from './components/AdminLoginDialog';
+import { LaneToggle } from './components/LaneToggle';
 import { chatHerLook } from './herStyle';
 import type { HerView } from './herWardrobe';
 import { useHerStyle } from './useHerStyle';
@@ -17,7 +19,7 @@ import { SettingsPanel } from './components/SettingsPanel';
 import type { SettingsView } from './components/SettingsPanel';
 import { WorldBook } from './components/WorldBook';
 import { WorldCreator } from './components/WorldCreator';
-import { BackdropIcon, BookIcon, ContextIcon, CubeIcon, HeartIcon, MonitorIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
+import { BackdropIcon, BookIcon, ContextIcon, CubeIcon, HeartIcon, LockIcon, MonitorIcon, OrbitIcon, PlusIcon, ServerIcon, SlidersIcon, XIcon } from './components/Icons';
 import { ContextWidget } from './components/ContextWidget';
 import { browserContextStorage, readContextSlots, saveContextSlots } from './contextWidget';
 import type { ContextSlots } from './contextWidget';
@@ -87,6 +89,7 @@ export default function App() {
   const [showNew, setShowNew] = useState(false);
   const [showBackdrop, setShowBackdrop] = useState(false);
   const [showEditorPreview, setShowEditorPreview] = useState(false);
+  const [showAdminLogin, setShowAdminLogin] = useState(false);
   const [showContext, setShowContext] = useState(false);
   const [contextSlots, setContextSlots] = useState<ContextSlots>({ active: '', old: '' });
   const [clock, setClock] = useState(stamp);
@@ -260,6 +263,24 @@ export default function App() {
     setMessages([]);
     setProviders([]);
     setTab('studio');
+  };
+
+  const adminUnlocked = (next: Me) => {
+    setMe(next);
+    setShowAdminLogin(false);
+    setTab('settings');
+    setSettingsView('gate');
+    notify('Admin status bar unlocked.');
+  };
+
+  const lockAdmin = async () => {
+    try {
+      const next = await api.adminLock();
+      setMe(next);
+      notify('Admin locked. Member view restored.');
+    } catch (error) {
+      handleError(error);
+    }
   };
 
   const handleSend = async (text: string, options: { context?: string } = {}) => {
@@ -495,26 +516,31 @@ export default function App() {
 
         <div className="top-spacer" />
 
-        <div className="lane-switch" role="group" aria-label="Content lane">
-          <button type="button" className={me.lane === 'sfw' ? 'on' : ''} onClick={() => void switchLane('sfw')}>
-            SFW
-          </button>
-          <button
-            type="button"
-            className={me.lane === 'nsfw' ? 'on' : ''}
-            onClick={() => void switchLane('nsfw')}
-          >
-            21+ ADULT
-          </button>
-        </div>
+        <LaneToggle lane={me.lane} onLane={switchLane} />
 
         <span className="age-chip" title="Age verified">
           {me.age} · verified
         </span>
-        {me.admin && (
-          <span className="admin-chip" title="Owner access: every feature is unlocked">
-            ADMIN
-          </span>
+        {me.admin ? (
+          <button
+            className="admin-chip admin-chip-btn"
+            type="button"
+            title="Admin session active"
+            onClick={() => {
+              setSettingsView('gate');
+              setTab('settings');
+            }}
+          >
+            ADMIN · HER-MES
+          </button>
+        ) : (
+          <button
+            className="btn ghost small admin-login-open"
+            type="button"
+            onClick={() => setShowAdminLogin(true)}
+          >
+            <LockIcon size={14} /> Admin
+          </button>
         )}
       </header>
 
@@ -718,27 +744,35 @@ export default function App() {
               onRefresh={refreshProviders}
               onLane={switchLane}
               onLogout={logout}
+              onAdminLogin={() => setShowAdminLogin(true)}
+              onAdminLock={lockAdmin}
               notify={notify}
             />
           )}
         </main>
       </div>
 
-      <footer className="statusbar">
-        <span className="status-item">
-          <i className={`dot ${activeProvider ? 'live' : ''}`} />
-          {activeProvider ? 'Model set' : 'Harness idle'}
-        </span>
-        <span className="status-item">
-          {activeProvider ? `${activeProvider.label} · ${activeProvider.model}` : 'No model connected'}
-        </span>
-        <span className="status-item">{bundle ? `${bundle.lore.length} lore` : '—'}</span>
-        <span className="status-item">{bundle ? `${bundle.objects.length} scene nodes` : '—'}</span>
-        <span className="status-item">
-          {me.lane === 'nsfw' ? 'Adult lane · 21+' : 'Safe lane'}
-        </span>
-        <span className="status-item status-time">{clock}</span>
-      </footer>
+      {me.admin && (
+        <footer className="statusbar">
+          <span className="status-item">
+            <i className={`dot ${activeProvider ? 'live' : ''}`} />
+            {activeProvider ? 'Model set' : 'Harness idle'}
+          </span>
+          <span className="status-item">
+            {activeProvider ? `${activeProvider.label} · ${activeProvider.model}` : 'No model connected'}
+          </span>
+          <span className="status-item">{bundle ? `${bundle.lore.length} lore` : '—'}</span>
+          <span className="status-item">{bundle ? `${bundle.objects.length} scene nodes` : '—'}</span>
+          <span className="status-item">
+            {me.lane === 'nsfw' ? 'Adult lane · 21+' : 'Safe lane'}
+          </span>
+          <span className="status-item status-admin">ADMIN · HER-MES</span>
+          <button className="status-lock" type="button" onClick={() => void lockAdmin()}>
+            Lock
+          </button>
+          <span className="status-item status-time">{clock}</span>
+        </footer>
+      )}
 
       {notice && (
         <div className="toast panel" role="status">
@@ -759,6 +793,13 @@ export default function App() {
       )}
 
       {showEditorPreview && <EditorPreviewPicker onClose={() => setShowEditorPreview(false)} />}
+
+      {showAdminLogin && (
+        <AdminLoginDialog
+          onClose={() => setShowAdminLogin(false)}
+          onUnlocked={adminUnlocked}
+        />
+      )}
 
       {showContext && (
         <ContextWidget

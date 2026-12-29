@@ -807,11 +807,15 @@ Hermes itself is the primary orchestrator: `huaquoctoan123/minimax-m3.1-uncensor
 
 (cloud minimax via ollama at `127.0.0.1:11434/v1`, provider `ollama-launch`).
 
-Chosen over stock deepseek-v4-pro, which refuses explicit content. The model's
+Chosen over stock deepseek-v4-pro, which refuses explicit content. The upstream
 
-baked "FRIDAY-UNLEASHED" Modelfile system prompt is overridden by Hermes's own
+model's baked "FRIDAY-UNLEASHED" Modelfile system prompt is superseded by the
 
-system prompt (SOUL.md) — verified with an override test, so the lane hard rules
+local `her-mes-m3.1` model — same weights, Her-Mes SYSTEM block, built from
+
+`scripts/hermes-modelfile` (`ollama create her-mes-m3.1 -f scripts/hermes-modelfile`).
+
+Hermes's own system prompt (SOUL.md) still overrides it, so the lane hard rules
 
 (21+, consensual, no minors, no gore) win. Local GGUF fallback (ollama):
 

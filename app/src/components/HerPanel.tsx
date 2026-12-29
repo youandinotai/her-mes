@@ -8,6 +8,7 @@ import type { HerView, LookDraft, WardrobeItem } from '../herWardrobe';
 import { useHerStyle } from '../useHerStyle';
 import { CardArt } from './CardArt';
 import { CheckIcon, LockIcon, SparkIcon } from './Icons';
+import { LaneToggle } from './LaneToggle';
 import { OurStory } from './OurStory';
 
 type Story = {
@@ -283,6 +284,10 @@ export function HerPanel({ me, notify, onLane, onStartStory, onOpenChat, view, o
               ? 'The admin session gets every look, item and story with no coin cost.'
               : 'Prices show what Studio Plus will charge. Checkout is not connected in this build.'}
           </p>
+        </div>
+        <div className="her-lane-row">
+          <span className="eyebrow">View mode</span>
+          <LaneToggle lane={me.lane} onLane={onLane} />
         </div>
       </section>
 

@@ -87,9 +87,12 @@ export type EntityKind = 'lore' | 'characters' | 'quests' | 'objects';
 
 export const api = {
   me: () => request<Me>('/api/me'),
-  verify: (dob: string) => request<Me>('/api/session', post({ dob })),
+  verify: (dob: string) => request<Me>('/api/session', post({ dob, lane: 'nsfw' })),
   setLane: (lane: Lane) => request<Me>('/api/lane', post({ lane })),
   logout: () => request<{ ok: boolean }>('/api/logout', { method: 'POST' }),
+  adminLogin: (account: string, pin: string) =>
+    request<Me>('/api/admin/login', post({ account, pin })),
+  adminLock: () => request<Me>('/api/admin/lock', { method: 'POST' }),
 
   worlds: () => request<{ worlds: World[] }>('/api/worlds'),
   world: (id: string) => request<{ bundle: Bundle }>(`/api/worlds/${id}`),

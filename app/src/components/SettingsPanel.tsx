@@ -16,6 +16,7 @@ import {
 } from './Icons';
 import { MemorySettings } from './MemorySettings';
 import { SafetySettings } from './SafetySettings';
+import { LaneToggle } from './LaneToggle';
 import { providerRouteLabel } from '../worldCreation';
 
 export type SettingsView = 'providers' | 'llm' | 'tools' | 'memory' | 'gate';
@@ -28,6 +29,8 @@ type Props = {
   onRefresh: () => Promise<void>;
   onLane: (lane: Lane) => Promise<void>;
   onLogout: () => Promise<void>;
+  onAdminLogin: () => void;
+  onAdminLock: () => Promise<void>;
   notify: (message: string) => void;
 };
 
@@ -149,7 +152,7 @@ function ProviderCapabilityFields({ draft, onChange, idPrefix }: { draft: Draft;
   );
 }
 
-export function SettingsPanel({ me, providers, view, onView, onRefresh, onLane, onLogout, notify }: Props) {
+export function SettingsPanel({ me, providers, view, onView, onRefresh, onLane, onLogout, onAdminLogin, onAdminLock, notify }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [showNew, setShowNew] = useState(false);
@@ -277,13 +280,21 @@ export function SettingsPanel({ me, providers, view, onView, onRefresh, onLane, 
         Age check passed at {me.age}. The adult lane shows adult worlds and allows 21+ characters. The
         safe lane hides adult worlds completely.
       </p>
-      <div className="lane-switch large">
-        <button type="button" className={me.lane === 'sfw' ? 'on' : ''} onClick={() => void onLane('sfw')}>
-          Safe lane
-        </button>
-        <button type="button" className={me.lane === 'nsfw' ? 'on' : ''} onClick={() => void onLane('nsfw')}>
-          Adult 21+
-        </button>
+      <LaneToggle lane={me.lane} onLane={onLane} large />
+      <div className="admin-status-row">
+        <div>
+          <strong>Status bar</strong>
+          <span>{me.admin ? 'Admin only · unlocked for this session' : 'Admin only · paid members never see it'}</span>
+        </div>
+        {me.admin ? (
+          <button className="btn ghost small" type="button" onClick={() => void onAdminLock()}>
+            Lock admin
+          </button>
+        ) : (
+          <button className="btn primary small" type="button" onClick={onAdminLogin}>
+            <LockIcon size={14} /> Admin login
+          </button>
+        )}
       </div>
       <button className="btn danger-ghost" type="button" onClick={() => void onLogout()}>
         Clear age check and sign out
