@@ -118,8 +118,9 @@ do not echo secrets; test prompts for safety, bias and privacy.
   **Context** button on every tab opens a popup. Paste context, press **Send**,
   then choose **Send new** or **Send old**. The chosen text is saved per lane in
   `localStorage` (`hm_context_<lane>_active|old|draft`) and rides with every
-  `/api/chat` request as `context`; the server adds it to the system prompt after
-  the rules. Max 60,000 characters; the content guard runs on it. Server code:
+  `/api/chat` request as `context`; the server validates it and sends it as a
+  separate untrusted user message, not as part of the system prompt. Max 60,000
+  characters; the content guard runs on it. Server code:
   `app/server/agent.mjs` (`normalizeOwnerContext`) and `app/server/index.mjs`
   (`/api/chat`).
 - **MausBot MCP** (remote HTTP; your link looks like

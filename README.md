@@ -36,9 +36,10 @@ paste context (notes, a brief, a style guide) instead of typing it into the chat
 box, press **Send**, and pick **Send new** or **Send old** in the popup. The
 chosen text is saved per lane (`hm_context_<lane>_active|old|draft`) and rides
 with every message to the main agent: `/api/chat` accepts `context` (max 60,000
-characters, the content guard runs on it) and `app/server/agent.mjs` adds it to
-the system prompt after the rules. The studio shows "Context on · N characters"
-above the composer, and widget-sent messages carry a collapsible Context block.
+characters, and the content guard runs on it. `app/server/agent.mjs` sends it as
+a separate untrusted user message, not as part of the system prompt. The studio
+shows "Context on · N characters" above the composer, and widget-sent messages
+carry a collapsible Context block.
 Code: `app/src/components/ContextWidget.tsx`, `app/src/contextWidget.ts`.
 
 ## MausBot MCP and prompt best practices

@@ -141,7 +141,9 @@ function Test-OwnServerProcess([int]$ProcessId) {
   $identity = Get-ProcessIdentity -ProcessId $ProcessId
   if ($null -eq $identity) { return $false }
   if ([string]$identity.Name -ine 'node.exe') { return $false }
-  return ([string]$identity.CommandLine -match 'server[\\/]index\.mjs')
+  $entry = [IO.Path]::GetFullPath((Join-Path $RepoRoot 'app\server\index.mjs'))
+  $pattern = '(?i)(?:^|[\s"])' + [regex]::Escape($entry) + '(?:$|[\s"])'
+  return ([string]$identity.CommandLine -match $pattern)
 }
 
 function Save-State([string]$Status) {
@@ -226,7 +228,7 @@ function Start-PreviewServer {
   $env:PORT = [string]$Port
   $env:HM_HOST = '127.0.0.1'
   $env:NODE_ENV = 'production'
-  $script:Server = Start-Process -FilePath $node -ArgumentList @('server/index.mjs') `
+  $script:Server = Start-Process -FilePath $node -ArgumentList ('"' + $entry + '"') `
     -WorkingDirectory $appDir -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $LogDir 'preview-api.out.log') `
     -RedirectStandardError (Join-Path $LogDir 'preview-api.err.log')

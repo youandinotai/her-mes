@@ -78,11 +78,15 @@ class PreviewWatchdogTests(unittest.TestCase):
         self.port = free_port()
         self.pid_file = self.base / "fake.pid"
         self.foreign = None
+        self.foreign_node = None
 
     def tearDown(self):
         if self.foreign is not None:
             self.foreign.shutdown()
             self.foreign.server_close()
+        if self.foreign_node is not None and self.foreign_node.poll() is None:
+            self.foreign_node.kill()
+            self.foreign_node.wait(timeout=5)
         if self.pid_file.is_file():
             try:
                 pid = int(self.pid_file.read_text(encoding="utf-8").strip())
@@ -168,7 +172,8 @@ class PreviewWatchdogTests(unittest.TestCase):
         node = shutil.which("node")
         self.assertIsNotNone(node, "Node.js is required")
         child = subprocess.Popen(
-            [node, "server/index.mjs"], cwd=self.fixture / "app", env=env,
+            [node, str(self.fixture / "app" / "server" / "index.mjs")],
+            cwd=self.fixture / "app", env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         try:
@@ -212,6 +217,41 @@ class PreviewWatchdogTests(unittest.TestCase):
         self.assertIn("held by another program", self.preview_log())
         self.assertNotIn("server starting", self.preview_log())
         self.assertFalse(self.pid_file.exists(), "watchdog must not start a second server")
+
+    def test_leaves_node_server_from_another_checkout_untouched(self):
+        foreign_root = self.base / "other-checkout"
+        entry = foreign_root / "app" / "server" / "index.mjs"
+        entry.parent.mkdir(parents=True)
+        entry.write_text(FAKE_SERVER, encoding="utf-8")
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "Node.js is required")
+        self.foreign_node = subprocess.Popen(
+            [node, str(entry)], cwd=foreign_root / "app",
+            env=self.watchdog_env({"HM_FAKE_MODE": "unhealthy", "PORT": str(self.port)}),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        deadline = time.time() + 10
+        healthy_endpoint_ready = False
+        while time.time() < deadline and self.foreign_node.poll() is None:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/health", timeout=0.25)
+            except urllib.error.HTTPError as error:
+                healthy_endpoint_ready = error.code == 500
+            except Exception:
+                pass
+            if healthy_endpoint_ready:
+                break
+            time.sleep(0.1)
+        self.assertTrue(healthy_endpoint_ready, "foreign Node server did not start")
+        foreign_pid = int(self.pid_file.read_text(encoding="utf-8").strip())
+
+        result = self.run_watchdog({"HM_FAKE_MODE": "unhealthy"})
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(pid_alive(foreign_pid), "watchdog must not kill another checkout's Node server")
+        self.assertIn(f"held by another program (pid={foreign_pid})", self.preview_log())
+        self.assertNotIn("stopping it for a restart", self.preview_log())
 
 
 class PreviewInstallerTests(unittest.TestCase):
