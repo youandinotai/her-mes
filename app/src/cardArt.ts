@@ -23,10 +23,10 @@ export const STORY_ART_IDS = [
 ] as const;
 
 /** Preset portrait ids with safe-lane GIF art (`look-<id>.gif`). */
-export const LOOK_ART_IDS = ['solar', 'ink', 'cocoa', 'copper', 'noir', 'gala', 'daylight'] as const;
+export const LOOK_ART_IDS = ['home', 'solar', 'ink', 'cocoa', 'copper', 'noir', 'gala', 'daylight'] as const;
 
 /** Preset portrait ids in the 21+ lane; their art uses the gated `nsfw-` prefix. */
-export const ADULT_LOOK_IDS = ['ember', 'dusk'] as const;
+export const ADULT_LOOK_IDS = ['beach', 'ember', 'dusk'] as const;
 
 const WARDROBE_ART: Record<string, string> = {
   Jewellery: 'jewellery',

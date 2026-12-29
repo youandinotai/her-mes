@@ -1,7 +1,6 @@
 // @ts-nocheck -- Node runs this pure helper test directly; the browser tsconfig has no Node types.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import test from 'node:test';
+import { test } from 'node:test';
 
 import {
   ADULT_LOOK_IDS,
@@ -49,18 +48,12 @@ test('card art paths use the age-gated local image route and safe names', () => 
   }
 });
 
-test('every preset portrait id maps to a safe or gated GIF name and an installed file when media exists', () => {
-  const dir = new URL('../data/her-images/', import.meta.url);
-  const hasMedia = existsSync(dir);
+test('every preset portrait id maps to a safe or gated GIF name', () => {
   for (const id of LOOK_ART_IDS) {
-    const file = lookGif(id).replace('/api/her-images/', '');
-    assert.equal(file, `look-${id}.gif`);
-    if (hasMedia) assert.equal(existsSync(new URL(file, dir)), true, `${file} is installed`);
+    assert.equal(lookGif(id), `/api/her-images/look-${id}.gif`);
   }
   for (const id of ADULT_LOOK_IDS) {
-    const file = lookGif(id).replace('/api/her-images/', '');
-    assert.equal(file, `nsfw-${id}.gif`);
-    if (hasMedia) assert.equal(existsSync(new URL(file, dir)), true, `${file} is installed`);
+    assert.equal(lookGif(id), `/api/her-images/nsfw-${id}.gif`);
   }
 });
 

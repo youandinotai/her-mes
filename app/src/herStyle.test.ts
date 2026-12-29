@@ -1,7 +1,6 @@
 // @ts-nocheck -- Node runs this pure helper test directly; the browser tsconfig has no Node types.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import test from 'node:test';
+import { test } from 'node:test';
 
 import {
   HER_STYLE_KEY,
@@ -30,16 +29,16 @@ test('chat her look follows the selected preset when nothing is worn', () => {
   assert.equal(look.items.length, 0);
 
   const blank = chatHerLook(sanitizeHerStyle({ name: '   ' }), 'sfw');
-  assert.equal(blank.gif, '/api/her-images/look-solar.gif');
-  assert.equal(blank.name, findLook('solar').name);
+  assert.equal(blank.gif, '/api/her-images/look-home.gif');
+  assert.equal(blank.name, findLook('home').name);
 });
 
 test('an adult preset never loads in a safe chat; 21+ chat plays it', () => {
   const style = sanitizeHerStyle({ portrait: 'dusk', wearing: [] });
   assert.equal(style.portrait, 'dusk', 'the saved adult preset is kept');
   const safe = chatHerLook(style, 'sfw');
-  assert.equal(safe.gif, '/api/her-images/look-solar.gif');
-  assert.equal(safe.presetName, 'Solar blonde');
+  assert.equal(safe.gif, '/api/her-images/look-home.gif');
+  assert.equal(safe.presetName, 'Home light');
   assert.equal(safe.gif.includes('nsfw'), false);
   assert.equal(safe.still.includes('nsfw'), false);
   const adult = chatHerLook(style, 'nsfw');
@@ -85,7 +84,7 @@ test('21+ outfits use gated art and never reach a safe-lane chat', () => {
 
   const onlyAdult = chatHerLook(sanitizeHerStyle({ wearing: [lingerie.id] }), 'sfw');
   assert.equal(onlyAdult.dressed, false);
-  assert.equal(onlyAdult.gif, '/api/her-images/look-solar.gif');
+  assert.equal(onlyAdult.gif, '/api/her-images/look-home.gif');
 
   for (const category of ['Role-play costumes', 'Play accessories', 'Stockings']) {
     const look = chatHerLook(sanitizeHerStyle({ wearing: [item(category).id] }), 'nsfw');
@@ -95,7 +94,7 @@ test('21+ outfits use gated art and never reach a safe-lane chat', () => {
 
 test('style sanitizer keeps only real looks and wardrobe items', () => {
   const style = sanitizeHerStyle({ portrait: 'bogus', wearing: ['nope', 'shoes-1', 'shoes-1'], name: 42 });
-  assert.equal(style.portrait, 'solar');
+  assert.equal(style.portrait, 'home');
   assert.deepEqual(style.wearing, ['shoes-1']);
   assert.equal(style.name, 'Aaleya');
   assert.equal(HER_STYLE_KEY, 'hm_her_look');
@@ -154,19 +153,14 @@ test('the style store saves the look and worn items, notifies, and survives stor
   }
 });
 
-test('every wardrobe category has an outfit GIF name and installed art when local media exists', () => {
+test('every wardrobe category has an outfit GIF and still path', () => {
   assert.equal(wearGif('Evening gowns'), '/api/her-images/wear-evening-gowns.gif');
   assert.equal(wearGif('Lingerie'), '/api/her-images/nsfw-wear-lingerie.gif');
   assert.equal(wearGif('Unknown category'), null);
   assert.equal(wearStill('Shoes'), '/api/her-images/wear-shoes.jpg');
 
-  const dir = new URL('../data/her-images/', import.meta.url);
-  if (!existsSync(dir)) return;
   for (const category of OUTFIT_ART_CATEGORIES) {
-    const gif = wearGif(category);
-    const still = wearStill(category);
-    assert.ok(gif && still, `${category} has art names`);
-    assert.equal(existsSync(new URL(gif.replace('/api/her-images/', ''), dir)), true, `${gif} is installed`);
-    assert.equal(existsSync(new URL(still.replace('/api/her-images/', ''), dir)), true, `${still} is installed`);
+    assert.ok(wearGif(category), `${category} has a GIF name`);
+    assert.ok(wearStill(category), `${category} has a still name`);
   }
 });

@@ -39,11 +39,25 @@ export const DEFAULT_LOOK: LookDraft = {
   bust: 'Medium',
   hips: 'Round',
   height: 'Average',
-  description: 'Green eyes, sharp bob, warm voice. Dresses like she owns the room and is not in a hurry.',
-  portrait: 'solar',
+  description: 'Green eyes, short blonde hair, warm voice. Dresses like she owns the room and is not in a hurry.',
+  portrait: 'home',
 };
 
 export const LOOKS: LookPreset[] = [
+  {
+    id: 'home',
+    name: 'Home light',
+    tag: 'short blonde · terracotta tee · living room',
+    image: 'look-home.jpg',
+    lane: 'sfw',
+  },
+  {
+    id: 'beach',
+    name: 'Beach gold',
+    tag: 'brunette · white bikini · sunset · 21+',
+    image: 'nsfw-beach.jpg',
+    lane: 'nsfw',
+  },
   {
     id: 'solar',
     name: 'Solar blonde',
@@ -110,6 +124,8 @@ export const LOOKS: LookPreset[] = [
 ];
 
 const LOOK_TONES: Record<string, string> = {
+  home: '#b46a4a',
+  beach: '#d8a25c',
   solar: '#9a6a1e',
   ink: '#3d3d58',
   cocoa: '#7a4a2c',

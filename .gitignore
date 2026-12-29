@@ -136,3 +136,8 @@ venv/
 # Scratch
 scratch/
 .tmp/
+
+# Brand icons are code assets, not gallery media
+!app/public/brand/
+!app/public/brand/her-mes-heart.png
+!app/public/brand/her-mes-heart-192.png

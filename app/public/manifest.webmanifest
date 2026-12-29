@@ -1,0 +1,23 @@
+{
+  "name": "Her-Me's Studio",
+  "short_name": "Her-Me",
+  "description": "Adult-gated 21+ world builder, character studio and 3D scene lab.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#08080a",
+  "theme_color": "#08080a",
+  "icons": [
+    {
+      "src": "/brand/her-mes-heart-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/brand/her-mes-heart.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
