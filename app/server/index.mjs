@@ -1105,15 +1105,16 @@ app.post('/api/chat', adultOnly, async (req, res) => {
     return fail(res, 403, 'Lane locked.', 'LANE_LOCKED');
   }
 
-  const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
-  const lastUser = [...messages].reverse().find((m) => m?.role === 'user');
+  const received = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  const lastUser = [...received].reverse().find((m) => m?.role === 'user');
   const blocked = guardText(lastUser?.content, laneOf(req)) || guardAgeText(lastUser?.content);
   if (blocked) {
     alertLine('adult-lane content guard refused a chat prompt');
     return fail(res, 422, blocked, 'CONTENT_GUARD');
   }
+  const messages = received.filter((m) => !(guardText(m?.content, laneOf(req)) || guardAgeText(m?.content)));
 
-  // Context widget text rides in the system prompt of this run and every later run.
+  // Context widget text is sent as a separate untrusted user message.
   const context = normalizeOwnerContext(req.body?.context);
   if (context === null) {
     return fail(res, 400, `Context is too long. Keep it under ${OWNER_CONTEXT_MAX.toLocaleString('en-US')} characters.`, 'CONTEXT_TOO_LONG');

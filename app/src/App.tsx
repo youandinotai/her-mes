@@ -285,7 +285,7 @@ export default function App() {
 
   const handleSend = async (text: string, options: { context?: string } = {}) => {
     if (!bundle || busy) return;
-    // Active context from the widget rides with every message (sent as the system-prompt block).
+    // Active context from the widget rides separately as untrusted background data.
     const requestContext = options.context ?? contextSlots.active;
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
