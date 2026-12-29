@@ -471,8 +471,9 @@ function Start-Api {
   $env:NODE_ENV = 'production'
   $env:HM_HOST = '127.0.0.1'
   $env:STUDIO_NODE_URL = "http://127.0.0.1:$StudioPort"
+  $entry = [IO.Path]::GetFullPath((Join-Path $RepoRoot 'app\server\index.mjs'))
   $script:Api = Start-Process -FilePath $node `
-    -ArgumentList @('server/index.mjs') -WorkingDirectory $app `
+    -ArgumentList ('"' + $entry + '"') -WorkingDirectory $app `
     -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $LogDir 'api.out.log') `
     -RedirectStandardError (Join-Path $LogDir 'api.err.log')

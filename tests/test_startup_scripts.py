@@ -415,6 +415,17 @@ server.listen(Number(process.argv[2]), '127.0.0.1');
         self.assertNotIn("PORT=3001", package["scripts"]["dev:api"])
         self.assertTrue((ROOT / "app" / "scripts" / "dev-api.mjs").is_file())
 
+    def test_studio_boot_starts_express_from_full_quoted_entry_path(self):
+        boot = BOOT.read_text(encoding="utf-8")
+        self.assertIn(
+            "$entry = [IO.Path]::GetFullPath((Join-Path $RepoRoot 'app\\server\\index.mjs'))",
+            boot,
+        )
+        self.assertIn(
+            "-ArgumentList ('\"' + $entry + '\"') -WorkingDirectory $app",
+            boot,
+        )
+
     def test_startup_registration_passes_the_selected_studio_port(self):
         self.require_scripts()
         capture = self.base / "task-action.json"

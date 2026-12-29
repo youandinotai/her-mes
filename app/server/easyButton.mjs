@@ -258,7 +258,7 @@ export async function collectEasyStatus({
 }
 
 function defaultSpawnServer(repoRoot, port) {
-  const child = spawn(process.execPath, ['server/index.mjs'], {
+  const child = spawn(process.execPath, [path.join(repoRoot, 'app', 'server', 'index.mjs')], {
     cwd: path.join(repoRoot, 'app'),
     env: { ...process.env, PORT: String(port), HM_HOST: process.env.HM_HOST || '127.0.0.1' },
     detached: true,

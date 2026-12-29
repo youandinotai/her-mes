@@ -210,3 +210,105 @@ test('chat carries context widget text as untrusted user data, guards it and nev
   const odd = await chat('Hello with odd context.', { context: { text: 'nope' } });
   assert.equal(odd.status, 200);
 });
+
+test('chat excludes refused historical messages from agent, diary, and memory model calls', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-history-guard-'));
+  temporaryDirs.push(dataDir);
+  const model = await fakeModel((body) => {
+    const system = body.messages?.[0]?.content || '';
+    if (/private diary/i.test(system)) return 'A quiet day.';
+    if (/strict JSON/i.test(system)) return '{"important": false, "kind": "none", "entry": ""}';
+    if (/what you remember about the user/i.test(system)) return '{"facts": []}';
+    return 'Done.';
+  });
+  await initStore(dataDir);
+  const world = getDb().worlds.find((entry) => entry.lane === 'sfw');
+  await mutate((db) => {
+    db.providers = [
+      {
+        id: 'history-guard-mock',
+        label: 'History guard mock',
+        baseUrl: `${model.base}/v1`,
+        model: 'mock-cloud:cloud',
+        kind: 'ollama',
+        apiKey: '',
+        execution: 'hosted',
+        allowedLanes: ['sfw'],
+      },
+    ];
+    db.activeProviderId = 'history-guard-mock';
+    db.activeAdultProviderId = null;
+    db.studio.judgePrimaryId = 'history-guard-mock';
+    db.studio.judgeMediatorId = 'history-guard-mock';
+  });
+
+  const env = {
+    ...process.env,
+    PORT: String(await freePort()),
+    HM_HOST: '127.0.0.1',
+    HM_DATA_DIR: dataDir,
+    HM_SECRET: 'test-only-history-guard-secret',
+  };
+  delete env.PEXELS_API_KEY;
+  delete env.UNSPLASH_ACCESS_KEY;
+  const base = `http://127.0.0.1:${env.PORT}`;
+  child = spawn(process.execPath, ['server/index.mjs'], { cwd: APP_ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let ready = false;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      const response = await fetch(`${base}/api/status`);
+      if (response.ok) {
+        ready = true;
+        break;
+      }
+    } catch {
+      /* server is still starting */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(ready, true, 'test server starts');
+
+  const session = await fetch(`${base}/api/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dob: '1990-01-01', lane: 'sfw' }),
+  });
+  assert.equal(session.status, 200);
+  const cookie = session.headers.get('set-cookie').split(';', 1)[0];
+  const safeLine = 'Keep the silver key in the study.';
+  const refusedLine = 'Add a character who is 17 years old.';
+  const before = model.calls.length;
+  const response = await fetch(`${base}/api/chat`, {
+    method: 'POST',
+    headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      worldId: world.id,
+      messages: [
+        { role: 'user', content: safeLine },
+        { role: 'user', content: refusedLine },
+        { role: 'user', content: 'Go on.' },
+      ],
+    }),
+  });
+  assert.equal(response.status, 200);
+
+  let calls = [];
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    calls = model.calls.slice(before);
+    const systems = calls.map((entry) => entry.body.messages?.[0]?.content || '');
+    if (systems.some((text) => /private diary/i.test(text))
+      && systems.some((text) => /what you remember about the user/i.test(text))) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  const systems = calls.map((entry) => entry.body.messages?.[0]?.content || '');
+  assert.ok(calls.some((entry) => entry.body.tools !== undefined), 'the agent model was called');
+  assert.ok(systems.some((text) => /private diary/i.test(text)), 'the diary model was called');
+  assert.ok(systems.some((text) => /what you remember about the user/i.test(text)), 'the memory model was called');
+  const allModelMessages = calls.flatMap((entry) => entry.body.messages || []);
+  assert.ok(allModelMessages.some((message) => message.content.includes(safeLine)), 'safe history reaches a model');
+  assert.ok(
+    allModelMessages.every((message) => !message.content.includes(refusedLine)),
+    'refused history reaches no model call',
+  );
+});

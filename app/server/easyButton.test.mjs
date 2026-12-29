@@ -363,3 +363,14 @@ test('ensureEasyServer reuses a running server and starts one when it is down', 
   });
   assert.deepEqual([started.ok, started.started, started.pid, spawns], [true, true, 4242, 1]);
 });
+
+test('default easy server starter uses the full repo server entry path', async () => {
+  const source = await fs.readFile(new URL('./easyButton.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('function defaultSpawnServer');
+  const end = source.indexOf('/** Make sure the studio server answers', start);
+  const implementation = source.slice(start, end);
+  assert.match(
+    implementation,
+    /spawn\(process\.execPath,\s*\[path\.join\(repoRoot,\s*'app',\s*'server',\s*'index\.mjs'\)\]/,
+  );
+});
