@@ -352,6 +352,7 @@ test('app routes: chat reflects into the diary in the background and the mode en
       HM_HOST: '127.0.0.1',
       HM_DATA_DIR: dataDir,
       HM_SECRET: 'test-only-diary-secret',
+      HM_ADMIN: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

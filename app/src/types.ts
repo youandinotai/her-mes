@@ -106,6 +106,7 @@ export interface Character {
   summary: string;
   traits: string[];
   color: string;
+  status?: CharacterStatus;
   createdAt: string;
 }
 
@@ -172,12 +173,36 @@ export interface ChatMessage {
   context?: string;
 }
 
+export interface CharacterStatus {
+  distance?: string;
+  subtext?: string;
+  breathing?: number;
+  favorability?: number;
+  favorabilityReason?: string;
+  balance?: { amount?: number; currency?: string; note?: string };
+  memo?: string;
+  vibe?: string;
+  innerThought?: string;
+  pulse?: number;
+  relationship?: string;
+  items?: string[];
+  rumor?: string;
+  updatedAt?: string;
+}
+
 export interface ChatResult {
   reply: string;
   trace: TraceStep[];
   bundle: Bundle;
+  actions?: AgentAction[];
   provider?: { label: string; model: string };
 }
+
+export type AgentAction = {
+  type: 'open_tab';
+  tab: Tab;
+  settingsView?: 'providers' | 'llm' | 'tools' | 'memory' | 'gate';
+};
 
 export interface StudioArtifact {
   name: string;

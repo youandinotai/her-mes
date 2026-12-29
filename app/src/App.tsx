@@ -316,6 +316,12 @@ export default function App() {
           trace: result.trace,
         },
       ]);
+      for (const action of result.actions ?? []) {
+        if (action.type === 'open_tab') {
+          setTab(action.tab);
+          if (action.settingsView) setSettingsView(action.settingsView);
+        }
+      }
     } catch (error) {
       if ((error as Error)?.name === 'AbortError') {
         setMessages((prev) => [
@@ -602,6 +608,14 @@ export default function App() {
                 lane={me.lane}
                 messages={messages}
                 busy={busy}
+                admin={me.admin}
+                statusCharacter={
+                  [...bundle.characters]
+                    .filter((entry) => entry.status)
+                    .sort((a, b) => String(b.status?.updatedAt || '').localeCompare(String(a.status?.updatedAt || '')))[0]
+                  ?? bundle.characters[0]
+                  ?? null
+                }
                 provider={activeProvider ? { label: activeProvider.label, model: activeProvider.model } : null}
                 her={herLook}
                 onDressHer={() => {

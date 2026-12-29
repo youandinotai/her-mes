@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ChatMessage, Lane } from '../types';
+import type { Character, ChatMessage, Lane } from '../types';
 import type { ChatHerLook } from '../herStyle';
 import { chatSceneFallback, chatSceneGif } from '../cardArt';
 import { CardArt } from './CardArt';
@@ -11,6 +11,8 @@ type Props = {
   lane: Lane;
   messages: ChatMessage[];
   busy: boolean;
+  admin: boolean;
+  statusCharacter: Character | null;
   provider: { label: string; model: string } | null;
   her: ChatHerLook;
   onDressHer: () => void;
@@ -89,6 +91,8 @@ export function AgentChat({
   lane,
   messages,
   busy,
+  admin,
+  statusCharacter,
   provider,
   her,
   onDressHer,
@@ -105,9 +109,9 @@ export function AgentChat({
   const suggestions =
     lane === 'nsfw'
       ? [
-          'Add a 34-year-old night-desk rival and the quiet room they meet in. Keep it suggestive, not explicit.',
-          'Place a glass tower and a dead relay sculpture in the 3D scene, then frame a night meeting.',
-          'Write the Act I design brief from what we have.',
+          'Read the studio state, add a 34-year-old night-desk rival, place the room in the 3D scene, then show me the World tab.',
+          'Check the studio, update Miranda’s scene status from the last beat, then open her Status card.',
+          'Review the cast, open the Node tab, and tell me what studio work is still running.',
         ]
       : [
           'Add a rival salvage crew with a hidden debt, and place their cutter in the 3D scene.',
@@ -134,6 +138,33 @@ export function AgentChat({
     setDraft('');
   };
 
+  const statusRows: Array<[string, string]> = [];
+  const status = admin ? statusCharacter?.status : undefined;
+  if (status) {
+    if (status.vibe) statusRows.push(['Vibe', status.vibe]);
+    if (status.innerThought) statusRows.push(['Inner thought', status.innerThought]);
+    if (status.distance) statusRows.push(['Distance', status.distance]);
+    if (status.subtext) statusRows.push(['Subtext', status.subtext]);
+    if (typeof status.pulse === 'number') statusRows.push(['Pulse', `${status.pulse} bpm`]);
+    if (typeof status.breathing === 'number') statusRows.push(['Breathing', `${status.breathing}/min`]);
+    if (typeof status.favorability === 'number') {
+      statusRows.push([
+        'Favorability',
+        `${status.favorability > 0 ? '+' : ''}${status.favorability}%${status.favorabilityReason ? ` · ${status.favorabilityReason}` : ''}`,
+      ]);
+    }
+    if (status.balance) {
+      const amount = typeof status.balance.amount === 'number' ? status.balance.amount.toLocaleString() : '';
+      const currency = status.balance.currency || '';
+      const note = status.balance.note || '';
+      statusRows.push(['Balance', [amount, currency, note].filter(Boolean).join(' · ')]);
+    }
+    if (status.relationship) statusRows.push(['Relationship', status.relationship]);
+    if (status.items?.length) statusRows.push(['Items', status.items.join(' · ')]);
+    if (status.rumor) statusRows.push(['Rumor', status.rumor]);
+    if (status.memo) statusRows.push(['Memo · admin', status.memo]);
+  }
+
   return (
     <section className="panel chat-panel has-scene has-her">
       <ChatScene lane={lane} worldTitle={worldTitle} />
@@ -141,7 +172,7 @@ export function AgentChat({
         <div className="chat-title">
           <span className={`agent-live-status ${busy ? 'busy' : 'ready'}`} role="status">
             <i aria-hidden="true" />
-            {busy ? 'Studio agent · working' : 'Studio agent · ready'}
+            {busy ? 'Orchestrator · working' : 'Orchestrator · ready'}
           </span>
           <div>
             <p className="eyebrow">Director of operations</p>
@@ -194,6 +225,22 @@ export function AgentChat({
               {lane === 'nsfw' ? ' · Consensual adult fantasy' : ''}
             </span>
           </div>
+          {admin && statusCharacter && statusRows.length > 0 && (
+            <details className="scene-status-card" open>
+              <summary>
+                <span>Status · {statusCharacter.name}</span>
+                <em>Admin only</em>
+              </summary>
+              <div className="scene-status-grid">
+                {statusRows.map(([label, value]) => (
+                  <div className="scene-status-row" key={label}>
+                    <span>{label}</span>
+                    <strong>{value}</strong>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
           <div className="chat-list" ref={listRef}>
             {messages.length === 0 && (
               <div className="chat-empty">

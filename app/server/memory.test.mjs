@@ -328,7 +328,7 @@ test('app routes: chat learns a fact after the diary, story lists it, delete for
     db.studio.judgePrimaryId = 'mock-cloud';
     db.studio.judgeMediatorId = 'mock-cloud';
   });
-  const env = { ...process.env, PORT: String(await freePort()), HM_HOST: '127.0.0.1', HM_DATA_DIR: dataDir, HM_SECRET: 'test-only-memory-secret' };
+  const env = { ...process.env, PORT: String(await freePort()), HM_HOST: '127.0.0.1', HM_DATA_DIR: dataDir, HM_SECRET: 'test-only-memory-secret', HM_ADMIN: '1' };
   delete env.PEXELS_API_KEY;
   delete env.UNSPLASH_ACCESS_KEY;
   const base = `http://127.0.0.1:${env.PORT}`;

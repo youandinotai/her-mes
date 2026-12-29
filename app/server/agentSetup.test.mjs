@@ -21,7 +21,7 @@ test('every AI entry file exists and points to the shared rules in AGENTS.md', (
   assert.match(read('CLAUDE.md'), /@AGENTS\.md/);
   assert.match(read('GEMINI.md'), /@AGENTS\.md/);
   assert.match(read('.github/copilot-instructions.md'), /AGENTS\.md/);
-  assert.match(read('.cursor/rules/her-mes.mdc'), /^---\n[\s\S]*alwaysApply: true[\s\S]*---/);
+  assert.match(read('.cursor/rules/her-mes.mdc'), /^---\r?\n[\s\S]*alwaysApply: true[\s\S]*---/);
   assert.match(read('.aider.conf.yml'), /read:\s*\n\s*- AGENTS\.md/);
   const agents = read('AGENTS.md');
   for (const needle of [
@@ -151,7 +151,7 @@ test('the prompt engineering and safety best-practices instructions apply to eve
   const file = '.github/instructions/prompt-engineering-safety.instructions.md';
   assert.ok(exists(file), 'instructions file exists');
   const doc = read(file);
-  const front = doc.match(/^---\n([\s\S]*?)\n---\n/);
+  const front = doc.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
   assert.ok(front, 'frontmatter is present');
   assert.match(front[1], /applyTo: "\*\*"/);
   assert.match(front[1], /description: "Comprehensive best practices/);
@@ -176,7 +176,7 @@ test('the prompt engineering and safety best-practices instructions apply to eve
 
 test('the Buffy Easy Button skill and its YAML metadata are complete', () => {
   const skill = read('skills/buffy-easy-button/SKILL.md');
-  const front = skill.match(/^---\n([\s\S]*?)\n---\n/);
+  const front = skill.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
   assert.ok(front, 'SKILL.md has YAML frontmatter');
   for (const key of ['name: buffy-easy-button', 'description:', 'version:', 'license:', 'metadata:']) {
     assert.ok(front[1].includes(key), `frontmatter has ${key}`);
@@ -194,7 +194,7 @@ test('the Buffy Easy Button skill and its YAML metadata are complete', () => {
     assert.ok(skill.includes(needle), `skill mentions ${needle}`);
   }
   const yaml = read('skills/buffy-easy-button/agents/openai.yaml');
-  assert.match(yaml, /^interface:\n/);
+  assert.match(yaml, /^interface:\r?\n/);
   assert.match(yaml, /display_name: "Buffy Easy Button"/);
   assert.match(yaml, /short_description: "/);
   assert.match(yaml, /default_prompt: "/);
